@@ -8,6 +8,12 @@ extension Api {
         for (k, v) in o { q[k] = v }
         return try await get("/Items", q)
     }
+    /// what the same songs request answered last time, kept on the phone (nil if never asked)
+    static func savedSongs(_ o: [String: Any?]) -> [Item]? {
+        var q: [String: Any?] = ["userId": uid, "IncludeItemTypes": "Audio", "Recursive": true, "Fields": SONG_FIELDS]
+        for (k, v) in o { q[k] = v }
+        return (saved("/Items", q) as ItemsResult?)?.items
+    }
     static func randomSongs(_ n: Int) async -> [Item] { ((try? await songs(["Limit": n, "SortBy": "Random"]))?.items) ?? [] }
 }
 
@@ -173,7 +179,7 @@ struct SongMenuItems: View {
             Button(role: .destructive) { Confirm.shared.ask(DeleteSong(it: it)) } label: { Label("Delete from storage", systemImage: "trash") }
         }
         if player {
-            Button { pm.toggleShuffle() } label: { Label(pm.shuffleOn ? "Shuffle: on" : "Shuffle", systemImage: "shuffle") }
+            Button { pm.toggleShuffle() } label: { Label("Shuffle", systemImage: "shuffle") }
             Button { pm.cycleRepeat() } label: { Label(pm.repeatMode == "one" ? "Repeat: one song" : (pm.repeatMode == "all" ? "Repeat: all" : "Repeat: off"), systemImage: pm.repeatMode == "one" ? "repeat.1" : "repeat") }
         }
     }
@@ -269,8 +275,9 @@ struct SongRow: View {
         let n = songName(it.title)
         let who = it.artistLine
         let len = mmss(it.runTimeTicks)
+        let can = Net.playable(it)
         HStack(spacing: 6) {
-            Button { onPlay(index) } label: {
+            Button { if can { onPlay(index) } } label: {
                 HStack(spacing: 12) {
                     if showIndex {
                         Group {
@@ -289,6 +296,7 @@ struct SongRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressStyle())
+            .opacity(can ? 1 : 0.35) // offline and not saved on the phone: it can't play, and the queue skips it
             .contextMenu { SongMenuItems(it: it) }
             SongMenu(it: it) {
                 Icon(name: "moreV", size: 20, color: Color(hex: 0xcfcfcf)).frame(width: 38, height: 38).contentShape(Rectangle())
@@ -302,7 +310,7 @@ struct SongRow: View {
     }
 }
 
-/// An album / playlist / artist tile (the web's .mc): a square cover with its name and line along the bottom.
+/// An album / playlist / artist tile (the web's .mc): a square cover with its name and line under it.
 struct MusicTile: View {
     let it: Item
     var size: CGFloat = 150
@@ -314,8 +322,7 @@ struct MusicTile: View {
         case "MusicAlbum": return it.albumArtist ?? "Album"
         case "MusicArtist": return "Artist"
         default:
-            if let n = it.childCount { return "\(n) songs" }
-            return "Playlist"
+            return "" // a playlist: its name is enough
         }
     }
 
@@ -324,26 +331,31 @@ struct MusicTile: View {
         let sub = subtitle
         let fav = it.id == "favourites" || isFavouritesList(it)
         Button { nav.go(it.route) } label: {
-            ZStack(alignment: .bottomLeading) {
-                Color(hex: 0x181818)
-                if !fav, let u = Pic.poster(it, h: 320) { Pic_(u, radius: 0) }
-                else if fav {
-                    LinearGradient(colors: [Color(hex: 0x6b1f2e), Color(hex: 0x2a0d14)], startPoint: .topLeading, endPoint: .bottomTrailing)
-                    Icon(name: "heart", size: size * 0.42, color: Color(hex: 0xff8597)).frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else { Icon(name: "music", size: size * 0.34, color: Color(hex: 0x2c2c30)).frame(maxWidth: .infinity, maxHeight: .infinity) }
-                LinearGradient(colors: [.clear, Color.black.opacity(0.65)], startPoint: .top, endPoint: .bottom).frame(height: 60).frame(maxHeight: .infinity, alignment: .bottom)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(it.title).font(.q(13)).foregroundStyle(Color(hex: 0xbababa)).lineLimit(1)
-                    Text(sub).font(.q(11)).foregroundStyle(Color(hex: 0xd4d4d4)).lineLimit(1)
+            VStack(alignment: artist ? .center : .leading, spacing: 0) {
+                ZStack {
+                    Color(hex: 0x181818)
+                    if !fav, let u = Pic.poster(it, h: 320) { Pic_(u, radius: 0) }
+                    else if fav {
+                        Color(hex: 0x5c2231)
+                        Icon(name: "heart", size: size * 0.42, color: Color(hex: 0xff8597))
+                    } else { Icon(name: "music", size: size * 0.34, color: Color(hex: 0x2c2c30)) }
                 }
-                .cardTextShadow()
-                .padding(.horizontal, 8).padding(.bottom, 5)
+                .frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: artist ? size / 2 : 12, style: .continuous))
+                // the name and line sit under the cover (the web's .mc:not(.mix) on a phone)
+                VStack(alignment: artist ? .center : .leading, spacing: 2) {
+                    Text(it.title).font(.q(13)).foregroundStyle(Color(hex: 0xe6e6e6)).lineLimit(1)
+                    if !sub.isEmpty { Text(sub).font(.q(11)).foregroundStyle(Color(hex: 0x9a9aa0)).lineLimit(1) }
+                }
+                .padding(.top, 10).padding(.horizontal, 2)
+                .frame(width: size, alignment: artist ? .center : .leading)
             }
-            .frame(width: size, height: size)
-            .clipShape(RoundedRectangle(cornerRadius: artist ? size / 2 : 12, style: .continuous))
         }
         .buttonStyle(PressStyle())
     }
+
+    /// the height of a tile: the cover and the two lines under it
+    static func height(_ size: CGFloat = 150) -> CGFloat { size + 10 + 34 }
 }
 
 /// A genre mix (the web's .mc.mix): a 2 x 2 collage of the covers of its songs, tinted by a colour taken from its name.
@@ -495,12 +507,13 @@ struct MusicScreen: View {
     @State private var favCount: Int? = Mem.stale("m.favn")
     @State private var favAlbums: [Item] = Mem.stale("m.fa") ?? []
     @State private var recent: [Item] = Mem.stale("m.recent") ?? []
-    @State private var mixes: Plugin.MixesData? = Mem.stale("m.mixes")
+    @State private var mixes: Plugin.MixesData? = Mem.stale("m.mixes") ?? Plugin.savedMixes()
     @State private var quick: [Item] = []
     @State private var downloads: [Item] = []
     @State private var enjoy: [Item] = []
     @State private var toast = ""
     @State private var loadedOnce = false
+    @State private var topFailed = false
 
     var body: some View {
         let width = UIScreen.main.bounds.width
@@ -511,39 +524,38 @@ struct MusicScreen: View {
 
         Page(refresh: { await refresh() }) {
             PageTitle(text: "Music")
-            Menu {
-                Button { Task { await shuffleAll() } } label: { Label("All songs", systemImage: "shuffle") }
-                Button { Task { await shuffleSongs() } } label: { Label("Favourite songs", systemImage: "heart") }
-                Button { Task { await shuffleAlbums() } } label: { Label("Favourite albums", systemImage: "square.stack") }
-                Button { Task { await shufflePlaylists() } } label: { Label("Favourite playlists", systemImage: "music.note.list") }
-                Button { Task { await shuffleDownloads() } } label: { Label("My downloads", systemImage: "arrow.down.circle") }
-            } label: {
+            // the web's #mshuf: one dark red chip per thing to shuffle, in a row that scrolls sideways
+            ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    Icon(name: "shuffle", size: 20, color: .bg)
-                    Text("Shuffle").font(.q(16)).foregroundStyle(Color.bg)
-                    Spacer(minLength: 8)
-                    Icon(name: "chevronDown", size: 22, color: .bg)
+                    shufChip("Shuffle all", icon: .custom("shuffle")) { await shuffleAll() }
+                    shufChip("Shuffle favourites", icon: .custom("heart")) { await shuffleSongs() }
+                    shufChip("Shuffle downloads", icon: .system("arrow.down")) { await shuffleDownloads() }
                 }
-                .padding(.leading, 20).padding(.trailing, 16)
-                .frame(maxWidth: .infinity).frame(height: 44).background(Color.pink, in: Capsule())
+                .padding(.horizontal, 28).padding(.vertical, 3)
             }
-            .padding(.horizontal, 28).padding(.top, 14)
+            .padding(.top, 11)
             if !toast.isEmpty { Text(toast).font(.q(13)).foregroundStyle(Color.dimText).padding(.horizontal, 28).padding(.top, 8) }
 
             H2("Playlists").padding(.top, -14)
-            if !loadedOnce && playlists.isEmpty { HRowSkeleton(height: 150, width: 150, pad: 28) }
-            else { HRow(height: 150, pad: 28) { ForEach(pls) { MusicTile(it: $0) } } }
+            if playlists.isEmpty && (!loadedOnce || topFailed) {
+                LoadGate(failed: topFailed, retry: { await loadTop() }) {
+                    HRowSkeleton(height: 150, width: 150, pad: 28).frame(height: MusicTile.height() + 6, alignment: .top).padding(.top, 19)
+                }
+            }
+            // the same room under the title as the song lists, whose first row has its own inner padding (the row's 6 + 19)
+            else { HRow(height: MusicTile.height(), pad: 28) { ForEach(pls) { MusicTile(it: $0) } }.padding(.top, 19) }
 
             if !favAlbums.isEmpty {
                 H2("Favourite Albums").padding(.top, -6)
-                HRow(height: 150, pad: 28) { ForEach(favAlbums) { MusicTile(it: $0) } }
+                HRow(height: MusicTile.height(), pad: 28) { ForEach(favAlbums) { MusicTile(it: $0) } }.padding(.top, 19)
             }
 
             H2("Quick Play").padding(.top, -6)
             if quick.isEmpty {
-                if loadedOnce { Note("No songs yet.") } else { SongColumnSkeleton().padding(.top, 20) }
+                if loadedOnce && !topFailed { Note("No songs yet.") } else if !topFailed { SongColumnSkeleton().padding(.top, 20) }
             } else {
                 RowColumns(songs: quick, colW: width - 56) { idx in
+                    Scores.shared.markDirect(quick[idx].id)
                     pm.play(Self.shuffledFrom(quick, idx), at: 0, more: { await Api.randomSongs(50) })
                 }
                 .padding(.top, 20)
@@ -551,15 +563,16 @@ struct MusicScreen: View {
 
             H2("Recent Albums").padding(.top, -6)
             if recent.isEmpty {
-                if loadedOnce { Note("Nothing here yet.") } else { HRowSkeleton(height: 150, width: 150, pad: 28) }
+                if loadedOnce && !topFailed { Note("Nothing here yet.") } else if !topFailed { HRowSkeleton(height: 150, width: 150, pad: 28).frame(height: MusicTile.height() + 6, alignment: .top).padding(.top, 19) }
             } else {
-                HRow(height: 150, pad: 28) { ForEach(recent) { MusicTile(it: $0) } }
+                HRow(height: MusicTile.height(), pad: 28) { ForEach(recent) { MusicTile(it: $0) } }.padding(.top, 19)
             }
 
             // the web's "You'll Enjoy": the songs played most lately (the server's short-term score), between Recent Albums and Mixes
             if !enjoy.isEmpty {
                 H2("You’ll Enjoy").padding(.top, -6)
                 RowColumns(songs: enjoy, colW: width - 56) { idx in
+                    Scores.shared.markDirect(enjoy[idx].id)
                     pm.play(Self.shuffledFrom(enjoy, idx), at: 0, more: { await Api.randomSongs(50) })
                 }
                 .padding(.top, 20)
@@ -573,7 +586,7 @@ struct MusicScreen: View {
                             mixById[cid.replacingOccurrences(of: "-", with: "").lowercased()].flatMap { Pic.poster($0, h: 200) }
                         })
                     }
-                }
+                }.padding(.top, 19)
             }
 
             H2("Recently downloaded").padding(.top, -6)
@@ -581,6 +594,7 @@ struct MusicScreen: View {
                 if loadedOnce { Note("Nothing downloaded yet.") } else { SongColumnSkeleton().padding(.top, 20) }
             } else {
                 RowColumns(songs: downloads, colW: width - 56) { idx in
+                    Scores.shared.markDirect(downloads[idx].id)
                     pm.play(downloads, at: idx, more: { await Api.randomSongs(50) })
                 }
                 .padding(.top, 20)
@@ -619,7 +633,10 @@ struct MusicScreen: View {
         async let en = Self.enjoyed()
         async let fc: ItemsResult? = try? Api.get("/Items", ["userId": Api.uid, "IncludeItemTypes": "Audio", "Recursive": true, "Filters": "IsFavorite", "Limit": 0])
         async let dl = try? Api.songs(["SortBy": "DateCreated", "SortOrder": "Descending", "Limit": 25])
-        if let p = await p { playlists = p; Mem.set("m.pl", p) }
+        let gotP = await p
+        if let p = gotP { playlists = p; Mem.set("m.pl", p) }
+        // the playlists request failing means no connection or a server error (the others hide their failures)
+        topFailed = gotP == nil
         if let fa = await fa { favAlbums = fa; Mem.set("m.fa", fa) }
         recent = await r; Mem.set("m.recent", recent)
         mixes = await m; if let mixes { Mem.set("m.mixes", mixes) }
@@ -634,19 +651,38 @@ struct MusicScreen: View {
         await loadTop()
     }
 
+    enum ChipIcon { case custom(String), system(String) }
+
+    private func shufChip(_ title: String, icon: ChipIcon, _ act: @escaping () async -> Void) -> some View {
+        let red = Color(hex: 0xff5c6a) // a brighter, more saturated red for the words and icon
+        return Button { Task { await act() } } label: {
+            HStack(spacing: 8) {
+                switch icon {
+                case .custom(let n): Icon(name: n, size: 18, color: red)
+                case .system(let n): Image(systemName: n).font(.system(size: 15, weight: .bold)).foregroundStyle(red).frame(width: 18, height: 18)
+                }
+                Text(title).font(.q(14)).foregroundStyle(red).lineLimit(1)
+            }
+            .padding(.horizontal, 16).frame(height: 40)
+            .background(Color(hex: 0x1f1113), in: RoundedRectangle(cornerRadius: 7, style: .continuous)) // darker behind them
+        }
+        .buttonStyle(PressStyle())
+    }
+
     private func say(_ t: String) {
         toast = t
         Task { try? await Task.sleep(nanoseconds: 2_500_000_000); if toast == t { toast = "" } }
     }
 
     private func shuffleAll() async {
-        let r = await Api.randomSongs(300)
+        // five to start on, the rest behind them while the first plays
+        let r = await Api.randomSongs(5)
         if r.isEmpty { return say("No songs found") }
-        pm.shuffle(r, more: { await Api.randomSongs(100) })
+        pm.shuffleQuick(first: r, rest: { await Api.randomSongs(300) }, more: { await Api.randomSongs(100) })
     }
     private func shuffleSongs() async {
-        guard let r = try? await Api.songs(["Limit": 3000, "Filters": "IsFavorite"]), !r.items.isEmpty else { return say("No favourite songs yet") }
-        pm.shuffle(r.items)
+        guard let r = try? await Api.songs(["Limit": 5, "Filters": "IsFavorite", "SortBy": "Random"]), !r.items.isEmpty else { return say("No favourite songs yet") }
+        pm.shuffleQuick(first: r.items, rest: { ((try? await Api.songs(["Limit": 3000, "Filters": "IsFavorite"]))?.items) ?? [] })
     }
     private func shuffleAlbums() async {
         guard let r = try? await Api.items(["IncludeItemTypes": "MusicAlbum", "Recursive": true, "Filters": "IsFavorite", "Limit": 200]), !r.isEmpty else { return say("No favourite albums yet") }
@@ -667,14 +703,20 @@ struct MusicScreen: View {
     }
     private func shuffleDownloads() async {
         guard let d = try? await Api.request("/YtSearch/MyDownloads"), let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any], let ids = o["ids"] as? [String], !ids.isEmpty else { return say("You have not downloaded any songs yet") }
-        var flat: [Item] = []
-        var i = 0
-        while i < ids.count {
-            flat += (try? await Api.items(["Ids": ids[i..<min(i + 80, ids.count)].joined(separator: ","), "Fields": SONG_FIELDS])) ?? []
-            i += 80
-        }
-        if flat.isEmpty { return say("Your downloaded songs are no longer here") }
-        pm.shuffle(flat)
+        // five picked at random to start on; the others are fetched, 80 at a time, while they play
+        let mixed = ids.shuffled()
+        let first = (try? await Api.items(["Ids": mixed.prefix(5).joined(separator: ","), "Fields": SONG_FIELDS])) ?? []
+        if first.isEmpty { return say("Your downloaded songs are no longer here") }
+        let others = Array(mixed.dropFirst(5))
+        pm.shuffleQuick(first: first, rest: {
+            var flat: [Item] = []
+            var i = 0
+            while i < others.count {
+                flat += (try? await Api.items(["Ids": others[i..<min(i + 80, others.count)].joined(separator: ","), "Fields": SONG_FIELDS])) ?? []
+                i += 80
+            }
+            return flat
+        })
     }
 }
 
@@ -693,6 +735,36 @@ struct ListScreen: View {
     @State private var error: String?
     @State private var fav: Bool?
 
+    private static let albumQ = { (id: String) -> [String: Any?] in ["AlbumIds": id, "SortBy": "ParentIndexNumber,IndexNumber,SortName"] }
+    private static let artistSongsQ = { (id: String) -> [String: Any?] in ["ArtistIds": id, "SortBy": "PlayCount,SortName", "SortOrder": "Descending", "Limit": 200] }
+    private static let artistAlbumsQ = { (id: String) -> [String: Any?] in ["userId": Api.uid, "ArtistIds": id, "IncludeItemTypes": "MusicAlbum", "Recursive": true, "SortBy": "ProductionYear,SortName", "SortOrder": "Descending"] }
+
+    /// A mix's name, from the mixes list kept on the phone, else from its address.
+    private static func mixName(_ id: String) -> String {
+        let want = String(id.dropFirst(4))
+        return Plugin.savedMixes()?.mixes?.first { slug($0.name) == want }?.name ?? want.replacingOccurrences(of: "-", with: " ")
+    }
+
+    init(id: String, kind: ListKind) {
+        self.id = id; self.kind = kind
+        // open filled in: a mix or Favourites has its title at once (no album skeleton first), and an album, artist or
+        // playlist shows what it showed last time while it asks again
+        var h: Item?, s: [Item] = [], a: [Item] = []
+        if id == "favourites" { h = Item(id: id, name: "Favourites", type: "Playlist") }
+        else if id.hasPrefix("mix-") { h = Item(id: id, name: Self.mixName(id), type: "Playlist") }
+        else {
+            h = Api.savedItem(id)
+            switch kind {
+            case .album: s = Api.savedSongs(Self.albumQ(id)) ?? []
+            case .artist:
+                s = Api.savedSongs(Self.artistSongsQ(id)) ?? []
+                a = (Api.saved("/Items", Self.artistAlbumsQ(id)) as ItemsResult?)?.items ?? []
+            case .playlist: s = (Api.saved("/Playlists/\(id)/Items", ["userId": Api.uid, "Fields": "RunTimeTicks,AlbumArtist"]) as ItemsResult?)?.items ?? []
+            }
+        }
+        _head = State(initialValue: h); _songs = State(initialValue: s); _albums = State(initialValue: a)
+    }
+
     var body: some View {
         let width = UIScreen.main.bounds.width
         let artW = kind == .artist ? min(220, width - 32) : width * 0.7
@@ -701,6 +773,23 @@ struct ListScreen: View {
 
         let favPage = id == "favourites" || (head.map(isFavouritesList) ?? false)
         Page(bg: favPage ? Color(hex: 0x170b0f) : .bg) {
+            // nothing in yet: the whole page as a skeleton (cover, title, buttons, songs), then the error box after 5 s or a failure
+            if head == nil && (loading || error != nil) {
+                LoadGate(failed: error != nil, retry: { await load() }) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Skeleton(width: artW, height: artW, radius: kind == .artist ? artW / 2 : 12).frame(maxWidth: .infinity)
+                        Skeleton(width: 200, height: 26, radius: 8).padding(.top, 18)
+                        Skeleton(width: 130, height: 14, radius: 5).padding(.top, 10)
+                        HStack(spacing: 10) {
+                            Skeleton(width: 120, height: 44, radius: 22)
+                            Skeleton(width: 44, height: 44, radius: 22)
+                            Skeleton(width: 44, height: 44, radius: 22)
+                        }.padding(.top, 19)
+                    }
+                    .padding(.horizontal, 16).padding(.top, 82)
+                    SongColumnSkeleton().padding(.top, 24)
+                }
+            }
             if let head {
                 VStack(alignment: .leading, spacing: 0) {
                     if favPage {
@@ -753,13 +842,15 @@ struct ListScreen: View {
             }
             if kind == .artist && !albums.isEmpty {
                 H2("Albums").padding(.top, -6)
-                TileWrap { ForEach(albums) { MusicTile(it: $0) } }
+                HRow(height: MusicTile.height(), pad: 28) { ForEach(albums) { MusicTile(it: $0) } }.padding(.top, 19) // a row that scrolls sideways, as on Music
                 H2("Songs").padding(.top, -6)
             }
             Color.clear.frame(height: 16)
             if songs.isEmpty {
-                if loading { ProgressView().tint(Color.dimText).frame(maxWidth: .infinity).padding(24) }
-                else if let e = error { Note(e, error: true) } else { Note("Nothing here yet") }
+                if head == nil { EmptyView() } // the page skeleton above stands for everything
+                else if loading || error != nil {
+                    LoadGate(failed: error != nil, retry: { await load() }) { SongColumnSkeleton().padding(.top, 8) }
+                } else { Note("Nothing here yet") }
             } else {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(songs.enumerated()), id: \.offset) { i, s in
@@ -797,25 +888,28 @@ struct ListScreen: View {
             switch kind {
             case .album:
                 async let h = Api.item(id)
-                async let s = Api.songs(["AlbumIds": id, "SortBy": "ParentIndexNumber,IndexNumber,SortName"])
+                async let s = Api.songs(Self.albumQ(id))
                 head = try await h
                 songs = try await s.items
             case .artist:
+                // each part shows as soon as it arrives: the header and albums don't wait for the 200 songs
                 async let h = Api.item(id)
-                async let a = Api.items(["ArtistIds": id, "IncludeItemTypes": "MusicAlbum", "Recursive": true, "SortBy": "ProductionYear,SortName", "SortOrder": "Descending"])
-                async let s = Api.songs(["ArtistIds": id, "SortBy": "PlayCount,SortName", "SortOrder": "Descending", "Limit": 200])
+                async let a: ItemsResult = Api.get("/Items", Self.artistAlbumsQ(id))
+                async let s = Api.songs(Self.artistSongsQ(id))
                 head = try await h
-                albums = (try? await a) ?? []
+                if let a = try? await a { albums = a.items }
                 songs = try await s.items
             case .playlist:
                 if id == "favourites" {
                     head = Item(id: id, name: "Favourites", type: "Playlist")
                     songs = await Api.favouriteSongs()
                 } else if id.hasPrefix("mix-") {
-                    let want = String(id.dropFirst(4))
-                    let m = await Plugin.mixes()
-                    let name = m?.mixes?.first { slug($0.name) == want }?.name ?? want.replacingOccurrences(of: "-", with: " ")
-                    head = Item(id: id, name: name, type: "Playlist")
+                    // the title is already up (from the init); the name sent is the mixes list's, fetched if it wasn't kept
+                    var name = head?.title ?? Self.mixName(id)
+                    if Plugin.savedMixes() == nil {
+                        let want = String(id.dropFirst(4))
+                        if let n = await Plugin.mixes()?.mixes?.first(where: { slug($0.name) == want })?.name { name = n; head = Item(id: id, name: n, type: "Playlist") }
+                    }
                     songs = await Plugin.genreMix(name, n: 100)
                 } else {
                     async let h = Api.item(id)

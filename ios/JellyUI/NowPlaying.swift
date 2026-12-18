@@ -81,7 +81,7 @@ struct MiniPlayer: View {
                     HStack(spacing: 4) {
                         mini("skipPrev") { pm.previous() }
                         Button { pm.toggle() } label: {
-                            Icon(name: pm.isPlaying || pm.loading ? "pause" : "play", size: 22, color: .bg)
+                            RoundIcon(name: pm.isPlaying || pm.loading ? "pause" : "play", color: .bg).frame(width: 22, height: 22)
                                 .frame(width: 46, height: 46).background(Color.pink, in: Circle())
                         }.buttonStyle(PressStyle()).accessibilityLabel(pm.isPlaying ? "Pause" : "Play")
                         mini("skipNext") { pm.nextSong() }
@@ -89,8 +89,14 @@ struct MiniPlayer: View {
                 }
             }
             .padding(.leading, 13).padding(.trailing, 10).padding(.vertical, 10)
-            // Liquid Glass, like the tab bar under it (the web's corner: 20)
-            .glassEffect(.regular.tint(tint.opacity(0.6)), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            // Liquid Glass, like the tab bar under it (the web's corner: 20). It is a layer behind the bar, not on it:
+            // .glassEffect on the bar itself swallowed every tap on its buttons, which fell through to the page beneath
+            .background {
+                Color.clear
+                    .glassEffect(.regular.tint(tint.opacity(0.6)), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .allowsHitTesting(false)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .task(id: it.id) {
                 // the cover's average colour, darkened, as the web's bar does
                 guard let u = Pic.square(it, 160), let c = await CoverColours.load(u) else { return }
@@ -127,14 +133,15 @@ struct MiniPlayer: View {
         // a full screen that was left marked open but is not showing (a close that was cut short) is reset, so a tap always opens it
         func show() { if pm.showFull { pm.showFull = false; DispatchQueue.main.async { pm.showFull = true } } else { pm.showFull = true } }
         guard let c = pm.current, !FullArt.ready(c) else { show(); return }
-        // the art is not in memory yet (a slow network, a song just started): the sheet waits for it, at most 0.8 s
+        // the art is not in memory yet (a song just started): the sheet waits for it, but only a moment (0.25 s), and not
+        // past the loading finishing: a picture that failed to load never counts as ready, which made every open wait in full
         if opening { return }
         opening = true
         Task { @MainActor in
-            let load = Task { await FullArt.prepare(c) }
-            let end = Date().addingTimeInterval(0.8)
-            while !FullArt.ready(c) && Date() < end { try? await Task.sleep(nanoseconds: 25_000_000) }
-            _ = load
+            var done = false
+            Task { await FullArt.prepare(c); done = true }
+            let end = Date().addingTimeInterval(0.25)
+            while !done && !FullArt.ready(c) && Date() < end { try? await Task.sleep(nanoseconds: 15_000_000) }
             opening = false
             FrameMonitor.event("player", FullArt.ready(c) ? "art ready" : "art late, opening anyway")
             show()
@@ -142,7 +149,7 @@ struct MiniPlayer: View {
     }
 
     private func mini(_ name: String, color: Color = Color(hex: 0xd4d4d4), _ a: @escaping () -> Void) -> some View {
-        Button(action: a) { Icon(name: name, size: 22, color: color).frame(width: 38, height: 38) }.buttonStyle(.plain)
+        Button(action: a) { RoundIcon(name: name, color: color).frame(width: 20, height: 20).frame(width: 38, height: 38) }.buttonStyle(.plain)
     }
 }
 
@@ -487,12 +494,23 @@ struct NowPlaying: View {
         let ink = look.ink
         return ZStack(alignment: .bottom) {
             VStack(spacing: 10) {
-                HStack(spacing: 0) {
-                    fs("skipPrev", "Previous") { pm.previous() }
-                    fs(pm.isPlaying || pm.loading ? "pause" : "play", pm.isPlaying || pm.loading ? "Pause" : "Play", main: true) { pm.toggle() }
-                    fs("skipNext", "Next") { pm.nextSong() }
+                ZStack {
+                    HStack(spacing: 0) {
+                        fs("skipPrev", "Previous") { pm.previous() }
+                        fs(pm.isPlaying || pm.loading ? "pause" : "play", pm.isPlaying || pm.loading ? "Pause" : "Play", main: true) { pm.toggle() }
+                        fs("skipNext", "Next") { pm.nextSong() }
+                    }
+                    .padding(.horizontal, 38) // the web's grid: the three sit over columns 2-7, centred over the four below
+                    .frame(width: 304)
+                    // shuffle at the screen's left edge, repeat (off / all / one) at its right
+                    HStack(spacing: 0) {
+                        modeButton(nil, loop: SHUFFLE_ROUND_D, on: pm.shuffleOn, label: "Shuffle") { pm.toggleShuffle() }
+                        Spacer(minLength: 0)
+                        modeButton(nil, loop: pm.repeatMode == "one" ? LOOP_ONE_D : LOOP_D, on: pm.repeatMode != "off",
+                                   label: pm.repeatMode == "off" ? "Repeat off" : (pm.repeatMode == "all" ? "Repeat all" : "Repeat one")) { pm.cycleRepeat() }
+                    }
+                    .padding(.horizontal, 14)
                 }
-                .padding(.horizontal, 38) // the web's grid: the three sit over columns 2-7, centred over the four below
                 HStack(spacing: 0) {
                     // the lyrics button (new in the Swift app): shows or hides the lyrics
                     cell { Button { if !noLyrics { withAnimation(.easeInOut(duration: 0.3)) { coverOnly.toggle() } } } label: {
@@ -507,8 +525,10 @@ struct NowPlaying: View {
                     }.buttonStyle(.plain) }
                     if let it { cell { SongMenu(it: it, player: true) { Icon(name: "moreV", size: 22, color: ink.color()).frame(width: 46, height: 46) } } }
                 }
+                .frame(width: 304)
             }
-            .frame(width: 304).padding(.bottom, 18 + bottom).contentShape(Rectangle()).simultaneousGesture(zone(H))
+            // full width, so the shuffle and loop buttons at the screen's edges take taps
+            .frame(maxWidth: .infinity).padding(.bottom, 18 + bottom).contentShape(Rectangle()).simultaneousGesture(zone(H))
             // no contentShape here: the padding below the bar is part of this view, and a shape over it swallowed every tap on the buttons under it
             // no layout animation inside the bar: the sheet's opening animation slid the times in from the top-left corner
             PlayBar(duration: pm.duration, ink: ink).geometryGroup().padding(.horizontal, 14).padding(.bottom, 138 + bottom)
@@ -518,12 +538,31 @@ struct NowPlaying: View {
 
     private func cell<C: View>(@ViewBuilder _ c: () -> C) -> some View { c().frame(width: 76).frame(maxWidth: .infinity) }
 
+    /// shuffle / repeat: full colour with a dot under it when on, faint when off
+    private func modeButton(_ d: String?, loop: String? = nil, on: Bool, label: String, _ action: @escaping () -> Void) -> some View {
+        let ink = look.ink
+        return Button(action: action) {
+            VStack(spacing: 3) {
+                Group {
+                    // the loop is drawn as even 2 pt lines with round ends: the same weight as the shuffle beside it, both halves alike
+                    if let loop { SVGPath(d: loop).stroke(ink.color(on ? 1 : 0.45), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round)) }
+                    else if let d { SVGPath(d: d).fill(ink.color(on ? 1 : 0.45)) }
+                }
+                .frame(width: 22, height: 22)
+                Circle().fill(ink.color()).frame(width: 4, height: 4).opacity(on ? 1 : 0)
+            }
+            .frame(width: 46, height: 46)
+        }
+        .buttonStyle(PressStyle()).accessibilityLabel(label)
+    }
+
     private func fs(_ name: String, _ label: String, main: Bool = false, _ action: @escaping () -> Void) -> some View {
         let size: CGFloat = main ? 54 : 46
         let ink = look.ink
         return cell {
             Button(action: action) {
-                Icon(name: name, size: 22, color: main ? Color(hex: 0x0c0c0e) : ink.color()).frame(width: size, height: size)
+                RoundIcon(name: name, color: main ? Color(red: look.bottom.0 / 255, green: look.bottom.1 / 255, blue: look.bottom.2 / 255) : ink.color())
+                    .frame(width: main ? 24 : 22, height: main ? 24 : 22).frame(width: size, height: size)
                     .background(main ? ink.color() : .clear, in: Circle())
             }.buttonStyle(PressStyle()).accessibilityLabel(label).accessibilityIdentifier("fs-" + label)
         }
@@ -615,6 +654,7 @@ struct QueuePanel: View {
     var locked = false
     @Environment(PlayerModel.self) private var pm
     @State private var touching = false // the person's finger is scrolling the list (programmatic scrolls never change the level)
+    @State private var viewH: CGFloat = UIScreen.main.bounds.height // the list's visible height
 
     /// scrolls a row to 40 under the list's top (the room kept above the first row), not to the very top: a row's point at y = f * 66
     /// meets the list's point at f * its height, so f = 40 / (height - 66)
@@ -634,7 +674,10 @@ struct QueuePanel: View {
                                 .id(i)
                                 .onAppear { if i >= pm.queue.count - 6 { pm.moreQueue() } }
                         }
-                        Color.clear.frame(height: 90 + bottom)
+                        // room at the end so the playing song can always reach the top, even near the end of the queue:
+                        // the rows from it down plus this fill the list below the 40 kept above it
+                        let left = CGFloat(max(0, pm.queue.count - pm.index)) * 66
+                        Color.clear.frame(height: max(90 + bottom, viewH - 40 - left))
                     }
                     .padding(.horizontal, 12).padding(.top, 40)
                 }
@@ -648,6 +691,7 @@ struct QueuePanel: View {
                         Color.black
                     }
                 }
+                .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { _, h in viewH = h }
                 .scrollDisabled(locked)
                 .onScrollPhaseChange { _, p in touching = p == .interacting || p == .tracking }
                 .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { old, y in
@@ -739,7 +783,7 @@ private struct QueueRow: View {
             }
             Spacer(minLength: 0)
         }
-        .opacity(played ? 0.5 : 1)
+        .opacity(!Net.playable(song) ? 0.3 : (played ? 0.5 : 1)) // offline and not saved: skipped
         .padding(.vertical, 11).padding(.horizontal, 10).frame(height: 66)
         .background(now ? Color.white.opacity(0.07) : Color.black.opacity(0.001), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -811,5 +855,37 @@ struct RowSwipe: UIGestureRecognizerRepresentable {
         case .cancelled, .failed: ended(0, 0)
         default: break
         }
+    }
+}
+
+/// the loop: two rounded halves, each the other turned half a turn, with matching arrowheads
+private let LOOP_D = "M4 12V9.5A3.5 3.5 0 0 1 7.5 6H19M16 3l3 3-3 3M20 12v2.5a3.5 3.5 0 0 1-3.5 3.5H5M8 21l-3-3 3-3"
+/// repeat one: the loop with a small 1 inside
+private let LOOP_ONE_D = LOOP_D + "M11 10.6l1.4-1V14.4"
+/// shuffle in the loop's style: two lines that cross in soft curves, each ending in the same arrowhead
+private let SHUFFLE_ROUND_D = "M4 7h2.5c2 0 3.2 1 4.3 2.7l2.4 4.6c1.1 1.7 2.3 2.7 4.3 2.7H19M16 14l3 3-3 3M4 17h2.5c1.5 0 2.5-.6 3.4-1.6M14.1 8.6c.9-1 1.9-1.6 3.4-1.6H19M16 4l3 3-3 3"
+
+/// The player's play / pause / previous / next drawn with rounded corners (a filled shape traced with a round-joined line),
+/// to sit with the loop and shuffle.
+struct RoundIcon: View {
+    let name: String
+    let color: Color
+    private var shape: (fill: String, line: String) {
+        switch name {
+        case "play": return ("M8.5 5.8v12.4l9.8-6.2z", "")
+        case "pause": return ("M7.5 5.5h2.6v13H7.5zM13.9 5.5h2.6v13h-2.6z", "")
+        case "skipPrev": return ("M17.5 6.8v10.4L9.6 12z", "M6.5 6.5v11")
+        case "skipNext": return ("M6.5 6.8v10.4l7.9-5.2z", "M17.5 6.5v11")
+        default: return ("", "")
+        }
+    }
+    var body: some View {
+        let s = shape
+        if s.fill.isEmpty { Icon(name: name, size: 22, color: color) } // the other controls keep their own drawing
+        else { ZStack {
+            SVGPath(d: s.fill).fill(color)
+            SVGPath(d: s.fill).stroke(color, style: StrokeStyle(lineWidth: 2.2, lineJoin: .round))
+            if !s.line.isEmpty { SVGPath(d: s.line).stroke(color, style: StrokeStyle(lineWidth: 2.4, lineCap: .round)) }
+        } }
     }
 }

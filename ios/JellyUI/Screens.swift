@@ -7,9 +7,11 @@ struct JellyUIApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var session = Session.shared
     @State private var player = PlayerModel.shared
+    @Environment(\.scenePhase) private var scenePhase
 
     init() {
         DebugLog.start()
+        Disk.trim() // keep the saved answers and pictures within their limits
     }
 
     var body: some Scene {
@@ -20,6 +22,8 @@ struct JellyUIApp: App {
             .environment(session)
             .environment(player)
             .onChange(of: session.isSignedIn) { _, on in if !on { PlayerModel.shared.stop() } }
+            // places watched in downloads with no connection go to the server when the app comes back
+            .onChange(of: scenePhase) { _, p in if p == .active && session.isSignedIn { Task { await VideoDownloads.shared.sync() } } }
             .preferredColorScheme(.dark)
             .tint(Color.pink)
             .background(Color.bg.ignoresSafeArea())
@@ -45,93 +49,198 @@ struct LoginView: View {
     @FocusState private var focus: Field?
     enum Field { case address, user, pw }
 
+    @State private var showPw = false
+    /// shown on the sign-in button itself after a wrong password, then fades back to "Sign in"
+    @State private var btnMsg: String?
+    @State private var shakes: CGFloat = 0
+    @State private var cooling = false
+
     var body: some View {
         ZStack {
             Color.bg.ignoresSafeArea()
+            // a soft pink glow behind the card, like the web's backdrop
+            RadialGradient(colors: [Color.pink.opacity(0.10), .clear], center: .top, startRadius: 0, endRadius: 520)
+                .ignoresSafeArea()
+            GeometryReader { geo in
+            ScrollViewReader { sv in
             ScrollView {
-                VStack(spacing: 14) {
-                    if let img = UIImage(contentsOfFile: Bundle.main.path(forResource: "logo", ofType: "png") ?? "") {
-                        Image(uiImage: img).resizable().scaledToFit().frame(width: 56, height: 56)
+                VStack(spacing: 0) {
+                    HStack(alignment: .center, spacing: 10) {
+                        logo
+                        Text("Monarth").font(.lato(24)).foregroundStyle(Color.pink)
+                        Spacer()
                     }
+                    .padding(.leading, 10).padding(.top, 10).padding(.bottom, 22)
                     if step == 0 {
-                        Text("Connect to server").font(.q(30)).foregroundStyle(Color.pink)
-                        label("Server address")
-                        field("192.168.1.10:8096 or media.example.com", $address, secure: false, f: .address)
-                            .keyboardType(.URL).submitLabel(.go).onSubmit { Task { await connect() } }
+                        Text("Enter the address of your server").font(.q(15)).foregroundStyle(Color.dimText)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 4).padding(.bottom, 12)
+                        field("192.168.1.10:8096 or media.example.com", $address, icon: "server.rack", f: .address)
+                            .keyboardType(.URL).textContentType(.URL).submitLabel(.go).onSubmit { Task { await connect() } }
                         errorText
-                        Btn(label: busy ? "Connecting…" : "Connect", kind: .primary, busy: busy) { Task { await connect() } }.frame(width: 160)
+                        Btn(label: busy ? "Connecting…" : "Continue", kind: .primary, busy: busy) { Task { await connect() } }
+                            .frame(maxWidth: .infinity)
                     } else {
-                        Text("Sign in").font(.q(30)).foregroundStyle(Color.pink)
-                        Button { step = 0; error = "" } label: {
-                            Text("\(serverName.isEmpty ? Session.shared.server : serverName) · Change").font(.q(14)).foregroundStyle(Color.pink)
-                        }.buttonStyle(.plain)
-                        label("Username")
-                        field("", $user, secure: false, f: .user).textContentType(.username).submitLabel(.next).onSubmit { focus = .pw }
-                        label("Password")
-                        field("", $pw, secure: true, f: .pw).textContentType(.password).submitLabel(.go).onSubmit { Task { await signIn() } }
+                        HStack(spacing: 8) {
+                            Image(systemName: "server.rack").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.dimText)
+                            Text(serverName.isEmpty ? Session.shared.server : serverName).font(.q(14)).foregroundStyle(Color.pink)
+                                .lineLimit(1)
+                            Rectangle().fill(Color.white.opacity(0.12)).frame(width: 1, height: 14)
+                            Button { step = 0; error = ""; showPw = false } label: {
+                                Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.dimText)
+                                    .frame(width: 22, height: 22).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Change server")
+                        }
+                        .padding(.leading, 12).padding(.trailing, 6).padding(.vertical, 4)
+                        .background(Color.surfaceHi, in: Capsule())
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 16)
+                        VStack(spacing: 12) {
+                            field("Username", $user, icon: "person", f: .user)
+                                .textContentType(.username).submitLabel(.next).onSubmit { focus = .pw }
+                            field("Password", $pw, icon: "lock", secure: !showPw, f: .pw, trailing: AnyView(eye))
+                                .textContentType(.password).submitLabel(.go).onSubmit { Task { await signIn() } }
+                        }
                         errorText
-                        Btn(label: busy ? "Signing in…" : "Sign in", kind: .primary, busy: busy) { Task { await signIn() } }.frame(width: 160)
+                        Btn(label: btnMsg ?? (busy ? "Signing in…" : "Sign in"), kind: btnMsg == nil ? .primary : .danger, busy: busy) {
+                            Task { await signIn() }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .modifier(Shake(amount: shakes))
+                        .allowsHitTesting(!cooling)
                     }
                 }
-                .padding(.vertical, 28).padding(.horizontal, 20)
-                .background(Color(hex: 0x121214), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .padding(.horizontal, 14).frame(maxWidth: 560)
-                .frame(maxWidth: .infinity, minHeight: UIScreen.main.bounds.height - 120, alignment: .center)
+                // concentric corners: card radius = field radius (25, a 50pt capsule) + padding (16),
+                // and the 14pt gap to the screen edge keeps it inside the phone's ~55pt corner
+                .padding(16)
+                .background(Color(hex: 0x121214), in: RoundedRectangle(cornerRadius: 41, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 41, style: .continuous).stroke(Color.white.opacity(0.05)))
+                .padding(.horizontal, 14).frame(maxWidth: 460)
+                .id("card")
+                // the visible height (it shrinks while the keyboard is up), so the card sits centred above the keyboard
+                .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .center)
+                .animation(.easeOut(duration: 0.2), value: step)
             }
             .scrollDismissesKeyboard(.interactively)
+            .onChange(of: focus) { _, f in
+                guard f != nil else { return }
+                withAnimation(.easeOut(duration: 0.25)) { sv.scrollTo("card", anchor: .bottom) }
+            }
+            }
+            }
         }
         .task { if step == 1, let n = try? await Api.probe(Session.shared.server) { serverName = n } }
     }
 
-    private var errorText: some View {
-        Text(error).font(.q(14)).foregroundStyle(Color.danger).multilineTextAlignment(.center).frame(minHeight: 20)
-    }
-
-    private func label(_ t: String) -> some View {
-        Text(t).font(.q(13)).foregroundStyle(Color.dimText).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 12).padding(.bottom, -6)
-    }
-
-    private func field(_ placeholder: String, _ text: Binding<String>, secure: Bool, f: Field) -> some View {
-        Group {
-            if secure { SecureField("", text: text, prompt: Text(placeholder).foregroundStyle(Color(hex: 0x6f6262))) }
-            else { TextField("", text: text, prompt: Text(placeholder).foregroundStyle(Color(hex: 0x6f6262))) }
+    @ViewBuilder private var logo: some View {
+        if let img = UIImage(contentsOfFile: Bundle.main.path(forResource: "logo", ofType: "png") ?? "") {
+            Image(uiImage: img).resizable().scaledToFit().frame(width: 30, height: 30)
+                .shadow(color: Color.pink.opacity(0.25), radius: 10)
         }
-        .focused($focus, equals: f)
-        .font(.q(18)).foregroundStyle(Color.pink)
-        .textInputAutocapitalization(.never).autocorrectionDisabled()
-        .padding(.horizontal, 18).frame(height: 46).background(Color.surfaceHi, in: Capsule())
+    }
+
+    /// show / hide the password; focus stays in the field
+    private var eye: some View {
+        Button {
+            showPw.toggle()
+            DispatchQueue.main.async { focus = .pw }
+        } label: {
+            Image(systemName: showPw ? "eye.slash" : "eye").font(.system(size: 16, weight: .medium))
+                .foregroundStyle(Color.dimText).frame(width: 40, height: 40).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(showPw ? "Hide password" : "Show password")
+    }
+
+    private var errorText: some View {
+        Text(error).font(.q(14)).foregroundStyle(Color.danger).multilineTextAlignment(.center)
+            .frame(minHeight: 20).padding(.vertical, 10)
+    }
+
+    private func field(_ placeholder: String, _ text: Binding<String>, icon: String, secure: Bool = false, f: Field, trailing: AnyView? = nil) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon).font(.system(size: 15, weight: .medium))
+                .foregroundStyle(focus == f ? Color.pink : Color.dimText).frame(width: 20)
+            Group {
+                if secure { SecureField("", text: text, prompt: Text(placeholder).foregroundStyle(Color(hex: 0x6f6262))) }
+                else { TextField("", text: text, prompt: Text(placeholder).foregroundStyle(Color(hex: 0x6f6262))) }
+            }
+            .focused($focus, equals: f)
+            // typed names and passwords use the system font: Questrial's j looks like an i
+            .font(.system(size: 17)).foregroundStyle(Color.pink)
+            .textInputAutocapitalization(.never).autocorrectionDisabled()
+            .accessibilityLabel(placeholder)
+            if let trailing { trailing }
+        }
+        .padding(.leading, 16).padding(.trailing, trailing == nil ? 16 : 4).frame(height: 50)
+        .background(Color.surfaceHi, in: Capsule())
+        .overlay(Capsule().stroke(focus == f ? Color.pink.opacity(0.45) : .clear, lineWidth: 1))
+        .animation(.easeOut(duration: 0.15), value: focus)
     }
 
     private func connect() async {
         if busy { return }
-        let base = Session.normalise(address)
-        guard !base.isEmpty else { error = "Enter your server address"; return }
+        let tries = Session.candidates(address)
+        guard !tries.isEmpty else { error = "Enter your server address"; return }
         busy = true; error = ""
         defer { busy = false }
-        do {
-            serverName = try await Api.probe(base)
-            session.server = base
-            step = 1
-        } catch { self.error = error.localizedDescription }
+        var first: Error?
+        for (n, base) in tries.enumerated() {
+            do {
+                // https is tried briefly when http is still to come, so a server with no https is not a long wait
+                let got = try await Api.locate(base, timeout: n + 1 < tries.count ? 6 : 15)
+                serverName = got.name
+                session.server = got.base
+                address = got.base
+                step = 1
+                return
+            } catch { if first == nil { first = error } }
+        }
+        self.error = first?.localizedDescription ?? "Can't reach that address."
     }
 
     private func signIn() async {
-        if busy { return }
+        if busy || cooling { return }
         let u = user.trimmingCharacters(in: .whitespaces)
         guard !u.isEmpty else { error = "Enter your username"; return }
         guard !pw.isEmpty else { error = "Enter your password"; return }
         busy = true; error = ""
-        defer { busy = false }
         do {
             try await Api.login(base: session.server, name: u, pw: pw)
+            busy = false
             Mem.clear()
             pw = ""
         } catch {
-            self.error = error.localizedDescription
+            busy = false
             pw = ""
+            showPw = false
             fails += 1
+            cooling = true
+            let wrong = [400, 401, 403].contains((error as? ApiError)?.status ?? 0)
+            if wrong {
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                withAnimation(.easeOut(duration: 0.2)) { btnMsg = "Wrong credentials" }
+                withAnimation(.linear(duration: 0.45)) { shakes += 1 }
+            } else {
+                self.error = error.localizedDescription
+            }
+            focus = .pw
             // each wrong try makes the next one wait a little longer, so guessing is slow
-            try? await Task.sleep(nanoseconds: UInt64(min(4000, 700 * fails)) * 1_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(max(1600, min(4000, 700 * fails))) * 1_000_000)
+            withAnimation(.easeInOut(duration: 0.4)) { btnMsg = nil }
+            cooling = false
         }
+    }
+}
+
+/// a quick side-to-side shake (three wiggles each time `amount` goes up by one)
+struct Shake: GeometryEffect {
+    var amount: CGFloat
+    var animatableData: CGFloat {
+        get { amount }
+        set { amount = newValue }
+    }
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        ProjectionTransform(CGAffineTransform(translationX: 8 * sin(amount * .pi * 6), y: 0))
     }
 }

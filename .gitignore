@@ -2,5 +2,5 @@
 DerivedData/
 dist/
 .DS_Store
-
-build/
+tools/
+web-src/

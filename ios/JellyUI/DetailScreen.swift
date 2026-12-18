@@ -1,5 +1,7 @@
+import AVKit
 import SwiftUI
 import UIKit
+import WebKit
 
 /// One shape for a library item and a Seerr title.
 struct DModel {
@@ -116,12 +118,9 @@ struct DetailScreen: View {
         let asked = reqSent || m.status == 2 || m.status == 3 || m.status == 4
         // the phone page: the search bar (with the Back button) sits above; a centred poster, then the text under it
         VStack(spacing: 0) {
-            Group {
-                if let p = m.poster { Pic_(p, radius: 10) } else {
-                    Color(hex: 0x181818).overlay(Text(String(m.title.prefix(1))).font(.q(44)).foregroundStyle(Color(hex: 0x6a6a70)))
-                }
-            }
-            .frame(width: 150, height: 225).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            // the top: the episode or film being watched (muted, from where it was left), else the trailer, else the poster.
+            // a tap plays from where the person was, or from the start (a show's first episode)
+            DetailHero(poster: m.poster, title: m.title, preview: preview(m), trailer: m.trailer) { heroTap(m, asked: asked) }
             Text(m.title).font(.q(28)).foregroundStyle(Color.pink).multilineTextAlignment(.center).shadow(color: .black, radius: 4, y: 1)
                 .frame(maxWidth: .infinity).padding(.top, 16)
             WrapCentered(spacing: 10) {
@@ -141,6 +140,7 @@ struct DetailScreen: View {
             if let d = m.director, !d.isEmpty {
                 (Text("\(m.dirLabel) ").foregroundStyle(Color.dimText) + Text(d).foregroundStyle(Color.midText)).font(.q(13)).padding(.top, 16).frame(maxWidth: .infinity, alignment: .leading)
             }
+            if let t = m.tmdb, let r = PendingRequest.byTmdb[t] { RequestInfo(r: r).padding(.top, 18) }
         }
         .padding(.horizontal, 28).padding(.top, 72)
 
@@ -153,7 +153,22 @@ struct DetailScreen: View {
                 }.frame(height: 8).padding(.top, 6)
             }
             VStack(spacing: 10) {
-                playButton(m, asked: asked)
+                HStack(spacing: 10) {
+                    playButton(m, asked: asked)
+                    if m.inLib, let jf = m.jf {
+                        Button {
+                            favOverride = !fav
+                            Task { await Api.setFavourite(jf, !fav) }
+                        } label: {
+                            Icon(name: "heart", size: 20, color: fav ? .pink : Color(hex: 0x8a8a90))
+                                .frame(width: 44, height: 44).background(Color.surfaceHi, in: Circle())
+                        }
+                        .buttonStyle(PressStyle())
+                        .accessibilityLabel(fav ? "Remove from favourites" : "Add to favourites")
+                        if !show { DownloadButton(id: jf) }
+                    }
+                }
+                if !show, m.inLib, let jf = m.jf { DownloadStatus(id: jf).frame(maxWidth: .infinity, alignment: .leading) }
                 let extra = extras(m, fav: fav)
                 if !extra.isEmpty { ActionRow(items: extra) }
             }
@@ -177,16 +192,45 @@ struct DetailScreen: View {
 
     private func extras(_ m: DModel, fav: Bool) -> [Act] {
         var out: [Act] = []
-        if let t = m.trailer, let u = URL(string: t) { out.append(Act(id: "trailer", icon: "trailer", label: "Trailer", action: { UIApplication.shared.open(u) })) }
-        if m.inLib, let jf = m.jf {
-            out.append(Act(id: "fav", icon: "heart", label: fav ? "Remove from favourites" : "Add to favourites", iconOnly: true, action: {
-                let on = !fav
-                favOverride = on
-                Task { await Api.setFavourite(jf, on) }
-            }))
-        }
+        // no Trailer button when the header is already playing the trailer
+        let inHeader = preview(m) == nil && DetailHero.ytId(m.trailer) != nil
+        if !inHeader, let t = m.trailer, let u = URL(string: t) { out.append(Act(id: "trailer", icon: "trailer", label: "Trailer", action: { UIApplication.shared.open(u) })) }
         if m.canDelete && session.isAdmin { out.append(Act(id: "del", icon: "trash", label: delBusy ? "Deleting…" : "Delete", kind: .danger, busy: delBusy, action: { confirmDelete = true })) }
         return out
+    }
+
+    /// what the top plays muted: the episode up next when the show is under way, the film when it was started
+    private func preview(_ m: DModel) -> (id: String, start: Double)? {
+        guard m.inLib else { return nil }
+        if show {
+            guard let n = next else { return nil }
+            let pos = Double(n.userData?.playbackPositionTicks ?? 0) / 1e7
+            let begun = pos > 0 || (n.parentIndexNumber ?? 1) > 1 || (n.indexNumber ?? 1) > 1
+            return begun ? (n.id, pos) : nil
+        }
+        guard m.pct > 0, let jf = m.jf, let it = item else { return nil }
+        return (jf, Double(it.userData?.playbackPositionTicks ?? 0) / 1e7)
+    }
+
+    private func heroTap(_ m: DModel, asked: Bool) {
+        if m.inLib, let jf = m.jf {
+            if show {
+                // where they were, or season 1 episode 1
+                if let p = preview(m) { nav.play = PlayRequest(itemId: p.id) }
+                else if let f = first ?? next { nav.play = PlayRequest(itemId: f.id) }
+                else { Task { await loadFirst(jf) } }
+            } else { nav.play = PlayRequest(itemId: jf) }
+        } else if !show, m.canPlayNow == true, let t = m.tmdb {
+            nav.play = PlayRequest(tmdb: t)
+        } else if let t = m.trailer, let u = URL(string: t) {
+            UIApplication.shared.open(u)
+        }
+    }
+
+    private func loadFirst(_ id: String) async {
+        if let s = try? await Api.seasons(id), let sid = s.first?.id, let eps = try? await Api.episodes(id, season: sid), let e = eps.first {
+            first = e; nav.play = PlayRequest(itemId: e.id)
+        }
     }
 
     private func hintText(_ m: DModel, asked: Bool) -> String {
@@ -257,7 +301,7 @@ struct DetailScreen: View {
     private func loadNext(_ id: String) async {
         let r: ItemsResult? = try? await Api.get("/Shows/NextUp", ["userId": Api.uid, "seriesId": id, "limit": 1])
         next = r?.items.first
-        if next == nil {
+        if next == nil || preview(fromJf(item!, show: true)) == nil {
             // nothing "up next": play from the first episode
             if let s = try? await Api.seasons(id), let sid = s.first?.id, let eps = try? await Api.episodes(id, season: sid) { first = eps.first }
         }
@@ -370,6 +414,7 @@ struct SeasonsView: View {
     @State private var open = false
     @State private var startIdx = 0
     @State private var err: String?
+    @State private var removeSeasonAsk = false
 
     private var lib: Bool { m.inLib && m.jf != nil }
 
@@ -386,7 +431,8 @@ struct SeasonsView: View {
                         .padding(.leading, 16).padding(.trailing, 10).frame(height: 40)
                         .background(Color.surfaceHi, in: Capsule())
                     }.buttonStyle(.plain)
-                    Text(loading ? "" : "\(eps.count) \(eps.count == 1 ? "episode" : "episodes")").font(.q(13)).foregroundStyle(Color.dimText)
+                    Spacer(minLength: 0)
+                    if lib, !loading, !eps.isEmpty { seasonDownload }
                 }
                 .padding(.top, 26).padding(.horizontal, 28).padding(.bottom, 12)
                 if loading {
@@ -397,7 +443,7 @@ struct SeasonsView: View {
                     Note("No episodes listed.").padding(.horizontal, 12)
                 } else {
                     VStack(spacing: 0) {
-                        ForEach(eps) { ep in EpisodeRow(ep: ep) { if let id = ep.jf { nav.play = PlayRequest(itemId: id) } } }
+                        ForEach(eps) { ep in EpisodeRow(ep: ep, download: lib) { if let id = ep.jf { nav.play = PlayRequest(itemId: id) } } }
                     }
                     .padding(.horizontal, 20)
                 }
@@ -420,6 +466,29 @@ struct SeasonsView: View {
                 }
             }
             .presentationDetents([.medium]).presentationBackground(Color(hex: 0x121214))
+        }
+    }
+
+    /// Downloads every episode of the season shown (or removes them all once they are on the phone).
+    private var seasonDownload: some View {
+        let ids = eps.compactMap(\.jf)
+        let store = VideoDownloads.shared
+        let have = ids.filter { store.entry($0) != nil }
+        let done = ids.filter { store.entry($0)?.done == true }
+        let all = !ids.isEmpty && have.count == ids.count
+        return Button {
+            if all && done.count == ids.count { removeSeasonAsk = true } else { store.start(ids) }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: all ? (done.count == ids.count ? "checkmark" : "arrow.down") : "arrow.down").font(.system(size: 13, weight: .semibold))
+                Text(all ? (done.count == ids.count ? "Downloaded" : "\(done.count) of \(ids.count)") : "Download season").font(.q(14))
+            }
+            .foregroundStyle(all ? Color.pink : Color(hex: 0xd4d4d4))
+            .padding(.horizontal, 14).frame(height: 40).background(Color.surfaceHi, in: Capsule())
+        }
+        .buttonStyle(PressStyle())
+        .confirmationDialog("Remove this season's downloads?", isPresented: $removeSeasonAsk, titleVisibility: .visible) {
+            Button("Remove \(ids.count) episodes", role: .destructive) { ids.forEach(store.remove) }
         }
     }
 
@@ -468,23 +537,33 @@ struct SeasonsView: View {
 
 struct EpisodeRow: View {
     let ep: Ep
+    var download = false
     var onTap: () -> Void
     var body: some View {
+        HStack(spacing: 4) {
+            row
+            if download, let id = ep.jf { DownloadButton(id: id, size: 34).padding(.trailing, 4) }
+        }
+    }
+    private var row: some View {
         Button(action: onTap) {
             HStack(spacing: 12) {
                 ZStack {
                     Color(hex: 0x18181c)
-                    if let u = ep.img { Pic_(u, radius: 0) }
+                    // not on the server: the still in grey, with a "can't play" mark where the play button would be
+                    if let u = ep.img { Pic_(u, radius: 0).grayscale(ep.jf == nil ? 1 : 0).opacity(ep.jf == nil ? 0.45 : 1) }
                     if ep.jf != nil {
                         Icon(name: "play", size: 22, color: .white).frame(width: 34, height: 34).background(Color.black.opacity(0.55), in: Circle())
-                    } else if let n = ep.n {
-                        Text(String(n)).font(.q(26)).foregroundStyle(ep.img == nil ? Color(hex: 0x34343a) : .white).shadow(color: .black, radius: 3, y: 1)
+                    } else {
+                        Image(systemName: "nosign").font(.system(size: 17, weight: .semibold)).foregroundStyle(Color(hex: 0xb0b0b6))
+                            .frame(width: 34, height: 34).background(Color.black.opacity(0.55), in: Circle())
                     }
                 }
                 .frame(width: 112, height: 63).clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("\(ep.n.map { "\($0). " } ?? "")\(ep.name)").font(.q(15)).foregroundStyle(Color(hex: 0xe6e6e6)).lineLimit(1)
+                    Text("\(ep.n.map { "\($0). " } ?? "")\(ep.name)").font(.q(15)).foregroundStyle(ep.jf == nil ? Color(hex: 0x7a7a80) : Color(hex: 0xe6e6e6)).lineLimit(1)
                     Text(ep.overview ?? "").font(.q(12)).foregroundStyle(Color.dimText).lineLimit(2).padding(.top, 4)
+                    if download, let id = ep.jf { DownloadStatus(id: id).padding(.top, 3) }
                     if ep.pct > 0 {
                         // the whole length of the episode, with the part already watched filled, so what is left shows
                         ZStack(alignment: .leading) {
@@ -498,6 +577,7 @@ struct EpisodeRow: View {
             .padding(8).padding(.bottom, 4)
         }
         .buttonStyle(PressStyle()).disabled(ep.jf == nil)
+        .accessibilityHint(ep.jf == nil ? "Not on the server" : "")
     }
 }
 
@@ -509,5 +589,194 @@ extension Pic {
     static func episodeThumb(_ it: Item, h: Int = 240) -> URL? {
         guard let t = it.imageTag("Primary") else { return nil }
         return Api.url("/Items/\(it.id)/Images/Primary", ["maxHeight": h, "quality": 85, "tag": t])
+    }
+}
+
+
+/// on a title opened from a pending request: who asked for it, which seasons, when
+private struct RequestInfo: View {
+    let r: PendingRequest
+    var body: some View {
+        let seasons = r.seasons ?? []
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Pending request").font(.q(13)).foregroundStyle(Color.pink)
+            row("person", "Requested by", r.requestedBy ?? "Someone")
+            if r.type == "tv" {
+                row("square.stack", seasons.count == 1 ? "Season" : "Seasons", seasons.isEmpty ? "All" : seasons.map(String.init).joined(separator: ", "))
+            }
+            if r.is4k == true { row("4k.tv", "Quality", "4K") }
+            if let d = when { row("clock", "Asked", d) }
+        }
+        .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var when: String? {
+        guard let c = r.created else { return nil }
+        let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        guard let d = f.date(from: c) ?? ISO8601DateFormatter().date(from: c) else { return nil }
+        return RelativeDateTimeFormatter().localizedString(for: d, relativeTo: .now)
+    }
+
+    private func row(_ icon: String, _ k: String, _ v: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon).font(.system(size: 13)).foregroundStyle(Color.dimText).frame(width: 18)
+            Text(k).font(.q(14)).foregroundStyle(Color.dimText)
+            Spacer(minLength: 8)
+            Text(v).font(.q(14)).foregroundStyle(Color(hex: 0xd4d4d4)).multilineTextAlignment(.trailing)
+        }
+    }
+}
+
+
+// MARK: - The top of a title's page
+
+private struct DetailHero: View {
+    let poster: URL?
+    let title: String
+    let preview: (id: String, start: Double)?
+    let trailer: String?
+    let onTap: () -> Void
+
+    private var ytId: String? { Self.ytId(trailer) }
+
+    /// the YouTube id of a trailer link (the header can only play YouTube trailers)
+    static func ytId(_ trailer: String?) -> String? {
+        guard let t = trailer, let r = t.range(of: "(?:v=|youtu\\.be/|embed/)([A-Za-z0-9_-]{11})", options: .regularExpression) else { return nil }
+        return String(t[r].suffix(11))
+    }
+
+    var body: some View {
+        ZStack {
+            // the poster's colours, blurred, while the video loads (and behind a trailer's letterbox)
+            if let p = poster { Pic_(p, radius: 0).blur(radius: 30).overlay(Color.black.opacity(0.35)) } else { Color(hex: 0x181818) }
+            if let p = preview { ItemPreview(id: p.id, start: p.start).id(p.id) }
+            else if let y = ytId { TrailerPreview(id: y).allowsHitTesting(false) }
+            else if let p = poster { Pic_(p, radius: 6, fit: .fit).padding(.vertical, 14) }
+            else { Text(String(title.prefix(1))).font(.q(44)).foregroundStyle(Color(hex: 0x6a6a70)) }
+        }
+        // the play mark sits in the bottom left corner, out of the picture's way
+        .overlay(alignment: .bottomLeading) {
+            Image(systemName: "play.fill").font(.system(size: 15)).foregroundStyle(.white)
+                .frame(width: 38, height: 38).background(.black.opacity(0.5), in: Circle())
+                .padding(12)
+        }
+        .frame(maxWidth: .infinity).aspectRatio(16 / 9, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .onTapGesture(perform: onTap)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel("Play \(title)")
+    }
+}
+
+/// A library episode or film, muted and looping, from where it was left (a low bitrate: it is only a preview)
+private struct ItemPreview: View {
+    let id: String
+    let start: Double
+    @State private var player = AVPlayer()
+    @State private var shown = false
+
+    var body: some View {
+        PreviewSurface(player: player)
+            .opacity(shown ? 1 : 0)
+            .animation(.easeIn(duration: 0.4), value: shown)
+            .task {
+                player.isMuted = true
+                player.preventsDisplaySleepDuringVideoPlayback = false
+                player.allowsExternalPlayback = false
+                let vm = VideoModel(PlayRequest(itemId: id))
+                defer { vm.dispose() }
+                guard (try? await vm.open(id, at: start, bitrate: 3_000_000)) != nil, let u = vm.source?.url, !Task.isCancelled else { return }
+                player.replaceCurrentItem(with: AVPlayerItem(url: u))
+                if start > 1 { await player.seek(to: CMTime(seconds: start, preferredTimescale: 600)) }
+                guard !Task.isCancelled else { return }
+                player.play()
+                shown = true
+            }
+            .onDisappear { player.pause(); player.replaceCurrentItem(with: nil) }
+    }
+}
+
+private struct PreviewSurface: UIViewRepresentable {
+    let player: AVPlayer
+    func makeUIView(context: Context) -> PlayerLayerView {
+        let v = PlayerLayerView()
+        v.playerLayer.player = player
+        v.playerLayer.videoGravity = .resizeAspectFill
+        v.backgroundColor = .clear
+        return v
+    }
+    func updateUIView(_ v: PlayerLayerView, context: Context) {}
+}
+
+/// The trailer from YouTube, muted and looping (the web's hover preview). YouTube draws its own buttons, title and
+/// captions over the picture whenever it is not plainly playing, so the picture is only shown once it has played a few
+/// seconds (those have faded by then), and is hidden again while it pauses, buffers or loops back to the start.
+private struct TrailerPreview: View {
+    let id: String
+    @State private var clean = false
+    var body: some View {
+        TrailerWeb(id: id) { playing in
+            withAnimation(.easeInOut(duration: playing ? 0.6 : 0.2)) { clean = playing }
+        }
+        .opacity(clean ? 1 : 0)
+    }
+}
+
+private struct TrailerWeb: UIViewRepresentable {
+    let id: String
+    var onClean: (Bool) -> Void
+
+    final class Coord: NSObject, WKScriptMessageHandler {
+        var onClean: (Bool) -> Void = { _ in }
+        func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+            if let b = m.body as? Bool { DispatchQueue.main.async { self.onClean(b) } }
+        }
+    }
+    func makeCoordinator() -> Coord { Coord() }
+
+    func makeUIView(context: Context) -> WKWebView {
+        context.coordinator.onClean = onClean
+        let c = WKWebViewConfiguration()
+        c.allowsInlineMediaPlayback = true
+        c.mediaTypesRequiringUserActionForPlayback = []
+        c.userContentController.add(context.coordinator, name: "clean")
+        let w = WKWebView(frame: .zero, configuration: c)
+        w.isOpaque = false
+        w.backgroundColor = .clear
+        w.scrollView.isScrollEnabled = false
+        w.isUserInteractionEnabled = false
+        let html = """
+        <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>html,body{margin:0;height:100%;background:#000;overflow:hidden}#p{position:absolute;top:50%;left:50%;width:100%;height:100%;transform:translate(-50%,-50%) scale(1.04);border:0;pointer-events:none}</style></head>
+        <body><div id="p"></div><script>
+        var t = null, P = null;
+        function say(b) { try { webkit.messageHandlers.clean.postMessage(b) } catch (e) {} }
+        function onYouTubeIframeAPIReady() {
+          P = new YT.Player('p', { host: 'https://www.youtube-nocookie.com', videoId: '\(id)',
+            playerVars: { autoplay: 1, mute: 1, controls: 0, playsinline: 1, rel: 0, modestbranding: 1, iv_load_policy: 3,
+                          cc_load_policy: 0, disablekb: 1, fs: 0, showinfo: 0, origin: location.origin },
+            events: {
+              onReady: function (e) { e.target.mute(); try { e.target.unloadModule('captions'); e.target.unloadModule('cc') } catch (x) {} e.target.playVideo() },
+              onStateChange: function (e) {
+                clearTimeout(t)
+                if (e.data === 1) { try { P.unloadModule('captions'); P.unloadModule('cc') } catch (x) {} t = setTimeout(function () { say(true) }, 3200) }
+                else { say(false) }
+                // the end: hidden, back to the start and on again (YouTube's own loop shows its end screen)
+                if (e.data === 0) { P.seekTo(0, true); P.playVideo() }
+              }
+            } })
+        }
+        </script><script src="https://www.youtube.com/iframe_api"></script></body></html>
+        """
+        // a real https origin: YouTube refuses an embed with no referrer
+        w.loadHTMLString(html, baseURL: URL(string: "https://jellyui.app/"))
+        return w
+    }
+    func updateUIView(_ w: WKWebView, context: Context) { context.coordinator.onClean = onClean }
+    static func dismantleUIView(_ w: WKWebView, coordinator: Coord) {
+        w.configuration.userContentController.removeScriptMessageHandler(forName: "clean")
+        w.loadHTMLString("", baseURL: nil)
     }
 }

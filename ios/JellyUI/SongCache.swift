@@ -85,6 +85,39 @@ final class SongCache {
         monitor.start(queue: DispatchQueue(label: "net"))
     }
 
+    // MARK: the songs' details (name, artist, cover), kept with them so the saved songs can be listed with no connection
+
+    private lazy var metaFile = dir.appendingPathComponent("songs.json")
+    private lazy var metas: [String: Item] = {
+        guard let d = try? Data(contentsOf: metaFile), let m = try? JSONDecoder().decode([String: Item].self, from: d) else { return [:] }
+        return m
+    }()
+    private var metaDirty = false
+
+    /// Keeps the details of songs that are saved, or about to be.
+    func remember(_ items: [Item]) {
+        lock.lock()
+        for it in items where metas[it.id] == nil { metas[it.id] = it; metaDirty = true }
+        let write = metaDirty
+        lock.unlock()
+        if write { saveMetas() }
+    }
+
+    private func saveMetas() {
+        lock.lock()
+        // only the saved ones are written (a song that never finished saving is not listed)
+        let keep = metas.filter { manifest[$0.key] != nil || busy.contains($0.key) || waiting.contains($0.key) }
+        metas = keep; metaDirty = false
+        lock.unlock()
+        if let d = try? JSONEncoder().encode(keep) { try? d.write(to: metaFile, options: .atomic) }
+    }
+
+    /// The songs on this device, the most recently played first (the ones whose details are known).
+    func savedItems() -> [Item] {
+        lock.lock(); defer { lock.unlock() }
+        return manifest.sorted { $0.value.at > $1.value.at }.compactMap { metas[$0.key] }
+    }
+
     private var exts: [String: String] = Dictionary(uniqueKeysWithValues: (UserDefaults.standard.dictionary(forKey: "songexts") as? [String: String] ?? [:]).map { ($0.key, $0.value) })
     private func file(_ id: String) -> URL { dir.appendingPathComponent(id + "." + (exts[id] ?? "mp3")) }
     private static func ext(for mime: String?, url: URL?) -> String {
@@ -145,9 +178,13 @@ final class SongCache {
         guard s.songCache, !(s.songCacheWifi && !wifi), queue.indices.contains(i) else { return }
         var ahead = queue[(i + 1)..<min(queue.count, i + 1 + max(0, s.songAhead))].map(\.id)
         if i > 0 { ahead.append(queue[i - 1].id) } // the one before too: Previous plays at once
+        // their lyrics are kept on the phone with them, so a saved song shows its lyrics offline too
+        let lyricItems = Array(queue[(i + 1)..<min(queue.count, i + 1 + max(0, s.songAhead))])
+        Task { for it in lyricItems { _ = await LyricsStore.shared.load(it) } }
         lock.lock()
         waiting = ahead.filter { manifest[$0] == nil && !busy.contains($0) }
         lock.unlock()
+        remember(Array(queue[max(0, i - 1)..<min(queue.count, i + 1 + max(0, s.songAhead))]))
         pump()
         currentTimer?.cancel()
         let cur = queue[i].id
@@ -203,7 +240,14 @@ final class SongCache {
             self.manifest[id] = Entry(size: size, at: Date().timeIntervalSince1970)
             self.trim(limit: limit)
             self.save()
+            let meta = self.metas[id]
             self.lock.unlock()
+            // its cover too, at the sizes the lists, the queue and the full-screen player ask for, so a saved song has art offline
+            if let meta {
+                Task.detached(priority: .utility) {
+                    for px in [120, 132, 160, 600, 700] { if let u = Pic.square(meta, px) { _ = await ImageStore.shared.load(u) } }
+                }
+            }
         }.resume()
     }
 

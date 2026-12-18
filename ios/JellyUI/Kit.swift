@@ -5,6 +5,8 @@ import UIKit
 
 extension Font {
     static func q(_ size: CGFloat) -> Font { .custom("Questrial", size: size) }
+    /// section and page titles: Questrial (with `.heavy()` to thicken it, as the font has no bold)
+    static func qb(_ size: CGFloat) -> Font { .custom("Questrial", size: size) }
     static func lato(_ size: CGFloat) -> Font { .custom("Lato-Black", size: size) }
 }
 
@@ -220,12 +222,20 @@ struct Icon: View {
 
 // MARK: - Text and buttons
 
+/// Bold for Questrial, which has no bold of its own: the text is drawn again a fraction of a point to the right and down.
+extension View {
+    func heavy(_ by: CGFloat = 0.7) -> some View {
+        // the copies are drawing only: VoiceOver reads the title once
+        ZStack { self; self.offset(x: by).accessibilityHidden(true); self.offset(x: by / 2, y: by / 3).accessibilityHidden(true) }
+    }
+}
+
 struct H2: View {
     let text: String
     var first = false
     init(_ t: String, first: Bool = false) { text = t; self.first = first }
     var body: some View {
-        Text(text).font(.q(20)).foregroundStyle(Color.pink)
+        Text(text).font(.qb(20)).foregroundStyle(Color.pink).heavy()
             .shadow(color: .black, radius: 4, y: 1)
             .padding(.leading, 28).padding(.top, first ? 70 : 36) // the web's phone gutter
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -239,6 +249,46 @@ struct Note: View {
     var body: some View {
         Text(text).font(.q(15)).foregroundStyle(error ? Color.danger : Color.dimText).padding(.horizontal, 16).padding(.top, 16)
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// "An error has occurred" with a Reload button: a load that failed (no connection, or the server answered with an error),
+/// or one still going after 5 seconds.
+struct ErrorBox: View {
+    var retry: () async -> Void
+    @State private var busy = false
+    @Environment(Nav.self) private var nav: Nav?
+    var body: some View {
+        VStack(spacing: 14) {
+            let off = !Net.shared.online
+            Image(systemName: off ? "wifi.slash" : "exclamationmark.triangle").font(.system(size: 26, weight: .medium)).foregroundStyle(Color.dimText)
+            Text(off ? "You're offline" : "An error has occurred").font(.q(18)).foregroundStyle(Color.dimText)
+            Btn(label: busy ? "Reloading…" : "Reload", kind: .alt, busy: busy) {
+                Task { busy = true; await retry(); busy = false }
+            }
+            .frame(width: 170)
+            if off { Btn(label: "Open downloads", kind: .alt) { nav?.root(.downloads) }.frame(width: 210) }
+        }
+        .frame(maxWidth: .infinity).padding(.vertical, 30)
+    }
+}
+
+/// What a section shows until its content is in: the skeleton while it loads, and `ErrorBox` once the load has failed or
+/// has taken more than 5 seconds. (An empty answer is the caller's to say: this is only for "not loaded yet".)
+struct LoadGate<Skeleton: View>: View {
+    var failed: Bool
+    var retry: () async -> Void
+    @ViewBuilder var skeleton: () -> Skeleton
+    @State private var slow = false
+    var body: some View {
+        if failed || slow {
+            ErrorBox { slow = false; await retry() }
+        } else {
+            skeleton().task {
+                try? await Task.sleep(for: .seconds(5))
+                if !Task.isCancelled { slow = true }
+            }
+        }
     }
 }
 

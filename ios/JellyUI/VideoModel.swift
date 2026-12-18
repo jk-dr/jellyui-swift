@@ -127,6 +127,8 @@ final class VideoModel {
     var subIndex = -1
     var audioIndex = -1
     var maxBitrate = Settings.shared.maxBitrate
+    /// playing a film or episode saved on the phone (no stream; the place watched is kept on the phone too)
+    var local: DLItem?
 
     @ObservationIgnored private var gone = false
     @ObservationIgnored private var skipGate = false
@@ -178,6 +180,8 @@ final class VideoModel {
     private func stale(_ id: String) -> Bool { if let r = request.itemId { return r != id }; return false }
 
     private func startItem(_ id: String) async throws {
+        if let dl = VideoDownloads.shared.ready(id) { await startLocal(dl); return }
+        local = nil
         var it = try await Api.item(id)
         if stale(id) { return }
         if it.type == "TvChannel", let ch: Item = try? await Api.get("/LiveTv/Channels/\(it.id)", ["userId": Api.uid]) { it.currentProgram = ch.currentProgram }
@@ -198,6 +202,43 @@ final class VideoModel {
         phase = .loading; message = "Opening the stream…"
         try await open(it.id, at: startSec, auto: !isLive)
         if !tm.isEmpty { pollDownloaded(tm) }
+    }
+
+    /// A download: played from the file on the phone, so it opens with no connection.
+    private func startLocal(_ dl: DLItem) async {
+        local = dl
+        itemId = dl.id; isLive = false; isEpisode = dl.isEpisode
+        title = dl.isEpisode ? (dl.seriesName ?? dl.title) : dl.title
+        epLabel = dl.isEpisode ? "Season \(dl.season.map(String.init) ?? "?") · Episode \(dl.episode.map(String.init) ?? "?") - \(dl.title)" : ""
+        poster = (dl.seriesPoster ?? dl.poster).map(VideoDownloads.abs)
+        duration = dl.runtime
+        // where it was left: the phone's own place when it has not been sent yet, otherwise the server's (another device may have moved it on)
+        var pos = dl.watched ? 0 : dl.position
+        if !dl.needsSync, let it = await VideoDownloads.quickItem(dl.id), let ud = it.userData {
+            pos = ud.played == true ? 0 : Double(ud.playbackPositionTicks ?? 0) / 1e7
+            favourite = it.isFavourite
+        }
+        if stale(dl.id) || gone { return }
+        startSec = (duration > 0 && pos / duration > 0.95) ? 0 : pos
+        let n = VideoDownloads.shared.neighbours(dl)
+        prevId = n.prev; nextId = n.next
+        openLocal(dl, at: startSec)
+    }
+
+    private func openLocal(_ dl: DLItem, at start: Double) {
+        guard let f = dl.file else { return }
+        // the saved text subtitles stand in for the file's own, read from the phone by the same subtitle drawing
+        let subs: [[String: Any]] = dl.subs.map { s in
+            ["Index": s.index, "Type": "Subtitle", "Language": s.language as Any, "DisplayTitle": s.title as Any, "IsForced": s.forced,
+             "IsDefault": s.isDefault, "IsTextSubtitleStream": true, "DeliveryUrl": VideoDownloads.abs(s.file).absoluteString]
+        }
+        ms = MSource(["Id": dl.id, "MediaStreams": subs])
+        playSession = ""
+        startSec = start
+        keyN += 1
+        source = VSource(url: VideoDownloads.abs(f), transcode: false, key: keyN)
+        subIndex = -1; audioIndex = -1
+        phase = .ready
     }
 
     private func fromItem(_ it: Item) {
@@ -365,6 +406,8 @@ final class VideoModel {
                     ["Condition": "Equals", "Property": "IsInterlaced", "Value": "false", "IsRequired": false]]],
                 ["Type": "Video", "Codec": "hevc", "Conditions": [
                     ["Condition": "EqualsAny", "Property": "VideoProfile", "Value": "main|main 10", "IsRequired": false],
+                    // iPhones only decode HEVC labelled "hvc1"; a "hev1" file plays its sound with no picture, so the server repackages it
+                    ["Condition": "EqualsAny", "Property": "VideoCodecTag", "Value": "hvc1", "IsRequired": false],
                     ["Condition": "LessThanEqual", "Property": "VideoLevel", "Value": "183", "IsRequired": false],
                     ["Condition": "Equals", "Property": "IsInterlaced", "Value": "false", "IsRequired": false]]],
             ],
@@ -391,6 +434,8 @@ final class VideoModel {
 
     /// Asks the server how to play `id` and publishes the stream.
     func open(_ id: String, at start: Double, sub: Int? = nil, audio: Int? = nil, bitrate: Int? = nil, auto: Bool = false) async throws {
+        // a download has one file: a reopen (reconnect, a subtitle or quality change) starts it again where it was
+        if let dl = local, dl.id == id { openLocal(dl, at: start); return }
         let o = (sub: sub ?? subIndex, audio: audio ?? audioIndex, bitrate: bitrate ?? maxBitrate)
         let pi = try await playbackInfo(id, sub: o.sub, audio: o.audio, bitrate: o.bitrate)
         if gone || stale(id) { return }
@@ -432,6 +477,11 @@ final class VideoModel {
     }
 
     func report(_ kind: String, position: Double, paused: Bool) {
+        if let dl = local {
+            // kept on the phone first; sent to the server now if it answers, or later from the Downloads page
+            VideoDownloads.shared.record(dl.id, position: position, final: kind == "Stopped")
+            return
+        }
         let path = kind == "Playing" ? "/Sessions/Playing" : kind == "Stopped" ? "/Sessions/Playing/Stopped" : "/Sessions/Playing/Progress"
         let body = reportBody(position: position, paused: paused)
         Task { _ = try? await Api.request(path, method: "POST", body: body, quiet: true) }

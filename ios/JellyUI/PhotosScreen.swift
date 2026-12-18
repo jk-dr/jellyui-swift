@@ -86,6 +86,7 @@ struct PhotosScreen: View {
     @State private var folder: Item?
     @State private var kids: [Item] = []
     @State private var loading = true
+    @State private var failed = false
     @State private var pageNo = 1
     @State private var viewer: ViewerState?
     @State private var busy = false
@@ -117,7 +118,11 @@ struct PhotosScreen: View {
             Pager(cur: cur, total: pages) { pageNo = $0 }
             Color.clear.frame(height: 12)
             if rows.isEmpty {
-                if loading { ProgressView().tint(Color.dimText).frame(maxWidth: .infinity).padding(24) } else { Note("Nothing here yet") }
+                if loading || failed {
+                    LoadGate(failed: failed, retry: { await loadKids() }) {
+                        HStack(spacing: 4) { ForEach(0..<3, id: \.self) { _ in Skeleton(width: 120, height: 120, radius: 4) } }.padding(.horizontal, 11)
+                    }
+                } else { Note("Nothing here yet") }
             } else {
                 LazyVStack(alignment: .leading, spacing: GAP) {
                     ForEach(rows) { r in
@@ -127,12 +132,17 @@ struct PhotosScreen: View {
             }
             if pages > 1 { Pager(cur: cur, total: pages) { pageNo = $0 } }
         }
-        .task {
-            folder = try? await Api.item(id)
-            kids = (try? await Api.items(["ParentId": id, "SortBy": "SortName", "SortOrder": "Ascending", "Limit": 1000, "Fields": "PrimaryImageAspectRatio,Path,DateCreated,PremiereDate,Overview", "EnableImageTypes": "Primary", "ImageTypeLimit": 1])) ?? []
-            loading = false
-        }
+        .task { await loadKids() }
         .fullScreenCover(item: $viewer) { v in PhotoViewer(list: v.list, start: v.index, auto: v.auto) }
+    }
+
+    private func loadKids() async {
+        failed = false
+        folder = try? await Api.item(id)
+        let got = try? await Api.items(["ParentId": id, "SortBy": "SortName", "SortOrder": "Ascending", "Limit": 1000, "Fields": "PrimaryImageAspectRatio,Path,DateCreated,PremiereDate,Overview", "EnableImageTypes": "Primary", "ImageTypeLimit": 1])
+        kids = got ?? []
+        failed = got == nil
+        loading = false
     }
 
     private func open(_ it: Item, _ items: [Item]) {

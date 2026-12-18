@@ -210,28 +210,60 @@ actor LyricsStore {
         return r
     }
 
+    private struct TtmlResp: Decodable { var blocked: Bool?; var lines: [Lyr.TtmlLine]? }
+
+    /// The server's answer turned into lines (`ttml`: the word-timed file; otherwise Jellyfin's own lyrics).
+    private static func parse(_ d: Data, ttml: Bool, duration: Double) -> [LyricLine]? {
+        if ttml {
+            guard let r = try? jellyDecoder.decode(TtmlResp.self, from: d), r.blocked != true, let ls = r.lines, !ls.isEmpty else { return nil }
+            return Lyr.prep(Lyr.fromTtml(ls), duration: duration)
+        }
+        guard let j = try? JSONSerialization.jsonObject(with: d) else { return nil }
+        let ls = Lyr.fromJellyfin(j)
+        return ls.isEmpty ? nil : Lyr.prep(ls, duration: duration)
+    }
+
     private static func fetch(_ it: Item) async -> [LyricLine]? {
         let duration = it.seconds
+        // kept on the phone from an earlier play: no request, and it works offline
+        if let (d, ttml) = LyricsDisk.read(it.id), let ls = parse(d, ttml: ttml, duration: duration) { return ls }
         // the word-timed file first, then Jellyfin's own
-        struct Resp: Decodable { var blocked: Bool?; var lines: [Lyr.TtmlLine]? }
         var failed = false
         do {
-            let r: Resp = try await Api.get("/JellyUI/Ttml/\(it.id)", ["t": Int(Date().timeIntervalSince1970 * 1000)], quiet: true)
-            if r.blocked == true { return nil }
-            if let ls = r.lines, !ls.isEmpty { return Lyr.prep(Lyr.fromTtml(ls), duration: duration) }
+            let d = try await Api.request("/JellyUI/Ttml/\(it.id)", query: ["t": Int(Date().timeIntervalSince1970 * 1000)], quiet: true)
+            if (try? jellyDecoder.decode(TtmlResp.self, from: d))?.blocked == true { return nil }
+            if let ls = parse(d, ttml: true, duration: duration) { LyricsDisk.write(it.id, d, ttml: true); return ls }
         } catch let e as ApiError where e.status == 404 {
             // no plugin: that is an answer, not a failure
         } catch { failed = true }
         do {
             let d = try await Api.request("/Audio/\(it.id)/Lyrics", quiet: true)
-            if let j = try? JSONSerialization.jsonObject(with: d) {
-                let ls = Lyr.fromJellyfin(j)
-                if !ls.isEmpty { return Lyr.prep(ls, duration: duration) }
-            }
+            if let ls = parse(d, ttml: false, duration: duration) { LyricsDisk.write(it.id, d, ttml: false); return ls }
         } catch let e as ApiError where e.status == 404 {
         } catch { failed = true }
         if failed { await LyricsStore.shared.markFailed(it.id) }
         return nil
+    }
+}
+
+/// Lyrics kept on the phone (the server's answer as it came), so a song played before shows its lyrics at once, offline too.
+/// They live in Caches: the system may clear them when the phone is short of space, and they are fetched again.
+enum LyricsDisk {
+    private static let dir: URL = {
+        let d = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Lyrics", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }()
+    private static func file(_ id: String, ttml: Bool) -> URL { dir.appendingPathComponent(id + (ttml ? ".ttml.json" : ".jf.json")) }
+
+    static func read(_ id: String) -> (Data, Bool)? {
+        if let d = try? Data(contentsOf: file(id, ttml: true)) { return (d, true) }
+        if let d = try? Data(contentsOf: file(id, ttml: false)) { return (d, false) }
+        return nil
+    }
+    static func write(_ id: String, _ d: Data, ttml: Bool) {
+        try? d.write(to: file(id, ttml: ttml), options: .atomic)
+        if ttml { try? FileManager.default.removeItem(at: file(id, ttml: false)) }
     }
 }
 

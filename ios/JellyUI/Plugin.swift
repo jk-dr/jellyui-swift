@@ -48,6 +48,8 @@ final class Settings {
     var songCacheWifi: Bool { didSet { d.set(songCacheWifi, forKey: "s.songCacheWifi") } }
     var songAhead: Int { didSet { d.set(songAhead, forKey: "s.songAhead") } }
     var slideDelay: Int { didSet { d.set(slideDelay, forKey: "s.slideDelay") } }
+    var dlBitrate: Int { didSet { d.set(dlBitrate, forKey: "s.dlBitrate") } }
+    var dlWifiOnly: Bool { didSet { d.set(dlWifiOnly, forKey: "s.dlWifiOnly") } }
 
     private static func b(_ k: String, _ v: Bool) -> Bool { UserDefaults.standard.object(forKey: "s." + k) as? Bool ?? v }
     private static func i(_ k: String, _ v: Int) -> Int { UserDefaults.standard.object(forKey: "s." + k) as? Int ?? v }
@@ -78,6 +80,8 @@ final class Settings {
         songCacheMb = Self.i("songCacheMb", 1024)
         songCacheWifi = Self.b("songCacheWifi", true)
         songAhead = Self.i("songAhead", 2)
+        dlBitrate = Self.i("dlBitrate", 0)
+        dlWifiOnly = Self.b("dlWifiOnly", true)
         slideDelay = Self.i("slideDelay", 5)
     }
 }
@@ -130,12 +134,18 @@ struct HomeGenre: Decodable, Hashable, Identifiable {
     var id: String
     var name: String
     var count: Int
-    enum K: String, CodingKey { case id, name, count }
+    /// a TMDB backdrop for the tile (Seerr's genre slider has one per genre), once the plugin sends it
+    var backdrop: String?
+    /// the server's colour for the genre ("#82171A"), taken from its picture
+    var tint: String?
+    enum K: String, CodingKey { case id, name, count, backdrop, backdrops, tint }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: K.self)
         id = (try? c.decode(Flex.self, forKey: .id).s) ?? ""
         name = (try? c.decode(String.self, forKey: .name)) ?? ""
         count = (try? c.decode(Int.self, forKey: .count)) ?? 0
+        backdrop = (try? c.decode(String.self, forKey: .backdrop)) ?? (try? c.decode([String].self, forKey: .backdrops))?.first
+        tint = try? c.decode(String.self, forKey: .tint)
     }
 }
 
@@ -161,7 +171,9 @@ struct PendingRequest: Decodable, Hashable, Identifiable {
     var seasons: [Int]?
     var is4k: Bool?
     var requestedBy: String?
-    enum K: String, CodingKey { case id, type, title, year, poster, seasons, is4k, requestedBy }
+    var tmdbId: String?
+    var created: String?
+    enum K: String, CodingKey { case id, type, title, year, poster, seasons, is4k, requestedBy, tmdbId, created }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: K.self)
         id = (try? c.decode(Int.self, forKey: .id)) ?? 0
@@ -172,7 +184,12 @@ struct PendingRequest: Decodable, Hashable, Identifiable {
         seasons = try? c.decode([Int].self, forKey: .seasons)
         is4k = try? c.decode(Bool.self, forKey: .is4k)
         requestedBy = try? c.decode(String.self, forKey: .requestedBy)
+        tmdbId = try? c.decode(Flex.self, forKey: .tmdbId).s
+        created = try? c.decode(String.self, forKey: .created)
     }
+
+    /// the pending requests last shown on Home, by TMDB id, so a title's page can say who asked for it
+    @MainActor static var byTmdb: [String: PendingRequest] = [:]
 }
 
 struct RequestsData: Decodable {
@@ -183,6 +200,9 @@ struct RequestsData: Decodable {
 struct Collection: Decodable {
     var name: String?
     var logo: String?
+    /// a genre's picture (TMDB backdrop path) and colour, the same as its Home tile's
+    var backdrop: String?
+    var tint: String?
     var kind: String?
     var items: [SeerrTile]?
     var pages: Int?
@@ -307,6 +327,7 @@ enum Plugin {
     }
 
     static func mixes() async -> MixesData? { try? await Api.get("/JellyUI/Mixes", quiet: true) }
+    static func savedMixes() -> MixesData? { Api.saved("/JellyUI/Mixes") }
     static func genreMix(_ genre: String, n: Int = 100) async -> [Item] {
         guard let d = try? await Api.request("/JellyUI/GenreMix", method: "POST", body: ["genre": genre, "n": n, "served": 0, "exclude": []], quiet: true),
               let r = try? jellyDecoder.decode(Api.ItemList.self, from: d) else { return [] }
@@ -333,4 +354,14 @@ func genreHue(_ s: String) -> Double {
     var h = 0
     for u in s.utf16 { h = (h &* 31 &+ Int(u)) % 360 }
     return Double(h)
+}
+
+extension Color {
+    /// "#82171A" (or "82171A") from the server; nil for anything else
+    init?(hexString: String?) {
+        guard var h = hexString?.trimmingCharacters(in: .whitespaces) else { return nil }
+        if h.hasPrefix("#") { h.removeFirst() }
+        guard h.count == 6, let v = UInt32(h, radix: 16) else { return nil }
+        self.init(hex: v)
+    }
 }

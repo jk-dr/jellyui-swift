@@ -8,6 +8,10 @@ import SwiftUI
 final class AppDelegate: NSObject, UIApplicationDelegate {
     static var mask: UIInterfaceOrientationMask = .portrait
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask { Self.mask }
+    /// the system woke the app because a film or episode finished downloading in the background
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String, completionHandler: @escaping () -> Void) {
+        MainActor.assumeIsolated { VideoDownloads.shared.backgroundDone = completionHandler }
+    }
 }
 
 enum Orient {
@@ -574,7 +578,9 @@ struct Stage: View {
         let mine = cueReq
         guard let s, let ms = pb.ms else { cues = []; return }
         let path = s.deliveryUrl ?? "/Videos/\(pb.itemId)/\(ms.id)/Subtitles/\(s.index)/0/Stream.vtt"
-        guard let u = Api.keyed(path), let (d, _) = try? await URLSession.shared.data(from: u), let t = String(data: d, encoding: .utf8) else {
+        // a download's subtitles are files on the phone
+        let url = path.hasPrefix("file://") ? URL(string: path) : Api.keyed(path)
+        guard let u = url, let (d, _) = try? await URLSession.shared.data(from: u), let t = String(data: d, encoding: .utf8) else {
             if mine == cueReq { cues = [] }
             return
         }

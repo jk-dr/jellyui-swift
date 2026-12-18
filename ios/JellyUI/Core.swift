@@ -59,13 +59,18 @@ final class Session {
         userId = nil
     }
 
-    /// "192.168.1.5:8096" -> "http://192.168.1.5:8096"
-    static func normalise(_ input: String) -> String {
+    /// "192.168.1.5:8096" -> "https://192.168.1.5:8096" (an address typed without http:// or https:// is tried as https first;
+    /// see `candidates`)
+    static func normalise(_ input: String) -> String { candidates(input).first ?? "" }
+
+    /// The addresses to try, in order: the one typed when it names http or https, else https and then http.
+    static func candidates(_ input: String) -> [String] {
         var s = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        if s.isEmpty { return "" }
-        if !s.lowercased().hasPrefix("http://") && !s.lowercased().hasPrefix("https://") { s = "http://" + s }
+        if s.isEmpty { return [] }
         while s.hasSuffix("/") { s.removeLast() }
-        return s
+        let l = s.lowercased()
+        if l.hasPrefix("http://") || l.hasPrefix("https://") { return [s] }
+        return ["https://" + s, "http://" + s]
     }
 }
 
@@ -220,8 +225,16 @@ enum Api {
             r.httpBody = try JSONSerialization.data(withJSONObject: body)
             r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        let (data, resp) = try await session.data(for: r)
+        let data: Data, resp: URLResponse
+        do { (data, resp) = try await session.data(for: r) } catch {
+            Net.requestFailed(error)
+            // no connection: what the server said last time (saved below), if there is one
+            if method == "GET", let saved = Disk.read(Disk.answers, u) { return saved }
+            throw error
+        }
+        Net.requestWorked()
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        if method == "GET", (200..<300).contains(code), data.count < 4_000_000 { Disk.write(Disk.answers, u, data) }
         if code == 401 && !quiet {
             await MainActor.run { Session.shared.signOut() }
         }
@@ -230,27 +243,48 @@ enum Api {
     }
 
     static func get<T: Decodable>(_ path: String, _ query: [String: Any?] = [:], quiet: Bool = false) async throws -> T {
+        let d = try await request(path, query: fields(path, query), quiet: quiet)
+        return try jellyDecoder.decode(T.self, from: d)
+    }
+
+    /// item lists also say whether this account may delete each item (the song menu's "Delete from storage" needs it)
+    private static func fields(_ path: String, _ query: [String: Any?]) -> [String: Any?] {
         var query = query
-        // item lists also say whether this account may delete each item (the song menu's "Delete from storage" needs it)
         if path.hasSuffix("/Items") {
             let f = (query["Fields"] ?? nil) as? String ?? ""
             if !f.contains("CanDelete") { query["Fields"] = f.isEmpty ? "CanDelete" : f + ",CanDelete" }
         }
-        let d = try await request(path, query: query, quiet: quiet)
-        return try jellyDecoder.decode(T.self, from: d)
+        return query
+    }
+
+    /// What the server answered last time to the same GET, read from the phone at once (nil if never asked): a page shows this
+    /// while it asks again, so it opens filled in.
+    static func saved<T: Decodable>(_ path: String, _ query: [String: Any?] = [:]) -> T? {
+        guard let u = url(path, fields(path, query)), let d = Disk.read(Disk.answers, u) else { return nil }
+        return try? jellyDecoder.decode(T.self, from: d)
     }
 
     // sign in
 
     struct Public: Decodable { var serverName: String }
 
-    static func probe(_ base: String) async throws -> String {
-        guard let u = URL(string: base + "/System/Info/Public") else { throw ApiError(status: 0, message: "That address isn't valid.") }
+    static func probe(_ base: String) async throws -> String { try await locate(base).name }
+
+    /// Checks a server address and gives its name and the address it really answers on: a server that redirects (http to
+    /// https, or to another path) is signed in to at the address it ends up on, because a sign-in sent to the old one is
+    /// redirected as a GET and fails.
+    static func locate(_ base: String, timeout: TimeInterval = 15) async throws -> (name: String, base: String) {
+        guard let u = URL(string: base + "/System/Info/Public"), u.host != nil else { throw ApiError(status: 0, message: "That address isn't valid.") }
         do {
-            let (d, r) = try await URLSession.shared.data(for: URLRequest(url: u, timeoutInterval: 15))
+            let (d, r) = try await URLSession.shared.data(for: URLRequest(url: u, timeoutInterval: timeout))
             if let c = (r as? HTTPURLResponse)?.statusCode, c != 200 { throw ApiError(status: c, message: "That address answered with an error (\(c)).") }
             let p = try jellyDecoder.decode(Public.self, from: d)
-            return p.serverName
+            var final = base
+            if let f = r.url?.absoluteString, f.lowercased().hasSuffix("/system/info/public") {
+                final = String(f.dropLast("/System/Info/Public".count))
+                while final.hasSuffix("/") { final.removeLast() }
+            }
+            return (p.serverName, final)
         } catch let e as ApiError {
             throw e
         } catch is DecodingError {
@@ -272,6 +306,10 @@ enum Api {
         do { (d, resp) = try await URLSession.shared.data(for: r) } catch { throw ApiError(status: 0, message: "Can't reach the server: check your connection") }
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if [400, 401, 403].contains(code) { throw ApiError(status: code, message: "Wrong name or password") }
+        // the sign-in was redirected (as a GET): the server wants another address, usually https
+        if code == 405 || (300..<400).contains(code) || (resp.url.map { $0 != u } ?? false) {
+            throw ApiError(status: code, message: "The server moved this sign-in to another address. Change the server and type it with https://")
+        }
         if code == 429 { throw ApiError(status: code, message: "Too many attempts: wait a moment and try again") }
         guard code == 200 else { throw ApiError(status: code, message: "Server error (\(code))") }
         guard let o = try JSONSerialization.jsonObject(with: d) as? [String: Any],
@@ -312,9 +350,18 @@ enum Api {
     static func library(_ kind: String) async throws -> [Item] {
         try await items(["IncludeItemTypes": kind, "Recursive": true, "SortBy": "SortName", "SortOrder": "Ascending", "Limit": 5000, "EnableImageTypes": "Primary", "ImageTypeLimit": 1])
     }
+    /// One item's full details. Not /Users/{id}/Items/{id}: that one always counts every song under an album or artist
+    /// (RecursiveItemCount, nothing here reads it), which takes this server 3 to 7 seconds. The list address with the fields
+    /// named answers the same in a tenth of a second.
+    static let itemFields = "Overview,Genres,People,MediaSources,MediaStreams,Studios,Taglines,ProviderIds,RemoteTrailers,ChildCount,DateCreated,PremiereDate,Chapters,ExternalUrls,CanDelete,AlbumArtist,Path,PrimaryImageAspectRatio"
     static func item(_ id: String) async throws -> Item {
-        try await get("/Users/\(uid)/Items/\(id)")
+        let r: ItemsResult = try await get("/Items", itemQuery(id))
+        guard let it = r.items.first else { throw ApiError(status: 404, message: "That item isn't on the server any more.") }
+        return it
     }
+    static func itemQuery(_ id: String) -> [String: Any?] { ["userId": uid, "Ids": id, "Fields": itemFields] }
+    /// the details saved from the last time this item was opened (nil if never)
+    static func savedItem(_ id: String) -> Item? { (saved("/Items", itemQuery(id)) as ItemsResult?)?.items.first }
     static func children(_ id: String) async throws -> [Item] {
         try await items(["ParentId": id, "SortBy": "ParentIndexNumber,IndexNumber,SortName", "Fields": "RunTimeTicks,AlbumArtist"])
     }
@@ -429,10 +476,19 @@ final class ImageStore {
         let t = Task<UIImage?, Never> {
             // the in-flight entry is removed when the load ends, whatever the outcome (the lock is held until it is stored)
             defer { self.finish(url) }
-            var r = URLRequest(url: url)
-            r.cachePolicy = .returnCacheDataElseLoad
-            r.setValue(Session.shared.authHeader(), forHTTPHeaderField: "Authorization")
-            guard let (d, _) = try? await Api.session.data(for: r), let raw = UIImage(data: d) else { return nil }
+            let raw: UIImage
+            if let d = Disk.read(Disk.pics, url), let i = UIImage(data: d) {
+                // saved on the phone before: no network needed (and it works offline)
+                raw = i
+                Disk.touch(Disk.pics, url)
+            } else {
+                var r = URLRequest(url: url)
+                r.cachePolicy = .returnCacheDataElseLoad
+                r.setValue(Session.shared.authHeader(), forHTTPHeaderField: "Authorization")
+                guard let (d, resp) = try? await Api.session.data(for: r), let i = UIImage(data: d) else { return nil }
+                if ((resp as? HTTPURLResponse)?.statusCode ?? 200) < 300 { Disk.write(Disk.pics, url, d) }
+                raw = i
+            }
             // decoded here, in the background, so the first draw on screen does not have to
             let i = await raw.byPreparingForDisplay() ?? raw
             self.mem.setObject(i, forKey: url as NSURL, cost: Int(i.size.width * i.size.height * i.scale * i.scale * 4))
@@ -454,12 +510,15 @@ struct Pic_: View {
     var radius: CGFloat = 8
     var fit: ContentMode = .fill
     @State private var image: UIImage?
+    @State private var lastPath: String?
 
     init(_ url: URL?, radius: CGFloat = 8, fit: ContentMode = .fill) {
         self.url = url
         self.radius = radius
         self.fit = fit
-        _image = State(initialValue: url.flatMap { ImageStore.shared.cached($0) })
+        let c = url.flatMap { ImageStore.shared.cached($0) }
+        _image = State(initialValue: c)
+        _lastPath = State(initialValue: c == nil ? nil : url?.path)
     }
 
     var body: some View {
@@ -473,13 +532,23 @@ struct Pic_: View {
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         .task(id: url) {
             guard let url else { image = nil; return }
-            if let c = ImageStore.shared.cached(url) { image = c; return }
-            // the previous item's picture must not stay up while this one loads
-            image = nil
-            let i = await ImageStore.shared.load(url)
-            // a load overtaken by a newer url (the task was cancelled) must not overwrite it
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.2)) { image = i }
+            if let c = ImageStore.shared.cached(url) { image = c; lastPath = url.path; return }
+            // another item's picture must not stay up while this one loads; the same item's (its address only gained a
+            // new version tag, as when saved data is replaced by fresh) stays until the new one is in
+            if url.path != lastPath { image = nil }
+            // a picture that fails (the server makes mix and playlist covers on request, and can miss one) is asked
+            // for again, a few times, instead of leaving the tile blank until the page is refreshed
+            for wait in [0.0, 1.0, 3.0, 8.0, 20.0] {
+                if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1e9)) }
+                // a load overtaken by a newer url (the task was cancelled) must not overwrite it
+                guard !Task.isCancelled else { return }
+                if let i = await ImageStore.shared.load(url) {
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.easeOut(duration: 0.2)) { image = i }
+                    lastPath = url.path
+                    return
+                }
+            }
         }
     }
 }

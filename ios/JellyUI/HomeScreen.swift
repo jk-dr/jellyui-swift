@@ -29,14 +29,25 @@ enum Mem {
         return e.value as? T
     }
     static func stale<T>(_ key: String) -> T? { store[key]?.value as? T }
+    /// the last value, from memory or (after the app was closed) from the phone
+    static func stale<T: Decodable>(_ key: String) -> T? {
+        if let v = store[key]?.value as? T { return v }
+        guard let d = Disk.readKey(key), let v = try? JSONDecoder().decode(T.self, from: d) else { return nil }
+        store[key] = (.distantPast, v) // known, but old: pages still ask again
+        return v
+    }
     static func set(_ key: String, _ v: Any) { store[key] = (Date(), v) }
+    static func set<T: Encodable>(_ key: String, _ v: T) {
+        store[key] = (Date(), v)
+        if let d = try? JSONEncoder().encode(v) { Disk.writeKey(key, d) }
+    }
     static func clear() { store = [:] }
 }
 
 private let coverType = ["movies": "Movie", "tvshows": "Series", "music": "MusicAlbum", "homevideos": "Photo,Video", "photos": "Photo,Video"]
 private let countType = ["movies": "Movie", "tvshows": "Series", "music": "Audio", "homevideos": "Video,Photo", "photos": "Photo,Video"]
 
-struct LibCover: Hashable { var n: Int?; var img: URL? }
+struct LibCover: Hashable, Codable { var n: Int?; var img: URL? }
 
 /// The home page, in the web's order and sizes: libraries, services, genres, continue watching, then Seerr's rows.
 struct HomeScreen: View {
@@ -45,14 +56,12 @@ struct HomeScreen: View {
     private let settings = Settings.shared
 
     @State private var views: [Item] = Mem.stale("views") ?? []
-    @State private var home: HomeData? = Mem.stale("home")
+    @State private var home: HomeData? = Mem.stale("home") ?? Api.saved("/JellyUI/Home")
     @State private var resume: [Item] = Mem.stale("resume") ?? []
-    @State private var reqs: RequestsData? = nil
     @State private var covers: [String: LibCover] = Mem.stale("libcovers") ?? [:]
     @State private var loaded = false
+    @State private var libsFailed = false
     @State private var svcKind = "network"
-    @State private var filters: [Int: String] = [:]
-    @State private var dismissed: Set<Int> = []
 
     private var libs: [Item] { views.filter { ($0.collectionType ?? "") != "" && $0.collectionType != "playlists" && $0.collectionType != "boxsets" } }
 
@@ -65,49 +74,41 @@ struct HomeScreen: View {
         let availKinds = kinds.filter { k in h?.services?.contains { $0.kind == k.0 } ?? false }
         let activeKind = availKinds.contains { $0.0 == svcKind } ? svcKind : (availKinds.first?.0 ?? svcKind)
         let svcList = (h?.services ?? []).filter { $0.kind == activeKind }
-        let pending = (reqs?.items ?? []).filter { !dismissed.contains($0.id) }
-        let showReqs = (reqs?.can ?? false) && !pending.isEmpty
 
         Page(refresh: { await load(force: true) }) {
             VStack(alignment: .leading, spacing: 0) {
-                if showReqs {
-                    Color.clear.frame(height: 58)
-                    PendingRequestsView(items: pending) { id in dismissed.insert(id) }
-                }
-
+                // requests waiting for approval are in the notifications (the bell), not here
                 if settings.homeLibraries {
-                    HomeHeader("Libraries", top: showReqs ? 24 : 80)
-                    if libs.isEmpty && !loaded {
-                        HRowSkeleton(height: 225, width: 150, pad: 28).padding(.vertical, 6)
+                    HomeHeader("Libraries", top: 14)
+                    if libs.isEmpty && (!loaded || libsFailed) {
+                        LoadGate(failed: libsFailed, retry: { await load(force: true) }) {
+                            HRowSkeleton(height: Tile.rowH, width: 150, pad: 28).padding(.vertical, 6)
+                        }
                     } else if libs.isEmpty {
                         Text("No libraries yet.").font(.q(16)).foregroundStyle(Color.dimText).frame(maxWidth: .infinity).padding(.top, 30)
                     } else {
-                        HomeRow(height: 225) { ForEach(libs) { LibraryTile(v: $0, cover: covers[$0.id]) } }
+                        HomeRow(height: Tile.rowH) { ForEach(libs) { LibraryTile(v: $0, cover: covers[$0.id]) } }
                     }
                 }
 
                 if h?.ready == true, !availKinds.isEmpty {
-                    HomeHeader("Explore Services", top: showReqs ? 18 : 36)
+                    HomeHeader("Explore Services", top: 36)
                     HomePills(options: availKinds.map { (value: $0.0, label: $0.1) }, value: Binding(get: { activeKind }, set: { svcKind = $0 }), top: 10)
                     HomeRow(height: 72) { ForEach(svcList) { ServiceLogo(s: $0) } }.padding(.top, 2)
                 } else if h == nil && !loaded {
                     // stand-ins with the real sections' sizes, so nothing moves when they arrive
-                    HomeHeader("Explore Services", top: showReqs ? 18 : 36)
+                    HomeHeader("Explore Services", top: 36)
                     Skeleton(width: 270, height: 40, radius: 20).padding(.leading, 28).padding(.top, 10)
                     HRowSkeleton(height: 72, width: 72, pad: 28).padding(.vertical, 6)
                     if settings.homeGenres {
                         HomeHeader("Genres")
-                        HRowSkeleton(height: 84, width: 210, pad: 28, gap: 10).padding(.vertical, 6)
-                    }
-                    if settings.homeTrending {
-                        Skeleton(width: 160, height: 26, radius: 8).padding(.leading, 28).padding(.top, 36)
-                        HRowSkeleton(height: 225, width: 150, pad: 28).padding(.vertical, 6)
+                        HRowSkeleton(height: 112, width: 210, pad: 28, gap: 10).padding(.vertical, 6)
                     }
                 }
 
                 if settings.homeGenres, h?.ready == true, let g = h?.genres, !g.isEmpty {
                     HomeHeader("Genres")
-                    HomeRow(height: 84, gap: 10) { ForEach(g) { GenreTile(g: $0) } }
+                    HomeRow(height: 112, gap: 10) { ForEach(g) { GenreTile(g: $0) } }
                 }
 
                 if settings.homeContinue, !resume.isEmpty {
@@ -115,23 +116,7 @@ struct HomeScreen: View {
                     HomeRow(height: cw * 0.5625, snap: cw) { ForEach(resume) { ContinueCard(it: $0, width: cw) } }
                 }
 
-                if settings.homeTrending, h?.ready == true, let secs = h?.sections {
-                    ForEach(Array(secs.enumerated()), id: \.offset) { i, sec in
-                        let mixed = sec.items.contains { $0.t == "m" } && sec.items.contains { $0.t == "s" }
-                        let f = filters[i] ?? "all"
-                        let cards = sec.items.map { $0.card }.filter { f == "all" || String($0.t) == f }
-                        HomeHeader(sec.title)
-                        if mixed {
-                            HomePills(options: [(value: "all", label: "All"), (value: "m", label: "Movie"), (value: "s", label: "Show")],
-                                      value: Binding(get: { f }, set: { filters[i] = $0 }), top: 8)
-                        }
-                        if cards.isEmpty {
-                            Text("Nothing here").font(.q(16)).foregroundStyle(Color.dimText).frame(maxWidth: .infinity).padding(.top, 30)
-                        } else {
-                            HomeRow(height: 225) { ForEach(cards) { HomeTile(card: $0, badge: mixed && f == "all") } }
-                        }
-                    }
-                }
+                // Trending, Popular Movies and Popular Series live on Search now, not here
 
                 if let h, h.ready != true, h.seerr == false {
                     Note("Seerr is not set up in the On-Demand plugin, so services, genres and trending are unavailable.").padding(.horizontal, 12)
@@ -150,11 +135,11 @@ struct HomeScreen: View {
         async let v = try? Api.views()
         async let hm = Plugin.home()
         async let rs = try? Api.resume()
-        async let rq = Plugin.requests()
-        if let v = await v { views = v; Mem.set("views", v) }
+        let gotViews = await v
+        if let v = gotViews { views = v; Mem.set("views", v) }
+        libsFailed = gotViews == nil
         if let hm = await hm { home = hm; Mem.set("home", hm) }
         if let rs = await rs { resume = rs; Mem.set("resume", rs) }
-        reqs = await rq
         loaded = true
         // each library: how many items it holds, and a clean cover (the artwork of its newest title)
         var out: [String: LibCover] = covers
@@ -180,12 +165,12 @@ struct HomeScreen: View {
 // MARK: - Home rows and headings (the web's phone sizes: 28 in from the edge)
 
 /// A section heading: Questrial 20, pink, 28 in from the edge; `top` is the room above it.
-private struct HomeHeader: View {
+struct HomeHeader: View {
     let text: String
     var top: CGFloat
     init(_ t: String, top: CGFloat = 36) { text = t; self.top = top }
     var body: some View {
-        Text(text).font(.q(20)).foregroundStyle(Color.pink)
+        Text(text).font(.qb(20)).foregroundStyle(Color.pink).heavy()
             .shadow(color: .black, radius: 4, y: 1)
             .padding(.leading, 28).padding(.top, top)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -193,7 +178,7 @@ private struct HomeHeader: View {
 }
 
 /// A row of cards (the web's .libs, .svc, .gens, .cont): starts 28 in, 6 above and 6 below the cards.
-private struct HomeRow<Content: View>: View {
+struct HomeRow<Content: View>: View {
     var height: CGFloat
     var gap: CGFloat = 12
     var snap: CGFloat?
@@ -245,37 +230,48 @@ private struct HomeFade: View {
 }
 
 /// A title in the Trending and Popular rows: the web's .lib tile (150 x 225, 12 corners), with the type badge top right when asked.
-private struct HomeTile: View {
+struct HomeTile: View {
     let card: Card
     var badge = false
     @Environment(Nav.self) private var nav
     var body: some View {
         let sub = (card.t == "m" || card.t == "s") ? card.sub.replacingOccurrences(of: "^(Movie|Show)( · )?", with: "", options: .regularExpression) : card.sub
         Button { nav.go(card.route) } label: {
-            ZStack(alignment: .bottomLeading) {
-                LinearGradient(colors: [Color(hex: 0x181818), Color(hex: 0x0f0f11)], startPoint: .top, endPoint: .bottom)
-                if card.img != nil {
-                    Pic_(card.img, radius: 0)
-                    HomeFade()
-                } else {
-                    Text(String(card.title.prefix(1))).font(.q(56)).foregroundStyle(Color(hex: 0x2c2c30))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, 64)
+            VStack(alignment: .leading, spacing: 0) {
+                ZStack {
+                    LinearGradient(colors: [Color(hex: 0x181818), Color(hex: 0x0f0f11)], startPoint: .top, endPoint: .bottom)
+                    if card.img != nil {
+                        Pic_(card.img, radius: 0)
+                    } else {
+                        Text(String(card.title.prefix(1))).font(.q(56)).foregroundStyle(Color(hex: 0x2c2c30))
+                    }
+                    if badge { TypeBadge(t: card.t).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing) }
                 }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(card.title).font(.q(16)).foregroundStyle(Color.midText).lineLimit(1)
-                    if !sub.isEmpty { Text(sub).font(.q(11)).foregroundStyle(Color.dimText).lineLimit(1) }
-                }
-                .padding(.horizontal, 9).padding(.bottom, 15)
-                if badge { TypeBadge(t: card.t).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing) }
+                .frame(width: 150, height: 225)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                Tile.caption(card.title, sub)
             }
-            .frame(width: 150, height: 225)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .frame(width: 150, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .buttonStyle(PressStyle())
     }
 }
 
 // MARK: - Tiles
+
+/// The poster tiles' title and line under it, below the art (not on it).
+enum Tile {
+    static let rowH: CGFloat = 225 + 46
+    @ViewBuilder static func caption(_ title: String, _ sub: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(title).font(.q(15)).foregroundStyle(Color.midText).lineLimit(1)
+            if !sub.isEmpty { Text(sub).font(.q(11)).foregroundStyle(Color.dimText).lineLimit(1) }
+        }
+        .padding(.horizontal, 2).padding(.top, 8)
+        .frame(width: 150, height: 46, alignment: .topLeading)
+    }
+}
 
 struct LibraryTile: View {
     let v: Item
@@ -291,7 +287,6 @@ struct LibraryTile: View {
 
     var body: some View {
         let ct = v.collectionType ?? ""
-        let sub = cover?.n.map { "\(NumberFormatter.localizedString(from: NSNumber(value: $0), number: .decimal)) \(ct == "music" ? "Songs" : "items")" } ?? (ct == "livetv" ? "Channels" : "Library")
         Button {
             switch ct {
             case "movies": nav.root(.movies)
@@ -301,23 +296,21 @@ struct LibraryTile: View {
             default: nav.go(.photos(v.id))
             }
         } label: {
-            ZStack(alignment: .bottomLeading) {
-                LinearGradient(colors: [Color(hex: 0x181818), Color(hex: 0x0f0f11)], startPoint: .top, endPoint: .bottom)
-                if let u = cover?.img {
-                    Pic_(u, radius: 0)
-                    HomeFade()
-                } else {
-                    SVGPath(d: Self.icons[ct] ?? Self.icons["photo"]!).fill(Color(hex: 0x232323)).frame(width: 60, height: 60)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(.leading, 45).padding(.top, 80)
+            VStack(alignment: .leading, spacing: 0) {
+                ZStack {
+                    LinearGradient(colors: [Color(hex: 0x181818), Color(hex: 0x0f0f11)], startPoint: .top, endPoint: .bottom)
+                    if let u = cover?.img {
+                        Pic_(u, radius: 0)
+                    } else {
+                        SVGPath(d: Self.icons[ct] ?? Self.icons["photo"]!).fill(Color(hex: 0x232323)).frame(width: 60, height: 60)
+                    }
                 }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(v.title).font(.q(16)).foregroundStyle(Color.midText).lineLimit(1)
-                    Text(sub).font(.q(11)).foregroundStyle(Color.dimText).lineLimit(1)
-                }
-                .padding(.horizontal, 9).padding(.bottom, 15)
+                .frame(width: 150, height: 225)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                Tile.caption(v.title, "") // the name only, no count of items
             }
-            .frame(width: 150, height: 225)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .frame(width: 150, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .buttonStyle(PressStyle())
     }
@@ -353,12 +346,22 @@ struct GenreTile: View {
         Button { nav.go(.genre(g.id)) } label: {
             VStack(alignment: .leading, spacing: 0) {
                 Spacer(minLength: 0)
-                Text(g.name).font(.q(16)).foregroundStyle(Color(hex: 0xf2f2f2)).lineLimit(2)
-                Text("\(g.count) \(g.count == 1 ? "title" : "titles")").font(.q(11)).foregroundStyle(Color.white.opacity(0.6))
+                Text(g.name).font(.qb(17)).foregroundStyle(Color(hex: 0xf2f2f2)).heavy(0.4).lineLimit(2)
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
-            .frame(width: 210, height: 84, alignment: .leading)
-            .background(LinearGradient(colors: [Color(h: hue, s: 38, l: 25), Color(h: (hue + 35).truncatingRemainder(dividingBy: 360), s: 42, l: 12)], startPoint: .topLeading, endPoint: .bottomTrailing))
+            .frame(width: 210, height: 112, alignment: .leading)
+            .background {
+                ZStack {
+                    LinearGradient(colors: [Color(h: hue, s: 38, l: 25), Color(h: (hue + 35).truncatingRemainder(dividingBy: 360), s: 42, l: 12)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    // Seerr's picture for the genre, darkened at the bottom so the name stays readable
+                    if let u = Pic.tmdb(g.backdrop, "w780") { // sharp on a 3x screen
+                        Pic_(u, radius: 0)
+                        // the genre's colour (the server takes it from the picture), from the name's corner to clear
+                        let t = Color(hexString: g.tint) ?? Color(h: hue, s: 45, l: 28)
+                        LinearGradient(colors: [t.opacity(0.9), t.opacity(0.55), t.opacity(0.1)], startPoint: .bottomLeading, endPoint: .topTrailing)
+                    }
+                }
+            }
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(PressStyle())
@@ -446,13 +449,16 @@ struct ContinueCard: View {
 struct PendingRequestsView: View {
     let items: [PendingRequest]
     var onDone: (Int) -> Void
+    @Environment(Nav.self) private var nav
     @State private var busy: Int?
     @State private var error = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Pending requests").font(.q(20)).foregroundStyle(Color.pink).padding(.top, 18).padding(.leading, 16)
-            VStack(alignment: .leading, spacing: 10) {
+            Text("Pending requests").font(.q(20)).foregroundStyle(Color.pink).padding(.top, 18).padding(.leading, 28)
+            // a sideways carousel of cards (the web's .reqs on a phone), so a long list doesn't push the page down
+            ScrollView(.horizontal, showsIndicators: false) {
+              HStack(alignment: .top, spacing: 10) {
                 ForEach(items) { r in
                     let kind: String = r.type == "tv" ? "Series" : "Movie"
                     let yr: String = (r.year ?? "").isEmpty ? "" : " · " + (r.year ?? "")
@@ -462,31 +468,57 @@ struct PendingRequestsView: View {
                     let hd: String = r.is4k == true ? " · 4K" : ""
                     let meta: String = kind + yr + seasonText + hd
                     HStack(alignment: .top, spacing: 12) {
-                        Pic_(Pic.tmdb(r.poster, "w185"), radius: 7.2).frame(width: 64, height: 96)
+                        // the poster cropped to a square
+                        Pic_(Pic.tmdb(r.poster, "w185"), radius: 8).frame(width: 96, height: 96)
                         VStack(alignment: .leading, spacing: 2.4) {
                             Text(r.title).font(.q(15.6)).foregroundStyle(Color.pink).lineLimit(1)
                             Text(meta).font(.q(12)).foregroundStyle(Color(hex: 0xa9a9a9)).lineLimit(1)
                             Text("Requested by \(r.requestedBy ?? "")").font(.q(12)).foregroundStyle(Color(hex: 0xa9a9a9)).lineLimit(1)
                             Spacer(minLength: 7)
                             HStack(spacing: 8) {
-                                pill("Approve", Color(red: 70 / 255, green: 180 / 255, blue: 110 / 255).opacity(0.25), Color(hex: 0x8fe0ae)) { await decide(r, "approve") }
-                                pill("Deny", Color(red: 224 / 255, green: 64 / 255, blue: 64 / 255).opacity(0.2), Color(hex: 0xff9a9a)) { await decide(r, "decline") }
+                                pill("checkmark", "Approve", Color(red: 70 / 255, green: 180 / 255, blue: 110 / 255).opacity(0.25), Color(hex: 0x8fe0ae)) { await decide(r, "approve") }
+                                pill("xmark", "Deny", Color(red: 224 / 255, green: 64 / 255, blue: 64 / 255).opacity(0.2), Color(hex: 0xff9a9a)) { await decide(r, "decline") }
                             }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .padding(10).frame(width: 290)
-                    .background(Color(hex: 0x151518), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(10).frame(width: 290, alignment: .leading) // the cover sits at the card's left edge, not centred
+                    // the whole card's backdrop: the poster blurred and darkened
+                    .background {
+                        Pic_(Pic.tmdb(r.poster, "w185"), radius: 0)
+                            .blur(radius: 24).scaleEffect(1.4)
+                            .overlay(Color.black.opacity(0.55))
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous)) // 8 (art) + 10 (padding)
+                    // a tap anywhere but the ✓ and ✕ opens the title's page, which says who asked for it and which seasons
+                    .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .onTapGesture { open(r) }
+                    .accessibilityAction(named: r.type == "tv" ? "Go to show" : "Go to movie") { open(r) }
                 }
+              }
+              .padding(.horizontal, 28).padding(.vertical, 2)
+              .scrollTargetLayout()
             }
-            .padding(.top, 8).padding(.leading, 16)
-            if !error.isEmpty { Text(error).font(.q(12)).foregroundStyle(Color.danger).padding(.leading, 16).padding(.top, 6) }
+            .scrollTargetBehavior(.viewAligned)
+            .padding(.top, 8)
+            if !error.isEmpty { Text(error).font(.q(12)).foregroundStyle(Color.danger).padding(.leading, 28).padding(.top, 6) }
         }
     }
 
-    private func pill(_ t: String, _ bg: Color, _ fg: Color, _ act: @escaping () async -> Void) -> some View {
+    private func open(_ r: PendingRequest) {
+        guard let t = r.tmdbId, !t.isEmpty else { return }
+        PendingRequest.byTmdb[t] = r
+        nav.go(r.type == "tv" ? .show("tmdb-" + t) : .movie("tmdb-" + t))
+    }
+
+    /// a round icon button (a check to approve, an x to deny)
+    private func pill(_ icon: String, _ label: String, _ bg: Color, _ fg: Color, _ act: @escaping () async -> Void) -> some View {
         Button { Task { await act() } } label: {
-            Text(t).font(.q(13.2)).foregroundStyle(fg).padding(.horizontal, 18).padding(.vertical, 6).background(bg, in: Capsule())
-        }.buttonStyle(.plain).disabled(busy != nil)
+            Image(systemName: icon).font(.system(size: 14, weight: .bold)).foregroundStyle(fg)
+                .frame(width: 36, height: 36).background(bg, in: Circle())
+        }
+        .buttonStyle(.plain).disabled(busy != nil)
+        .accessibilityLabel(label)
     }
 
     private func decide(_ r: PendingRequest, _ verb: String) async {

@@ -118,7 +118,7 @@ private func intBinding(_ get: @escaping () -> Int, _ set: @escaping (Int) -> Vo
 
 // MARK: - Screen
 
-private let SECTIONS = ["Profile", "Home", "Playback", "Subtitles", "Music", "Photos", "About"]
+private let SECTIONS = ["Profile", "Home", "Playback", "Downloads", "Subtitles", "Music", "Photos", "About"]
 
 struct SettingsScreen: View {
     @Environment(Session.self) private var session
@@ -130,6 +130,7 @@ struct SettingsScreen: View {
     @State private var signOutAsk = false
     @State private var stats = SongCache.shared.stats()
     @State private var clearAsk = false
+    @State private var dlClearAsk = false
     @State private var message = ""
 
     var body: some View {
@@ -160,7 +161,6 @@ struct SettingsScreen: View {
                     ToggleRow(label: "My Media", desc: "Show your libraries on the Home page.", value: $s.homeLibraries)
                     ToggleRow(label: "Continue Watching", value: $s.homeContinue)
                     ToggleRow(label: "Genres", value: $s.homeGenres)
-                    ToggleRow(label: "Trending and discover rows", value: $s.homeTrending)
                 case "Playback":
                     ToggleRow(label: "Auto-play next episode", value: $s.autoNext)
                     SelectRow(label: "Maximum streaming bitrate", desc: "Lower values make the server convert the video, which uses less data.", options: BITRATES, value: $s.maxBitrate)
@@ -170,6 +170,12 @@ struct SettingsScreen: View {
                     SelectRow(label: "Outros / credits", options: SEG, value: $s.segOutro)
                     SelectRow(label: "Recaps", options: SEG, value: $s.segRecap)
                     SelectRow(label: "Previews", options: SEG, value: $s.segPreview)
+                case "Downloads":
+                    SelectRow(label: "Download quality", desc: "Original keeps the file as it is when this iPhone can play it. A lower quality makes the server convert it to a smaller file.",
+                              options: DL_QUALITIES.map { Option(value: $0.value, label: $0.label) }, value: $s.dlBitrate)
+                    ToggleRow(label: "Download on Wi-Fi only", desc: "Never uses mobile data for downloads.", value: $s.dlWifiOnly)
+                    let dl = VideoDownloads.shared
+                    ActRow(label: "Films and episodes on this device", desc: "\(dl.all.filter(\.done).count) downloaded, \(ByteCountFormatter.string(fromByteCount: dl.usedBytes, countStyle: .file))", button: "Remove all") { dlClearAsk = true }
                 case "Subtitles":
                     SelectRow(label: "Subtitle mode", options: [.init(value: "default", label: "Default"), .init(value: "smart", label: "Smart"), .init(value: "forced", label: "Only forced subtitles"), .init(value: "always", label: "Always"), .init(value: "none", label: "None")], value: $s.subMode)
                     SelectRow(label: "Preferred subtitle language", options: LANGS, value: $s.subLang)
@@ -217,6 +223,10 @@ struct SettingsScreen: View {
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive) { SongCache.shared.clear(); stats = SongCache.shared.stats() }
         } message: { Text("They will be saved again as you play them.") }
+        .alert("Remove all downloads?", isPresented: $dlClearAsk) {
+            Button("Cancel", role: .cancel) {}
+            Button("Remove", role: .destructive) { for e in VideoDownloads.shared.all { VideoDownloads.shared.remove(e.id) } }
+        } message: { Text("The films and episodes saved on this iPhone are deleted. They stay on your server.") }
         .onAppear { stats = SongCache.shared.stats() }
     }
 

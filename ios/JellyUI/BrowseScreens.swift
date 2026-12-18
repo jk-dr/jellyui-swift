@@ -14,12 +14,14 @@ struct PageTitle: View {
     var top: CGFloat = 90 // the web: about 45 between the search bar and the title's letters
     @Environment(Nav.self) private var nav
     var body: some View {
-        Group {
-            if nav.tab == .libraries, nav.path.isEmpty, let l = Lib.titled(text) { LibrarySwitcher(lib: l) }
-            else { Text(text).font(.q(36)).foregroundStyle(Color.pink) }
+        // a library's own page: its name and switcher are in the top bar instead
+        if nav.tab == .libraries, nav.path.isEmpty, Lib.titled(text) != nil {
+            Color.clear.frame(height: 6)
+        } else {
+            Text(text).font(.qb(36)).foregroundStyle(Color.pink).heavy(1.1)
+                .shadow(color: .black, radius: 4, y: 1)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 28).padding(.top, max(16, top - 50))
         }
-        .shadow(color: .black, radius: 4, y: 1)
-        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 28).padding(.top, top)
     }
 }
 
@@ -164,10 +166,20 @@ private struct BrowsePoster: View {
 /// Movies / TV Shows: title, Recommended, Recently Added, then A-Z search and the whole library in pages.
 struct LibraryListScreen: View {
     let kind: LibKind
-    @State private var rec: [Item] = []
-    @State private var recent: [Item] = []
-    @State private var lib: [Item] = []
-    @State private var loaded = false
+    @State private var rec: [Item]
+    @State private var recent: [Item]
+    @State private var lib: [Item]
+    @State private var loaded: Bool
+
+    init(kind: LibKind) {
+        self.kind = kind
+        // what this page showed last time (kept on the phone), while it asks again
+        let k = kind.type
+        let r: [Item] = Mem.stale("rec\(k)") ?? [], n: [Item] = Mem.stale("recent\(k)") ?? [], l: [Item] = Mem.stale("lib\(k)") ?? []
+        _rec = State(initialValue: r); _recent = State(initialValue: n); _lib = State(initialValue: l)
+        _loaded = State(initialValue: !l.isEmpty)
+    }
+    @State private var failed = false
     @State private var q = ""
     @State private var pageNo = 1
     @State private var indexed: [(it: Item, w: [String])] = []
@@ -190,21 +202,25 @@ struct LibraryListScreen: View {
         let cur = min(pageNo, pages)
         let slice = Array(list.dropFirst((cur - 1) * PAGE).prefix(PAGE))
         let w = browseCell()
-        let curLetter = q.count == 1 ? q.uppercased() : ""
 
         Page(refresh: { await load(force: true) }) {
             PageTitle(text: kind.title)
+            if lib.isEmpty && (!loaded || failed) {
+                LoadGate(failed: failed, retry: { await load(force: true) }) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        SectionHead(text: "Recommended", top: 36)
+                        PosterRow { ForEach(0..<5, id: \.self) { _ in Skeleton(width: 210, height: 315, radius: 12) } }
+                        SectionHead(text: "Recently Added", top: 34)
+                        PosterRow { ForEach(0..<8, id: \.self) { _ in Skeleton(width: 210, height: 315, radius: 12) } }
+                    }
+                }
+            } else {
             SectionHead(text: "Recommended", top: 36)
             cardRow(rec, loading: !loaded, skeletons: 5)
             SectionHead(text: "Recently Added", top: 34)
             cardRow(recent, loading: !loaded, skeletons: 8)
 
-            (Text("Search").font(.q(20)).foregroundStyle(Color.pink) + (q.isEmpty ? Text("") : Text("  “\(q)”").font(.q(20)).foregroundStyle(Color.dimText)))
-                .shadow(color: .black, radius: 4, y: 1).padding(.top, 100).padding(.leading, 28)
-            FlowLetters(letters: letters, current: curLetter) { l in
-                q = (q.count == 1 && q.uppercased() == l) ? "" : l.lowercased()
-                pageNo = 1
-            }
+            SectionHead(text: "All " + kind.title, top: 34)
             Pager(cur: cur, total: pages) { pageNo = $0 }
             Color.clear.frame(height: 12)
             if slice.isEmpty {
@@ -215,6 +231,7 @@ struct LibraryListScreen: View {
                 }
             } else {
                 posterGrid(width: w) { ForEach(slice.map { $0.card }) { BrowsePoster(card: $0, width: w) } }
+            }
             }
         }
         .task { await load(force: false) }
@@ -231,14 +248,18 @@ struct LibraryListScreen: View {
         if !force, let r: [Item] = Mem.get("rec\(k)", ttl: 300), let n: [Item] = Mem.get("recent\(k)", ttl: 120), let l: [Item] = Mem.get("lib\(k)", ttl: 600) {
             rec = r; recent = n; lib = l; reindex(); loaded = true; return
         }
+        failed = false
         async let s = Api.suggestions(k, limit: 8)
         async let n = try? Api.recent(k, limit: 24)
         async let l = try? Api.library(k)
         var r = await s
         if r.isEmpty { r = (try? await Api.recent(k, limit: 8)) ?? [] }
         rec = Array(r.prefix(8)); Mem.set("rec\(k)", rec)
-        if let n = await n { recent = n; Mem.set("recent\(k)", n) }
-        if let l = await l { lib = l; Mem.set("lib\(k)", l); reindex() }
+        let gotRecent = await n, gotLib = await l
+        if let n = gotRecent { recent = n; Mem.set("recent\(k)", n) }
+        if let l = gotLib { lib = l; Mem.set("lib\(k)", l); reindex() }
+        // no connection, or the server answered with an error: not "nothing here"
+        failed = gotRecent == nil || gotLib == nil
         loaded = true
     }
 
@@ -296,6 +317,8 @@ struct CollectionScreen: View {
     @State private var name = ""
     @State private var logo: String?
     @State private var logoKind: String?
+    @State private var backdrop: String?
+    @State private var tint: String?
     @State private var tiles: [SeerrTile] = []
     @State private var mode = "all"
     @State private var loading = true
@@ -312,6 +335,19 @@ struct CollectionScreen: View {
         let logoURL = Pic.tmdb(logo, logoKind == "provider" ? "w154" : "w300")
 
         Page {
+            // a genre with a picture: a wide banner with its name and count on it
+            if let b = Pic.tmdb(backdrop, "w1280"), logoURL == nil {
+                ZStack(alignment: .bottomLeading) {
+                    Pic_(b, radius: 0)
+                    let t = Color(hexString: tint) ?? .black
+                    LinearGradient(colors: [t.opacity(0.9), t.opacity(0.5), t.opacity(0.05)], startPoint: .bottomLeading, endPoint: .topTrailing)
+                    Text(name).font(.qb(30)).foregroundStyle(.white).heavy(0.9).lineLimit(2)
+                        .padding(16)
+                }
+                .frame(maxWidth: .infinity).frame(height: 170)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .padding(.horizontal, 28).padding(.top, 66)
+            } else {
             HStack(alignment: logoURL == nil ? .firstTextBaseline : .center, spacing: 14) {
                 if let logoURL {
                     Pic_(logoURL, radius: 12, fit: logoKind == "provider" ? .fill : .fit).padding(logoKind == "provider" ? 0 : 8).frame(width: logoKind == "provider" ? 64 : 110, height: 64)
@@ -323,18 +359,16 @@ struct CollectionScreen: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 28).padding(.top, 66)
+            }
             SegmentedBar(options: [("all", "All", counts.all), ("s", "Shows", counts.s), ("m", "Movies", counts.m)], value: $mode, top: 18)
                 .padding(.leading, 12)
             Color.clear.frame(height: 12)
-            if let e = errorText, tiles.isEmpty {
-                Text(e).font(.q(18)).foregroundStyle(Color.dimText).padding(.top, 30).padding(.horizontal, 28)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else if sel.isEmpty {
-                if loading {
+            if tiles.isEmpty && (loading || errorText != nil) {
+                LoadGate(failed: errorText != nil, retry: { await load() }) {
                     posterGrid(width: w) { ForEach(0..<10, id: \.self) { _ in Skeleton(width: w, height: w * 1.5, radius: 12) } }
-                } else {
-                    browseEmpty("Nothing here")
                 }
+            } else if sel.isEmpty {
+                browseEmpty("Nothing here")
             } else {
                 posterGrid(width: w) {
                     ForEach(sel) { t in
@@ -356,6 +390,8 @@ struct CollectionScreen: View {
             let r: Collection = try await (service ? Plugin.service(id) : Plugin.genre(id))
             name = r.name ?? ""
             if let l = r.logo { logo = l; logoKind = r.kind }
+            backdrop = r.backdrop
+            tint = r.tint
             var seen = Set<String>()
             tiles = (r.items ?? []).filter { seen.insert($0.id).inserted }
             nextPage = (r.pages ?? 1) + 1

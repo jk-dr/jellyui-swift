@@ -399,8 +399,10 @@ struct LyricsView: View {
                             let isActive = synced && i == idx
                             let filling = synced && i == clock.fill // still filling after the next line began: lit and full size until done
                             let upcoming = synced && i > idx && i <= idx + 2
-                            // in focus: the sung line, the next one, and up to two more starting within 2.5 s of it
-                            let near = i == idx + 1 || (upcoming && idx >= 0 && (l.t ?? 1e9) - (lines[idx].t ?? 0) <= 2.5)
+                            // in focus: the sung line, the next one, and up to two more starting within 2.5 s of it.
+                            // before the first line (idx -1) the first line counts as the sung one, so its next line is already sharp
+                            let focus = max(idx, 0)
+                            let near = i > idx && (i <= focus + 1 || (i <= focus + 2 && (l.t ?? 1e9) - (lines[focus].t ?? 0) <= 2.5))
                             LyricRow(
                                 ink: ink, line: l, size: 30,
                                 active: isActive || filling || !synced,

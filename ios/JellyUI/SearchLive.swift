@@ -21,15 +21,18 @@ struct SearchScreen: View {
     @State private var recent: [String] = UserDefaults.standard.stringArray(forKey: "recentSearches") ?? []
     @State private var recAll = false
     @State private var expanded: Set<String> = []
-    /// "Search Movie / TV show providers": what the On-Demand plugin finds that is not in the library yet (asked only when pressed)
-    @State private var prov: [Card]?
-    @State private var provFor = ""
-    @State private var provLoading = false
-    /// "Load song providers": songs and artists from YouTube / SoundCloud (the YtSearch plugin answers Jellyfin's own search), asked only when pressed
-    @State private var ext: [Item]?
-    @State private var extFor = ""
-    @State private var extLoading = false
-    @State private var open: CGFloat = 0
+    /// what the cloud tiles found past the library, per kind
+    @State private var dMovies = Disc<Card>()
+    @State private var dShows = Disc<Card>()
+    @State private var dMusic = Disc<Item>()
+    @State private var open: CGFloat = 1
+    @State private var hintN = 0
+    @State private var recentItems: [Item] = SearchScreen.loadRecent()
+    @State private var types: [String] = []
+    private var hintTexts: [String] { hints.filter { $0.types.isEmpty || $0.types.contains { types.contains($0) } }.map(\.text) }
+    private var hint: String { let t = hintTexts; return t.isEmpty ? hints[0].text : t[hintN % t.count] }
+    private var editing: Bool { focused || !q.isEmpty }
+    @State private var home: HomeData? = Mem.stale("home") ?? Api.saved("/JellyUI/Home")
     @FocusState private var focused: Bool
 
     private var term: String { q.trimmingCharacters(in: .whitespaces) }
@@ -46,28 +49,44 @@ struct SearchScreen: View {
                         SVGPath(d: "M24 14a10 10 0 11-20 0 10 10 0 0120 0z M22 22l7 7", box: 32)
                             .stroke(Color(hex: 0x3e2222), style: StrokeStyle(lineWidth: 2.6, lineCap: .round)).frame(width: 22, height: 22)
                             .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 13)
-                        TextField("", text: $q, prompt: Text("What do you want to watch?").foregroundStyle(Color(hex: 0x8a5a5a)))
-                            .font(.q(16)).foregroundStyle(focused ? Color(hex: 0xd4d4d4) : Color(hex: 0x6f6262)).multilineTextAlignment(.center)
+                        // the words the header was showing when the search opened; what is typed starts at the left
+                        // the line that changes every 5 s is drawn over the empty field, not as its placeholder: a placeholder
+                        // can't animate, so each new line snapped in instead of fading
+                        if q.isEmpty {
+                            Text(hint).font(.q(16)).foregroundStyle(Color(hex: 0x8a5a5a)).lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: focused ? .leading : .center) // with the cursor
+                                .padding(.horizontal, 44).allowsHitTesting(false)
+                                // the old line rises out of the top while the new one rises in from below
+                                .id(hint).transition(.asymmetric(insertion: .offset(y: 22).combined(with: .opacity),
+                                                                 removal: .offset(y: -22).combined(with: .opacity)))
+                        }
+                        TextField("", text: $q)
+                            .font(.q(16)).foregroundStyle(focused ? Color(hex: 0xd4d4d4) : Color(hex: 0x6f6262)).multilineTextAlignment(q.isEmpty && !focused ? .center : .leading)
                             .textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.search)
                             .focused($focused).padding(.horizontal, 44)
                             .onSubmit { remember(); focused = false }
                     }
                     .frame(height: 48)
+                    .clipShape(Capsule()) // the sliding hint stays inside the box
+                    .contentShape(Capsule())
+                    .onTapGesture { focused = true } // the box's ends (past the text's inset) open the keyboard too
                     .background(Color(hex: 0x1a1a1c), in: Capsule())
                     .overlay(Capsule().stroke(focused ? Color(hex: 0xe6e6e6) : Color(hex: 0x2a2a2d), lineWidth: focused ? 2 : 1))
-                    .padding(.trailing, open * 78)
+                    .padding(.trailing, editing ? 78 : 0)
                 }
                 .overlay(alignment: .trailing) {
                     Button { cancel() } label: { Text("Cancel").font(.q(16)).foregroundStyle(Color.pink).frame(width: 70, height: 48, alignment: .trailing) }
-                        .buttonStyle(.plain).opacity(Double(open)).offset(x: (1 - open) * 28)
-                        .allowsHitTesting(open > 0.5)
+                        .buttonStyle(.plain).opacity(editing ? 1 : 0).offset(x: editing ? 0 : 28)
+                        .allowsHitTesting(editing)
                 }
+                .animation(.timingCurve(0.22, 0.61, 0.36, 1, duration: 0.3), value: editing)
                 // this column sits inside the safe area already: the field lands exactly where the header's search bar is
-                .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 4)
+                .padding(.horizontal, 16).padding(.top, 8 + Insets.head).padding(.bottom, 4) // under the MONARTH bar
 
                 ScrollView(showsIndicators: false) {
+                    // full width: the carousels run to the screen's edges, the lists keep their own inset
                     VStack(alignment: .leading, spacing: 0) { results; PageEnd() }
-                        .padding(.horizontal, 14).padding(.top, 6)
+                        .padding(.top, 6)
                     Color.clear.frame(height: 120)
                 }
                 .scrollDismissesKeyboard(.immediately)
@@ -75,150 +94,398 @@ struct SearchScreen: View {
             }
         }
         .task(id: q) { await runSearch() }
+        .task { if home == nil, let h = await Plugin.home() { home = h; Mem.set("home", h) } }
         .onChange(of: q) { _, _ in expanded = [] }
-        .onAppear {
-            withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: 0.38)) { open = 1 }
-            DispatchQueue.main.async { focused = true }
+        .task { if let v = try? await Api.views() { types = v.compactMap { $0.collectionType } } }
+        // the empty box's line changes every 5 s, but never while it is being typed in
+        .task(id: hints.count) {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                if !focused && q.isEmpty && hintTexts.count > 1 { withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: 0.5)) { hintN += 1 } }
+            }
         }
     }
 
     @ViewBuilder private var results: some View {
         if term.isEmpty {
-            if !recent.isEmpty {
-                h3("Recent searches")
-                let shown = recAll ? recent : Array(recent.prefix(recentCap))
-                ForEach(shown, id: \.self) { r in
-                    HStack(spacing: 12) {
-                        SVGPath(d: clockPath).fill(Color.dimText).frame(width: 18, height: 18)
-                            .frame(width: 38, height: 38).background(Color.surfaceHi, in: RoundedRectangle(cornerRadius: 8))
-                        Text(r).font(.q(16)).foregroundStyle(Color(hex: 0xd4d4d4)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                        Button { recent.removeAll { $0 == r }; UserDefaults.standard.set(recent, forKey: "recentSearches") } label: { Icon(name: "close", size: 18, color: Color.dimText).padding(10) }.buttonStyle(.plain)
-                    }
-                    .padding(.vertical, 6).padding(.horizontal, 8).contentShape(Rectangle())
-                    .onTapGesture { q = r }
-                }
-                if !recAll && recent.count > shown.count { moreRow("Show more") { recAll = true } }
-                moreRow("Clear recent searches") { recent = []; UserDefaults.standard.set(recent, forKey: "recentSearches") }
-            }
+            discover
+            // what was opened from a search, in two rows: music, then films, shows and books
+            let music: Set<String> = ["Audio", "MusicAlbum", "MusicArtist", "Playlist"]
+            carousel("Recent music", recentItems.filter { music.contains($0.type ?? "") }, sub: recentSub, tap: openRecent, clear: { recentItems = []; saveRecent() }, headTop: 30)
+            carousel("Recent movies & TV", recentItems.filter { !music.contains($0.type ?? "") }, sub: recentSub, tap: openRecent, clear: { recentItems = []; saveRecent() }, headTop: 30)
+            trending
         } else {
+            resultsTyped
+        }
+    }
+
+    /// What the search might be finishing to: names from the results (and earlier searches) that carry on from what is typed,
+    /// shown as plain lines of text. Tapping one fills the box with it.
+    private var predictions: [String] {
+        let low = term.lowercased()
+        guard !low.isEmpty else { return [] }
+        let names = recent + (res.shows + res.movies + res.artists + res.albums + res.songs + res.playlists).map { songName($0.title).t }
+        var seen = Set<String>(), out: [String] = []
+        // names that start with the words typed first, then names that contain them
+        for pass in 0..<2 {
+            for n in names {
+                let l = n.lowercased()
+                guard l != low, !seen.contains(l), pass == 0 ? l.hasPrefix(low) : (!l.hasPrefix(low) && l.contains(low)) else { continue }
+                seen.insert(l); out.append(n)
+                if out.count == 6 { return out }
+            }
+        }
+        return out
+    }
+
+    @ViewBuilder private var predictionList: some View {
+        let p = predictions
+        if !p.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(p, id: \.self) { n in
+                    Button { q = n } label: {
+                        HStack(spacing: 14) {
+                            SVGPath(d: "M24 14a10 10 0 11-20 0 10 10 0 0120 0z M22 22l7 7", box: 32)
+                                .stroke(Color.dimText, style: StrokeStyle(lineWidth: 2.6, lineCap: .round)).frame(width: 16, height: 16)
+                            mark(n).frame(maxWidth: .infinity, alignment: .leading)
+                            Image(systemName: "arrow.up.left").font(.system(size: 14, weight: .medium)).foregroundStyle(Color.dimText)
+                        }
+                        .padding(.vertical, 11).padding(.horizontal, 10).contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressStyle())
+                }
+            }
+            .padding(.horizontal, 14).padding(.bottom, 4)
+        }
+    }
+
+    @ViewBuilder private var resultsTyped: some View {
+        predictionList
+        if !predictions.isEmpty { Color.clear.frame(height: 14) } // room between the predictions and the first row
+        Group {
             if loading && res.total == 0 { ProgressView().tint(Color.dimText).frame(maxWidth: .infinity).padding(24) }
             if !error.isEmpty { Text(error).font(.q(15)).foregroundStyle(Color.danger).frame(maxWidth: .infinity).padding(12) }
-            if !loading && res.total == 0 && error.isEmpty {
-                if !dym.isEmpty { dymRow }
-                else { Text("No results for “\(term)”").font(.q(15)).foregroundStyle(Color.dimText).frame(maxWidth: .infinity).padding(12) }
+            if !loading && res.total == 0 && error.isEmpty && !dym.isEmpty { dymRow }
+        }
+        .padding(.horizontal, 14)
+        // one row per kind; each of the first four ends in a cloud tile that looks past the library, 10 at a time
+        // rows that found something come first, in their usual order; rows with nothing but a cloud tile follow them
+        // (searching "mona lisa" put empty Movies and TV Shows rows above the songs it did find)
+        let rows: [(key: String, has: Bool)] = [
+            ("movies", !res.movies.isEmpty || !cur(dMovies).visible.isEmpty),
+            ("shows", !res.shows.isEmpty || !cur(dShows).visible.isEmpty),
+            ("music", !res.songs.isEmpty || !cur(dMusic).visible.isEmpty),
+            ("artists", !res.artists.isEmpty), ("albums", !res.albums.isEmpty), ("playlists", !res.playlists.isEmpty),
+        ]
+        let order = rows.filter(\.has).map(\.key) + rows.filter { !$0.has }.map(\.key)
+        ForEach(order, id: \.self) { key in kindRow(key) }
+    }
+
+    @ViewBuilder private func kindRow(_ key: String) -> some View {
+        switch key {
+        case "movies":
+            carousel("Movies", res.movies, .poster, cards: cur(dMovies).visible, cloud: cloud(dMovies, "movie")) { m in "Movie" + yr(m) } tap: { go(.movie($0.id)) }
+        case "shows":
+            carousel("TV Shows", res.shows, .poster, cards: cur(dShows).visible, cloud: cloud(dShows, "tv")) { m in "Show" + yr(m) } tap: { go(.show($0.id)) }
+        case "music":
+            carousel("Music", res.songs + cur(dMusic).visible, .square, cloud: cloud(dMusic, "music")) { $0.artistLine.isEmpty ? "Song" : $0.artistLine } tap: { it in
+                focused = false; close {}; Scores.shared.markSearched(it.id); pm.playNow(it)
             }
-            group("TV Shows", res.shows) { m in row(m, "Show" + yr(m)) { go(.show(m.id)) } }
-            group("Movies", res.movies) { m in row(m, "Movie" + yr(m)) { go(.movie(m.id)) } }
-            group("Artists", res.artists) { a in row(a, "Artist", round: true) { go(.artist(a.id)) } }
-            songGroup
-            group("Albums", res.albums) { m in row(m, m.albumArtist ?? "Album") { go(.album(m.id)) } }
-            group("Playlists", res.playlists) { m in row(m, "Playlist") { go(.playlist(m.id)) } }
-            providers
-            songProviders
+        case "artists": carousel("Artists", res.artists, .round) { _ in "Artist" } tap: { go(.artist($0.id)) }
+        case "albums": carousel("Albums", res.albums, .square) { $0.albumArtist ?? "Album" } tap: { go(.album($0.id)) }
+        default: carousel("Playlists", res.playlists, .square) { _ in "Playlist" } tap: { go(.playlist($0.id)) }
         }
     }
 
     private func yr(_ it: Item) -> String { it.productionYear.map { " · \($0)" } ?? "" }
-    /// The web's "Movie & TV Providers" section: a row to ask, then what was found (movies first, then shows, best match first)
-    @ViewBuilder private var providers: some View {
-        if term.count >= 2 {
-            h3("Movie & TV Providers")
-            if let prov, provFor == term {
-                if prov.isEmpty { Text("Nothing found").font(.q(14)).foregroundStyle(Color.dimText).padding(.horizontal, 8).padding(.vertical, 6) }
-                ForEach(prov) { c in
-                    Button { remember(); go(c.route) } label: {
-                        HStack(spacing: 12) {
-                            Group { if let u = c.img { Pic_(u, radius: 6) } else { Color.surfaceHi } }
-                                .frame(width: 38, height: 54).clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            VStack(alignment: .leading, spacing: 0) {
-                                Text(c.title).font(.q(16)).foregroundStyle(Color(hex: 0xd4d4d4)).lineLimit(1)
-                                Text(c.sub).font(.q(12)).foregroundStyle(Color.dimText).lineLimit(1)
-                            }.frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .padding(.vertical, 6).padding(.horizontal, 8).contentShape(Rectangle())
-                    }.buttonStyle(PressStyle())
-                }
-            } else {
-                Button { Task { await loadProviders() } } label: {
-                    HStack(spacing: 12) {
-                        Text("+").font(.q(20)).foregroundStyle(Color.pink).frame(width: 38, height: 38).background(Color.surfaceHi, in: RoundedRectangle(cornerRadius: 8))
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text("Search Movie / TV show providers").font(.q(16)).foregroundStyle(Color(hex: 0xd4d4d4)).lineLimit(1)
-                            Text("Find movies and shows that are not in the library yet").font(.q(12)).foregroundStyle(Color.dimText).lineLimit(1)
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                        if provLoading { ProgressView().tint(Color.dimText) }
-                    }
-                    .padding(.vertical, 6).padding(.horizontal, 8).contentShape(Rectangle())
-                }.buttonStyle(PressStyle()).disabled(provLoading)
+
+    // MARK: Looking past the library (the cloud tiles)
+
+    /// a kind's finds, if they are for the words in the box now (typing again starts over)
+    private func cur<T>(_ d: Disc<T>) -> Disc<T> { d.term == term ? d : Disc<T>() }
+
+    private func cloud<T>(_ d: Disc<T>, _ kind: String) -> Cloud {
+        let c = cur(d)
+        return Cloud(busy: c.busy, done: c.done, soon: false) { tapCloud(kind) }
+    }
+
+    /// A tap on a cloud tile: shows 10 more of what was already fetched, or asks the server for the next page.
+    private func tapCloud(_ kind: String) {
+        focused = false
+        remember()
+        let t = term
+        Task {
+            switch kind {
+            case "movie":
+                dMovies = Self.begin(dMovies, t)
+                if dMovies.busy { let r = await Self.step(dMovies, skip: Set(res.movies.map(\.id)), fetch: Self.fetchMovies); if t == term { dMovies = r } }
+            case "tv":
+                dShows = Self.begin(dShows, t)
+                if dShows.busy { let r = await Self.step(dShows, skip: Set(res.shows.map(\.id)), fetch: Self.fetchShows); if t == term { dShows = r } }
+            default:
+                dMusic = Self.begin(dMusic, t)
+                if dMusic.busy { let r = await Self.step(dMusic, skip: Set(res.songs.map(\.id)), fetch: Self.fetchMusic); if t == term { dMusic = r } }
             }
         }
     }
 
-    /// The web's "Music Streaming" section
-    @ViewBuilder private var songProviders: some View {
-        if term.count >= 2 {
-            h3("Music Streaming")
-            if let ext, extFor == term {
-                let have = Set(res.songs.map(\.id) + res.artists.map(\.id))
-                let more = ext.filter { !have.contains($0.id) }
-                let songs = more.filter { $0.type == "Audio" }
-                if more.isEmpty { Text("Nothing more found").font(.q(14)).foregroundStyle(Color.dimText).padding(.horizontal, 8).padding(.vertical, 6) }
-                ForEach(more.filter { $0.type == "MusicArtist" }) { a in row(a, "Artist", round: true) { go(.artist(a.id)) } }
-                ForEach(Array(songs.enumerated()), id: \.element.id) { i, it in
-                    HStack(spacing: 4) {
-                        row(it, it.artistLine.isEmpty ? "Song" : it.artistLine) { remember(); focused = false; close {}; pm.playNow(it) }
-                            .contextMenu { SongMenuItems(it: it) }
-                        SongMenu(it: it) {
-                            Icon(name: "moreV", size: 18, color: Color(hex: 0xcfcfcf)).frame(width: 34, height: 34).background(Color.surfaceHi, in: Circle())
-                        }
-                        .padding(.trailing, 6)
-                    }
-                }
-            } else {
-                Button { Task { await loadSongProviders() } } label: {
-                    HStack(spacing: 12) {
-                        Text("+").font(.q(20)).foregroundStyle(Color.pink).frame(width: 38, height: 38).background(Color.surfaceHi, in: RoundedRectangle(cornerRadius: 8))
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text("Load song providers").font(.q(16)).foregroundStyle(Color(hex: 0xd4d4d4)).lineLimit(1)
-                            Text("Search YouTube and SoundCloud").font(.q(12)).foregroundStyle(Color.dimText).lineLimit(1)
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                        if extLoading { ProgressView().tint(Color.dimText) }
-                    }
-                    .padding(.vertical, 6).padding(.horizontal, 8).contentShape(Rectangle())
-                }.buttonStyle(PressStyle()).disabled(extLoading)
-            }
-        }
+    /// shows the next 10 already fetched, or marks the kind busy so the next page is asked for
+    private static func begin<T>(_ d0: Disc<T>, _ t: String) -> Disc<T> {
+        var d = d0.term == t ? d0 : Disc<T>(term: t)
+        guard !d.busy, !d.done else { return d }
+        if d.pool.count > d.shown { d.shown = min(d.pool.count, d.shown + 10) } else { d.busy = true }
+        return d
     }
 
-    private func loadSongProviders() async {
-        let t = term
-        extLoading = true
-        defer { extLoading = false }
-        struct Hints: Decodable { var searchHints: [Item]? }
-        let r: Hints? = try? await Api.get("/Search/Hints", ["userId": Api.uid, "searchTerm": t, "limit": 30, "includeItemTypes": "Audio,MusicArtist"])
-        guard t == term else { return }
-        let items = r?.searchHints ?? []
-        // artists (not in the library) first, then the songs, in the server's order
-        ext = items.filter { $0.type == "MusicArtist" } + items.filter { $0.type != "MusicArtist" }
-        extFor = t
+    /// asks for the next page; what is new (not in the library's row, not found before) is added and 10 more are shown
+    private static func step<T>(_ d0: Disc<T>, skip: Set<String>, fetch: (String, Int) async -> [T]) async -> Disc<T> {
+        var d = d0
+        let got = await fetch(d.term, d.page)
+        var seen = Set(d.pool.map(\.id)).union(skip)
+        let new = got.filter { seen.insert($0.id).inserted }
+        d.pool += new
+        d.page += 1
+        d.busy = false
+        d.done = new.isEmpty
+        d.shown = min(d.pool.count, d.shown + 10)
+        return d
     }
 
-    private func loadProviders() async {
-        let t = term
-        provLoading = true
-        defer { provLoading = false }
+    /// films Seerr knows that are not in the library (the On-Demand plugin adds them to the search with no length yet)
+    private static func fetchMovies(_ t: String, _ page: Int) async -> [Card] {
         struct Hints: Decodable { var searchHints: [Item]? }
+        let r: Hints? = try? await Api.get("/Search/Hints", ["userId": Api.uid, "searchTerm": t, "startIndex": page * 30, "limit": 30, "includeItemTypes": "Movie"])
+        return rank((r?.searchHints ?? []).filter { ($0.runTimeTicks ?? 0) == 0 }.map(\.card), t)
+    }
+
+    /// the shows Seerr finds (the plugin's /JellyUI/Shows; page is passed for when it pages, see docs/discover-split-prompt.md)
+    private static func fetchShows(_ t: String, _ page: Int) async -> [Card] {
         struct Shows: Decodable { var items: [SeerrTile]? }
-        async let mv: Hints? = try? Api.get("/Search/Hints", ["userId": Api.uid, "searchTerm": t, "limit": 30, "includeItemTypes": "Movie"])
-        async let sh: Shows? = try? Api.get("/JellyUI/Shows", ["q": t], quiet: true)
-        // movies the plugin added for the search (no length: not downloaded yet), then the shows Seerr knows
-        let movies = ((await mv)?.searchHints ?? []).filter { ($0.runTimeTicks ?? 0) == 0 }.map { $0.card }
-        let shows = ((await sh)?.items ?? []).map { $0.card }
-        guard t == term else { return }
+        let r: Shows? = try? await Api.get("/JellyUI/Shows", ["q": t, "page": page + 1], quiet: true)
+        return rank((r?.items ?? []).map(\.card), t)
+    }
+
+    /// songs from YouTube / SoundCloud (the YtSearch plugin answers Jellyfin's own search)
+    private static func fetchMusic(_ t: String, _ page: Int) async -> [Item] {
+        struct Hints: Decodable { var searchHints: [Item]? }
+        let r: Hints? = try? await Api.get("/Search/Hints", ["userId": Api.uid, "searchTerm": t, "startIndex": page * 30, "limit": 30, "includeItemTypes": "Audio"])
+        return (r?.searchHints ?? []).filter { $0.type == "Audio" }
+    }
+
+    /// best match first: the exact name, then names starting with it, then names containing it
+    private static func rank(_ cards: [Card], _ t: String) -> [Card] {
         let low = t.lowercased()
         func rel(_ c: Card) -> Int { let n = c.title.lowercased(); return n == low ? 3 : (n.hasPrefix(low) ? 2 : (n.contains(low) ? 1 : 0)) }
-        prov = (movies + shows).enumerated().sorted { (rel($0.element), -$0.offset) > (rel($1.element), -$1.offset) }.map(\.element)
-        provFor = t
+        return cards.enumerated().sorted { (rel($0.element), -$0.offset) > (rel($1.element), -$1.offset) }.map(\.element)
+    }
+
+    // MARK: Discover and carousels
+
+    private enum TileShape { case poster, square, round }
+
+    /// lower case, without apostrophes or accents, every other mark a space: for comparing what was typed with names
+    static func loose(_ t: String) -> String {
+        let folded = t.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+        var out = ""
+        for ch in folded {
+            if "'\u{2019}\u{2018}`".contains(ch) { continue }
+            out.append(ch.isLetter || ch.isNumber ? ch : " ")
+        }
+        return out.split(separator: " ").joined(separator: " ")
+    }
+
+    /// One section of results as a row of tiles that scrolls sideways, titled like the Home page's rows.
+    /// With no shape given, each tile takes its own kind's (the recent row mixes films, songs and artists).
+    /// search tiles are drawn at 0.6 of the Home page's size; names and row titles keep their size
+    private static let k: CGFloat = 0.72 // 0.6, then 1.2 times larger
+    private static func size(_ s: TileShape) -> CGSize { s == .poster ? CGSize(width: 130 * k, height: 195 * k) : CGSize(width: 140 * k, height: 140 * k) }
+
+    @ViewBuilder private func carousel(_ title: String, _ items: [Item], _ shape: TileShape? = nil, cards: [Card] = [], cloud: Cloud? = nil,
+                                       sub: @escaping (Item) -> String, tap: @escaping (Item) -> Void, clear: (() -> Void)? = nil,
+                                       headTop: CGFloat = 10) -> some View {
+        if !items.isEmpty || !cards.isEmpty || cloud != nil {
+            let shown = Array(items.prefix(60))
+            let tall = shape == .poster || shown.contains { (shape ?? Self.shapeOf($0)) == .poster }
+            // nothing in the library's row has the words typed in its name: look past the library first
+            // a tile matches when every word typed is in its name or its artist ("mona lisa dominic fike" is Dominic Fike's Mona Lisa)
+            // apostrophes don't count ("cant" finds "can't") and other marks are spaces ("sig.carl" finds "sig.carlito")
+            let words = Self.loose(term).split(separator: " ").map(String.init)
+            let cloudFirst = cloud != nil && !shown.contains { it in
+                let hay = Self.loose([it.title, it.artistLine, it.albumArtist ?? "", it.seriesName ?? ""].joined(separator: " "))
+                return words.allSatisfy { hay.contains($0) }
+            }
+            HomeHeader(title, top: headTop) // results rows close together; the page before typing keeps more room
+            // a row with names under its tiles keeps room for them; a row with only the cloud tile doesn't, so every row ends the same distance above the next
+            let named = !shown.isEmpty || !cards.isEmpty || cloud != nil // the cloud tile has its "External" line
+            HomeRow(height: Self.size(tall ? .poster : .square).height + (named ? 38 : 4), gap: 10) { // room for the low parts of g, y, p
+                if cloudFirst {
+                    cardTiles(cards)
+                    if let cloud { cloudTile(cloud, shape) }
+                }
+                ForEach(shown) { it in
+                    let s = shape ?? Self.shapeOf(it)
+                    let z = Self.size(s)
+                    Button { remember(); if clear == nil { opened(it) }; tap(it) } label: { // the recent row keeps its order
+                        VStack(alignment: s == .round ? .center : .leading, spacing: 0) {
+                            ZStack {
+                                Color(hex: 0x18181c)
+                                if let u = s == .poster ? Pic.poster(it, h: 240) : Pic.thumb(it, 170) { Pic_(u, radius: 0) }
+                                else { Text(String(it.title.prefix(1))).font(.q(18)).foregroundStyle(Color.pink) }
+                            }
+                            .frame(width: z.width, height: z.height)
+                            .clipShape(RoundedRectangle(cornerRadius: s == .round ? z.width / 2 : 8, style: .continuous))
+                            .modifier(SavedEdgeIf(on: it.type == "Audio", id: it.id, radius: s == .round ? z.width / 2 : 8))
+                            mark(it.title, size: 14).padding(.top, 5)
+                            Text(sub(it)).font(.q(10.5)).foregroundStyle(Color.dimText).lineLimit(1).padding(.top, 1)
+                        }
+                        .frame(width: z.width, alignment: s == .round ? .center : .leading)
+                        .opacity(it.type == "Audio" && !Net.playable(it) ? 0.35 : 1)
+                    }
+                    .buttonStyle(PressStyle())
+                    .contextMenu {
+                        if it.type == "Audio" { SongMenuItems(it: it) }
+                        if clear != nil { Button(role: .destructive) { forget(it) } label: { Label("Remove from recent", systemImage: "xmark") } }
+                    }
+                }
+                if !cloudFirst {
+                    cardTiles(cards)
+                    if let cloud { cloudTile(cloud, shape) }
+                }
+            }
+        }
+    }
+
+    /// films and shows found past the library (Seerr), each with a small cloud
+    @ViewBuilder private func cardTiles(_ cards: [Card]) -> some View {
+        let z = Self.size(.poster)
+        ForEach(cards) { c in
+            Button { remember(); go(c.route) } label: {
+                VStack(alignment: .leading, spacing: 0) {
+                    ZStack {
+                        Color(hex: 0x18181c)
+                        if let u = c.img { Pic_(u, radius: 0) } else { Text(String(c.title.prefix(1))).font(.q(18)).foregroundStyle(Color.pink) }
+                    }
+                    .frame(width: z.width, height: z.height)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(alignment: .topTrailing) { CloudBadge().padding(4) }
+                    mark(c.title, size: 14).padding(.top, 5)
+                    Text(c.sub).font(.q(10.5)).foregroundStyle(Color.dimText).lineLimit(1).padding(.top, 1)
+                }
+                .frame(width: z.width, alignment: .leading)
+            }
+            .buttonStyle(PressStyle())
+        }
+    }
+
+    /// the cloud at the end (or start) of a row, or placeholders the size of the tiles while it looks
+    @ViewBuilder private func cloudTile(_ cloud: Cloud, _ shape: TileShape?) -> some View {
+        let z = Self.size(shape ?? .square)
+        if cloud.busy {
+            ForEach(0..<4, id: \.self) { _ in
+                VStack(alignment: .leading, spacing: 0) {
+                    Skeleton(width: z.width, height: z.height, radius: 8)
+                    Skeleton(width: z.width * 0.75, height: 12, radius: 5).padding(.top, 8)
+                    Skeleton(width: z.width * 0.45, height: 9, radius: 4).padding(.top, 5)
+                }
+            }
+        } else {
+            // named like the tiles beside it, so its row lines up with the others
+            VStack(alignment: .leading, spacing: 0) {
+                CloudTile(w: z.width, h: z.height, done: cloud.done, soon: cloud.soon, action: cloud.tap)
+                HStack(spacing: 5) {
+                    Image(systemName: "server.rack").font(.system(size: 12, weight: .semibold))
+                    Text("External").font(.q(14)) // the size of the names beside it
+                }
+                .foregroundStyle(Color.pink).lineLimit(1).padding(.top, 5)
+                .frame(maxWidth: .infinity) // centred under the tile
+            }
+            .frame(width: z.width, alignment: .leading)
+        }
+    }
+
+    private static func shapeOf(_ it: Item) -> TileShape {
+        switch it.type {
+        case "Movie", "Series": return .poster
+        case "MusicArtist": return .round
+        default: return .square
+        }
+    }
+
+    // MARK: Recent searches (what was opened from a search, newest first)
+
+    private static let recentKey = "recentSearchItems"
+    private static func loadRecent() -> [Item] {
+        guard let d = UserDefaults.standard.data(forKey: recentKey), let l = try? JSONDecoder().decode([Item].self, from: d) else { return [] }
+        return l
+    }
+    private func saveRecent() { if let d = try? JSONEncoder().encode(recentItems) { UserDefaults.standard.set(d, forKey: Self.recentKey) } }
+    private func opened(_ it: Item) { recentItems = Array(([it] + recentItems.filter { $0.id != it.id }).prefix(20)); saveRecent() }
+    private func forget(_ it: Item) { recentItems.removeAll { $0.id == it.id }; saveRecent() }
+
+    private func recentSub(_ it: Item) -> String {
+        switch it.type {
+        case "Movie": return "Movie" + yr(it)
+        case "Series": return "Show" + yr(it)
+        case "MusicArtist": return "Artist"
+        case "MusicAlbum": return it.albumArtist ?? "Album"
+        case "Playlist": return "Playlist"
+        default: return it.artistLine.isEmpty ? "Song" : it.artistLine
+        }
+    }
+
+    private func openRecent(_ it: Item) {
+        if it.type == "Audio" { focused = false; Scores.shared.markSearched(it.id); pm.playNow(it) }
+        else { go(it.route) }
+    }
+
+    /// The four doors at the top of an empty search.
+    private var discover: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Discover").font(.q(20)).foregroundStyle(Color.pink).padding(.top, 8).padding(.bottom, 12)
+            let cols = Array(repeating: GridItem(.flexible(), spacing: 10), count: 3) // three across
+            LazyVGrid(columns: cols, spacing: 10) {
+                door("Movies", "film", [0xe0507a, 0x7a2a5a]) { focused = false; nav.go(.discover("movie")) }
+                door("TV", "tv", [0x4f7be0, 0x2a3a7a]) { focused = false; nav.go(.discover("tv")) }
+                door("Music", "music.note", [0x3fb58a, 0x1e5a4a]) { focused = false; close { nav.root(.music) } }
+            }
+        }
+        .padding(.horizontal, 28).padding(.bottom, 14) // the same inset as the rows' titles and tiles below
+    }
+
+    private func door(_ name: String, _ icon: String, _ c: [UInt32], soon: Bool = false, _ tap: @escaping () -> Void) -> some View {
+        Button(action: tap) {
+            ZStack(alignment: .bottomLeading) {
+                LinearGradient(colors: c.map { Color(hex: $0) }, startPoint: .topLeading, endPoint: .bottomTrailing)
+                Group {
+                    // Music: two joined eighth notes (♫), set in a little from the corner so the whole mark shows
+                    if icon == "music.note" { Text("\u{266B}").font(.system(size: 50, weight: .semibold)).offset(x: 4, y: 4) }
+                    else { Image(systemName: icon).font(.system(size: 46, weight: .semibold)).offset(x: 18, y: 10) }
+                }
+                .foregroundStyle(.white.opacity(0.22)).rotationEffect(.degrees(18))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name).font(.q(19)).foregroundStyle(.white)
+                    if soon { Text("Coming soon").font(.q(11)).foregroundStyle(.white.opacity(0.75)) }
+                }
+                .padding(14)
+            }
+            .frame(height: 92).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .opacity(soon ? 0.55 : 1)
+        }
+        .buttonStyle(PressStyle()).disabled(soon)
+    }
+
+    /// Under an empty search: the trending and popular rows (from the Home page's data)
+    @ViewBuilder private var trending: some View {
+        if let secs = home?.sections, home?.ready == true {
+            ForEach(Array(secs.enumerated()), id: \.offset) { _, sec in
+                let cards = sec.items.map { $0.card }
+                if !cards.isEmpty {
+                    HomeHeader(sec.title, top: 32)
+                    HomeRow(height: Tile.rowH) { ForEach(cards) { c in HomeTile(card: c, badge: true).simultaneousGesture(TapGesture().onEnded { focused = false }) } }
+                }
+            }
+        }
     }
 
     private func h3(_ t: String) -> some View {
@@ -242,7 +509,7 @@ struct SearchScreen: View {
             ForEach(0..<n, id: \.self) { i in
                 let it = res.songs[i]
                 HStack(spacing: 4) {
-                    row(it, it.artistLine.isEmpty ? "Song" : it.artistLine) { remember(); focused = false; close {}; pm.playNow(it) }
+                    row(it, it.artistLine.isEmpty ? "Song" : it.artistLine) { remember(); focused = false; close {}; Scores.shared.markSearched(it.id); pm.playNow(it) }
                         .contextMenu { SongMenuItems(it: it) }
                     SongMenu(it: it) {
                         Icon(name: "moreV", size: 18, color: Color(hex: 0xcfcfcf)).frame(width: 34, height: 34).background(Color.surfaceHi, in: Circle())
@@ -294,11 +561,11 @@ struct SearchScreen: View {
         }.buttonStyle(PressStyle())
     }
 
-    @ViewBuilder private func mark(_ name: String) -> some View {
+    @ViewBuilder private func mark(_ name: String, size: CGFloat = 16) -> some View {
         if !term.isEmpty, let r = name.range(of: term, options: .caseInsensitive) {
-            (Text(String(name[..<r.lowerBound])).foregroundStyle(Color(hex: 0xd4d4d4)) + Text(String(name[r])).foregroundStyle(Color.pink) + Text(String(name[r.upperBound...])).foregroundStyle(Color(hex: 0xd4d4d4))).font(.q(16)).lineLimit(1)
+            (Text(String(name[..<r.lowerBound])).foregroundStyle(Color(hex: 0xd4d4d4)) + Text(String(name[r])).foregroundStyle(Color.pink) + Text(String(name[r.upperBound...])).foregroundStyle(Color(hex: 0xd4d4d4))).font(.q(size)).lineLimit(1)
         } else {
-            Text(name).font(.q(16)).foregroundStyle(Color(hex: 0xd4d4d4)).lineLimit(1)
+            Text(name).font(.q(size)).foregroundStyle(Color(hex: 0xd4d4d4)).lineLimit(1)
         }
     }
 
@@ -306,16 +573,13 @@ struct SearchScreen: View {
 
     private func cancel() {
         focused = false
-        close {}
+        q = ""
     }
 
+    /// leaves the box (search is a tab now: nothing to close), then does what was asked
     private func close(_ then: @escaping () -> Void) {
-        withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: 0.24)) { open = 0 }
-        Task {
-            try? await Task.sleep(nanoseconds: 250_000_000)
-            nav.searching = false
-            then()
-        }
+        focused = false
+        then()
     }
 
     private func remember() {
@@ -335,7 +599,7 @@ struct SearchScreen: View {
         defer { if !Task.isCancelled { loading = false } }
         do {
             // the library's own movies, shows, artists, albums, songs and playlists, searched on the server with nothing online (the web's /JellyUI/Find).
-            // Jellyfin's own search is what the YouTube / SoundCloud plugin hooks into: it went online on every search. Those come only from "Load song providers".
+            // Jellyfin's own search is what the YouTube / SoundCloud plugin hooks into: it went online on every search. Those come only from the Discover › Music tile.
             struct Found: Decodable { var items: [Item]? }
             var q: [String: Any?] = ["q": query, "limit": 80]
             let plain = String(query.filter { !"\u{2019}\u{2018}'`".contains($0) })
@@ -508,3 +772,119 @@ struct LiveScreen: View {
         if !withProg.isEmpty { setChannels(withProg) }
     }
 }
+
+
+/// the blue saved edge, on song tiles only
+private struct SavedEdgeIf: ViewModifier {
+    let on: Bool
+    let id: String
+    var radius: CGFloat = 8 // the tile's own corners
+    func body(content: Content) -> some View {
+        if on { content.savedEdge(id, radius: radius) } else { content }
+    }
+}
+
+// MARK: - Discover: one kind
+
+/// Discover › Movies or TV: the trending and popular rows for that kind only.
+/// (The plugin sends films and shows mixed in the same rows, so they are sorted out here; see docs/discover-split-prompt.md.)
+struct DiscoverScreen: View {
+    let kind: String
+    @State private var home: HomeData? = Mem.stale("home") ?? Api.saved("/JellyUI/Home")
+    @State private var failed = false
+
+    var body: some View {
+        let t: Character = kind == "tv" ? "s" : "m"
+        let rows = (home?.sections ?? []).map { (title: $0.title, cards: $0.items.map(\.card).filter { $0.t == t }) }.filter { !$0.cards.isEmpty }
+        Page(refresh: { await load() }) {
+            PageTitle(text: kind == "tv" ? "TV" : "Movies")
+            if home == nil {
+                LoadGate(failed: failed, retry: { await load() }) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(0..<3, id: \.self) { _ in
+                            Skeleton(width: 160, height: 26, radius: 8).padding(.leading, 28).padding(.top, 36)
+                            HRowSkeleton(height: Tile.rowH, width: 150, pad: 28).padding(.vertical, 6)
+                        }
+                    }
+                }
+            } else if rows.isEmpty {
+                Note(kind == "tv" ? "No shows to discover right now." : "No films to discover right now.").padding(.horizontal, 12).padding(.top, 20)
+            } else {
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
+                    HomeHeader(r.title)
+                    HomeRow(height: Tile.rowH) { ForEach(r.cards) { HomeTile(card: $0, badge: false) } }
+                }
+            }
+            Color.clear.frame(height: 140)
+        }
+        .task { if home == nil { await load() } }
+    }
+
+    private func load() async {
+        failed = false
+        if let h = await Plugin.home() { home = h; Mem.set("home", h) } else { failed = true }
+    }
+}
+
+/// One kind's finds past the library: all fetched so far, how many are shown (10 more per tap), the next page to ask for.
+private struct Disc<T: Identifiable> where T.ID == String {
+    var term = ""
+    var pool: [T] = []
+    var shown = 0
+    var page = 0
+    var busy = false
+    var done = false
+    var visible: [T] { Array(pool.prefix(shown)) }
+}
+
+private struct Cloud {
+    var busy: Bool
+    var done: Bool
+    var soon: Bool
+    var tap: () -> Void
+}
+
+/// The tile at the end of a row that looks past the library: a cloud, the size of the row's tiles.
+private struct CloudTile: View {
+    let w: CGFloat
+    let h: CGFloat
+    let done: Bool
+    let soon: Bool
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 0) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(hex: 0x16161a))
+                    RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.white.opacity(0.09), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+                    // the cloud, with a plus inside it while there is more to ask for
+                    let ink = done || soon ? Color.dimText : Color.pink
+                    ZStack {
+                        SVGPath(d: CLOUD_D).stroke(ink, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                        if !done && !soon { SVGPath(d: "M12 10.4v4.4M9.8 12.6h4.4").stroke(ink, style: StrokeStyle(lineWidth: 1.5, lineCap: .round)) }
+                    }
+                    .frame(width: min(w, h) * 0.55, height: min(w, h) * 0.55)
+                }
+                .frame(width: w, height: h)
+                // no caption: only a finished or not-yet-working tile says so, inside it
+                .overlay(alignment: .bottom) {
+                    if done || soon { Text(soon ? "Coming soon" : "Nothing more").font(.q(10)).foregroundStyle(Color.dimText).padding(.bottom, 6) }
+                }
+            }
+            .frame(width: w, alignment: .leading)
+        }
+        .buttonStyle(PressStyle()).disabled(done || soon)
+    }
+}
+
+/// the little cloud on a tile that is not in the library yet
+private struct CloudBadge: View {
+    var body: some View {
+        SVGPath(d: CLOUD_D).stroke(.white, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+            .frame(width: 10, height: 10).padding(3)
+            .background(Color.black.opacity(0.55), in: Circle())
+    }
+}
+
+/// a rounded cloud, drawn as a line (24 x 24)
+private let CLOUD_D = "M7 18.5h10.5a4 4 0 0 0 .6-7.95A5.5 5.5 0 0 0 7.4 9.1 4.75 4.75 0 0 0 7 18.5z"

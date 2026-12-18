@@ -46,6 +46,13 @@ final class PlayerModel {
     @ObservationIgnored private var triedUniversal = false
     @ObservationIgnored private var lastReport = Date.distantPast
     @ObservationIgnored private var artworkTask: Task<Void, Never>?
+    // Monarth score: seconds of the current song actually heard (forward progress of its own track's clock)
+    @ObservationIgnored private var heardId = ""
+    @ObservationIgnored private weak var heardItem: AVPlayerItem?
+    @ObservationIgnored private var heard: Double = 0
+    @ObservationIgnored private var heardDur: Double = 0
+    @ObservationIgnored private var heardT: Double = -1
+    @ObservationIgnored private var heardSaved = Date.distantPast
     @ObservationIgnored private var resumeAfterInterruption = false
     /// the person wants sound (set by play / toggle on, cleared by pause / stop): read when a call ends, as the player itself is already paused by then
     @ObservationIgnored private var wantsPlay = false
@@ -74,6 +81,7 @@ final class PlayerModel {
             guard let self else { return }
             let s = t.seconds
             if s.isFinite && self.seekTarget == nil { self.position = s }
+            self.sampleHeard()
             if s.isFinite && s >= 0 && s < 1e7 && Int(s) % 5 == 0 { self.saveSoon() } // the place in the song, kept every 5 s
             self.updateNowPlayingPosition()
             if Date().timeIntervalSince(self.lastReport) > 10 { self.report("Progress"); self.lastReport = Date() }
@@ -86,6 +94,13 @@ final class PlayerModel {
             }
         }
         setupRemote()
+        // a play cut short last time (the app was closed mid-song) is reported now
+        if let d = UserDefaults.standard.dictionary(forKey: "scorePending"),
+           let id = d["id"] as? String, let h = d["heard"] as? Double, let dur = d["dur"] as? Double {
+            UserDefaults.standard.removeObject(forKey: "scorePending")
+            MainActor.assumeIsolated { Scores.shared.reportPlay(id: id, heard: h, duration: dur) }
+        }
+        MainActor.assumeIsolated { Scores.shared.refresh(force: true) }
         // a phone call, Siri or another app taking the audio, and headphones coming out
         NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
             self?.handleInterruption(n)
@@ -110,10 +125,25 @@ final class PlayerModel {
         resetQueueState()
         smoothChange = false
         self.more = more
-        shuffleOn = shuffle
+        let want = max(0, min(start, songs.count - 1))
+        // shuffle stays on from one album or playlist to the next: the songs after the chosen one come in a random order
+        var songs = songs
+        if shuffle { flashShuffle() }
         queue = songs
-        index = max(0, min(start, songs.count - 1))
+        // offline, a song not saved on the phone is passed over for the next one that is
+        guard let first = playableIndex(from: want, step: 1) else { index = want; stop(); Confirm.shared.ask(Notice(title: "You're offline", message: "None of these songs are saved on this iPhone.")); return }
+        index = first
         load()
+    }
+
+    /// The first song from `i` (going by `step`) that can play now: offline, only songs saved on the phone.
+    func playableIndex(from i: Int, step: Int) -> Int? {
+        var j = i
+        while queue.indices.contains(j) {
+            if Net.playable(queue[j]) { return j }
+            j += step
+        }
+        return nil
     }
 
     /// A shuffled queue that keeps topping itself up with fresh songs as it runs low.
@@ -121,9 +151,43 @@ final class PlayerModel {
         play(songs.shuffled(), at: 0, more: more, shuffle: true)
     }
 
+    /// Starts playing a handful of songs at once, then fetches the rest in the background and adds them, mixed, behind
+    /// them (the shuffle buttons used to wait for every song before the first one played)
+    func shuffleQuick(first: [Item], rest: @escaping () async -> [Item], more: (() async -> [Item])? = nil) {
+        shuffle(first, more: more)
+        let gen = queueGeneration
+        Task {
+            let got = await rest()
+            await MainActor.run {
+                // a new queue was started meanwhile: these songs belong to the old one
+                guard gen == self.queueGeneration else { return }
+                let have = Set(self.queue.map { $0.id })
+                let fresh = got.filter { !have.contains($0.id) }.shuffled()
+                if !fresh.isEmpty { self.queue.append(contentsOf: fresh) }
+                if let auto = self.pendingEnd {
+                    self.pendingEnd = nil
+                    self.nextSong(auto: auto)
+                }
+            }
+        }
+    }
+
+    /// Shuffle is an action, not a mode: it mixes the songs still to come once, and its button lights for a moment
     func toggleShuffle() {
-        shuffleOn.toggle()
-        if shuffleOn { shuffleUpcoming() }
+        shuffleUpcoming()
+        flashShuffle()
+    }
+
+    private var flashTask: Task<Void, Never>?
+    /// `shuffleOn` only drives the button's light now: on for 0.7 s, then off again
+    private func flashShuffle() {
+        flashTask?.cancel()
+        withAnimation(.easeOut(duration: 0.15)) { shuffleOn = true }
+        flashTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            if Task.isCancelled { return }
+            withAnimation(.easeOut(duration: 0.4)) { shuffleOn = false }
+        }
     }
 
     /// Shuffle the songs still to come (the one playing and those already played stay where they are).
@@ -159,7 +223,7 @@ final class PlayerModel {
     func moreQueue() { topUp() }
 
     func jump(to i: Int, auto: Bool = false) {
-        guard queue.indices.contains(i) else { return }
+        guard queue.indices.contains(i), Net.playable(queue[i]) else { return }
         smoothChange = auto
         report("Stopped")
         index = i
@@ -209,16 +273,18 @@ final class PlayerModel {
     func nextSong(auto: Bool = false) {
         // (the finished item has left the queue player: the song is loaded again)
         if auto && repeatMode == "one" { load(); return }
-        if index + 1 < queue.count { jump(to: index + 1, auto: auto); return }
+        // the next song that can play (offline, songs not saved on the phone are skipped)
+        if let j = playableIndex(from: index + 1, step: 1) { jump(to: j, auto: auto); return }
         // at the end of an endless queue: wait for the songs on their way (topUp carries on from here)
         if fetchingMore { pendingEnd = auto; return }
-        if repeatMode == "all" && !queue.isEmpty { jump(to: 0, auto: auto) }
+        if repeatMode == "all", let j = playableIndex(from: 0, step: 1) { jump(to: j, auto: auto) }
         else if auto { report("Stopped"); load(); wantsPlay = false; player.pause(); isPlaying = false }
         else { stop() }
     }
 
     func previous() {
-        if now > 3 || index == 0 { seek(to: 0) } else { jump(to: index - 1) }
+        if now > 3 || index == 0 { seek(to: 0); return }
+        if let j = playableIndex(from: index - 1, step: -1) { jump(to: j) } else { seek(to: 0) }
     }
 
     func toggle() {
@@ -229,6 +295,8 @@ final class PlayerModel {
     func pause() { wantsPlay = false; player.pause() }
 
     func seek(to s: Double) {
+        sampleHeard()
+        heardT = -1 // the next sample starts counting again from wherever the seek lands
         seekToken += 1
         let tok = seekToken
         seekTarget = max(0, s)
@@ -330,6 +398,7 @@ final class PlayerModel {
         let avItem = AVPlayerItem(url: url)
         currentAV = avItem
         attach(avItem, it)
+        startHeard(it, avItem)
         duration = it.seconds
         position = 0
         loading = true
@@ -360,6 +429,7 @@ final class PlayerModel {
             currentAV = p.item
             triedUniversal = false
             attach(p.item, n)
+            startHeard(n, p.item)
             duration = n.seconds
             position = 0
             SongCache.shared.precache(queue, from: index)
@@ -432,7 +502,8 @@ final class PlayerModel {
 
     /// Queues the next song behind the playing one (from its saved copy when there is one), so it starts the moment this one ends.
     private func prepareNext() {
-        let want = repeatMode == "one" ? nil : next
+        // an unplayable next song (offline, not saved) is not queued: the end of this one then skips ahead to one that is
+        let want = repeatMode == "one" ? nil : next.flatMap { Net.playable($0) ? $0 : nil }
         if let p = prepared, p.id == want?.id, player.items().contains(p.item) { return }
         if let p = prepared { player.remove(p.item); prepared = nil }
         guard let n = want, let cur = currentAV, player.items().contains(cur), let url = source(n, original: false) else { return }
@@ -442,9 +513,56 @@ final class PlayerModel {
         prepared = (n.id, item)
     }
 
+    // MARK: heard time (Monarth score)
+
+    /// seconds the given song has been heard so far, if it is the one playing
+    func heardSoFar(_ id: String) -> Double? {
+        guard !heardId.isEmpty, Scores.norm(heardId) == Scores.norm(id) else { return nil }
+        sampleHeard()
+        return heard
+    }
+
+    private func startHeard(_ it: Item, _ item: AVPlayerItem) {
+        if !heardId.isEmpty { finishHeard() } // e.g. repeat one starting the song again
+        heardId = it.id; heardItem = item; heard = 0; heardDur = it.seconds; heardT = -1
+    }
+
+    /// Adds the playback progress since the last look. It reads the measured track's own clock, so it keeps counting locked
+    /// and in the background, and pauses (clock still), seeks and stalls (jumps) never count. Once the queue player has
+    /// moved on to the next track, this one's clock is no longer read.
+    private func sampleHeard() {
+        guard !heardId.isEmpty, let item = heardItem, player.currentItem === item else { return }
+        let t = item.currentTime().seconds
+        guard t.isFinite else { return }
+        if heardT >= 0, player.rate > 0 {
+            let d = t - heardT
+            if d > 0 && d <= 1.5 { heard += d }
+        }
+        heardT = t
+        let d = item.duration.seconds
+        if d.isFinite && d > 0 { heardDur = d }
+        // kept every 5 s, so a play cut short by the app being closed is still reported at the next launch
+        if Date().timeIntervalSince(heardSaved) > 5 {
+            heardSaved = Date()
+            UserDefaults.standard.set(["id": heardId, "heard": heard, "dur": heardDur], forKey: "scorePending")
+        }
+    }
+
+    /// The song stopped or another is taking over: report what was heard (once), then forget it.
+    private func finishHeard() {
+        guard !heardId.isEmpty else { return }
+        sampleHeard()
+        if heardDur - heard < 0.6, heard > 0, player.currentItem !== heardItem { heard = heardDur } // ended: the last half second was heard too
+        let (id, h, d) = (heardId, heard, heardDur)
+        heardId = ""; heardItem = nil; heard = 0; heardT = -1
+        UserDefaults.standard.removeObject(forKey: "scorePending")
+        MainActor.assumeIsolated { Scores.shared.reportPlay(id: id, heard: h, duration: d) }
+    }
+
     // MARK: server reports
 
     private func report(_ kind: String) {
+        if kind == "Stopped" { finishHeard() }
         guard let it = current, Session.shared.isSignedIn else { return }
         let path = kind == "Playing" ? "/Sessions/Playing" : kind == "Stopped" ? "/Sessions/Playing/Stopped" : "/Sessions/Playing/Progress"
         // a song that has just started is playing, whatever isPlaying still says from the song before
@@ -582,6 +700,7 @@ final class Favs {
     static func toggle(_ it: Item) {
         let was = isFav(it)
         set(it.id, !was)
+        MainActor.assumeIsolated { Scores.shared.like(it.id, !was, sec: PlayerModel.shared.heardSoFar(it.id)) }
         let pm = PlayerModel.shared
         if pm.current?.id == it.id { pm.refreshLike(it) }
         Task {
