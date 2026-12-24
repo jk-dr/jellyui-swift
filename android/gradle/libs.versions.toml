@@ -35,6 +35,7 @@ haze = { module = "dev.chrisbanes.haze:haze", version.ref = "haze" }
 haze-glass = { module = "dev.chrisbanes.haze:haze-glass", version.ref = "haze" }
 haze-blur = { module = "dev.chrisbanes.haze:haze-blur", version.ref = "haze" }
 icons = { module = "androidx.compose.material:material-icons-extended", version = "1.7.8" }
+junit = { module = "junit:junit", version = "4.13.2" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

@@ -136,7 +136,9 @@ fun RootView() {
     LaunchedEffect(Net.online) { if (Net.online) SongCache.repairMissing() }
     val glass = rememberGlass()
     Box(Modifier.fillMaxSize().background(Bg)) {
-        CompositionLocalProvider(LocalStill provides PlayerModel.covered, LocalGlass provides glass) {
+        // (under a film nothing can be seen either)
+        val covered = PlayerModel.covered || Nav.play != null
+        CompositionLocalProvider(LocalStill provides covered, LocalGlass provides glass) {
             val visited = remember { mutableStateListOf(Nav.tab) }
             LaunchedEffect(Nav.tab) { if (Nav.tab !in visited) visited += Nav.tab }
             // Home, then out of the app: Android's back on a tab's first page
@@ -145,7 +147,7 @@ fun RootView() {
                 for (t in RootTab.entries) if (t in visited || t == Nav.tab) key(t) {
                     // a tab in the back stays as it was (its place, its open pages) but is not drawn
                     val on = t == Nav.tab
-                    CompositionLocalProvider(LocalStill provides (PlayerModel.covered || !on)) {
+                    CompositionLocalProvider(LocalStill provides (covered || !on)) {
                         Box(Modifier.fillMaxSize().layout { m, c -> val p = m.measure(c); layout(p.width, p.height) { if (on) p.place(0, 0) } }) { TabStack(t) }
                     }
                 }

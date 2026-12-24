@@ -1361,7 +1361,7 @@ def _(h, i):
     if h.q.get("audiostreamindex"):
         ms["DefaultAudioStreamIndex"] = int(h.q["audiostreamindex"])
     burn = sub is not None and not sub.get("IsTextSubtitleStream")
-    if most < ms["Bitrate"] or burn or not ms["SupportsDirectPlay"]:
+    if most < ms["Bitrate"] or burn or not ms["SupportsDirectPlay"] or h.q.get("enabledirectplay") == "false":
         ms.update(SupportsDirectPlay=False, SupportsDirectStream=False, TranscodingSubProtocol="hls", TranscodingContainer="ts",
                   TranscodingUrl="/videos/%s/master.m3u8?MediaSourceId=%s&PlaySessionId=%s&VideoBitrate=%d" % (it["Id"], ms["Id"], session, min(most, ms["Bitrate"])))
     h.ok({"PlaySessionId": session, "MediaSources": [ms]})
