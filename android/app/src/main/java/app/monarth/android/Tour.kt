@@ -15,10 +15,11 @@ object Tour {
     private var pass = ""
     /** extras a screen can look at: "queue" opens the queue over the full player */
     var openQueue = false
-    /** route "play": songs=ID,ID (played in that order), more=random|downloads|enjoy, seek=SECONDS (gone to 3 s in) */
+    /** route "play": songs=ID,ID (played in that order), more=random|downloads|enjoy, seek=SECONDS (gone to 3 s in), show=full|queue (then the full screen, or its queue) */
     private var songs: List<String> = emptyList()
     private var more: String? = null
     private var seek = 0.0
+    private var show: String? = null
 
     /** tests on a phone without a graphics chip: plain panels, as the glass takes it seconds to draw */
     var plainGlass = false; private set
@@ -27,7 +28,7 @@ object Tour {
         if (!BuildConfig.DEBUG) return
         plainGlass = i.hasExtra("plain")
         route = i.getStringExtra("route"); server = i.getStringExtra("server"); user = i.getStringExtra("user") ?: ""; pass = i.getStringExtra("pass") ?: ""
-        songs = i.getStringExtra("songs")?.split(",") ?: emptyList(); more = i.getStringExtra("more"); seek = i.getStringExtra("seek")?.toDoubleOrNull() ?: 0.0
+        songs = i.getStringExtra("songs")?.split(",") ?: emptyList(); more = i.getStringExtra("more"); seek = i.getStringExtra("seek")?.toDoubleOrNull() ?: 0.0; show = i.getStringExtra("show")
     }
     suspend fun signIn() {
         val s = server
@@ -62,6 +63,7 @@ object Tour {
                 val by = attempt { Api.items(mapOf("Ids" to songs.joinToString(","), "Fields" to "AlbumArtist,RunTimeTicks")) }?.associateBy { it.id } ?: return
                 PlayerModel.play(songs.mapNotNull { by[it] }, 0, when (more) { "random" -> QueueMore(QueueSource.Random); "downloads" -> QueueMore(QueueSource.Downloads); "enjoy" -> QueueMore(QueueSource.Enjoy); else -> null })
                 if (seek > 0) { delay(3000); PlayerModel.seek(seek) }
+                if (show != null) { delay(1500); PlayerModel.showFull = true; DebugLog.log("tour", "full screen"); if (show == "queue") { delay(1500); openQueue = true } }
             }
             "mini", "nowplaying", "lyrics", "queue" -> {
                 val songs = attempt { Api.items(mapOf("IncludeItemTypes" to "Audio", "Recursive" to true, "SortBy" to "SortName", "Limit" to 12)) } ?: return
