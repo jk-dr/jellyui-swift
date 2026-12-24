@@ -61,7 +61,7 @@ object LibraryChanges {
     val edited = MutableSharedFlow<Item>(extraBufferCapacity = 16)
 }
 @Composable fun OnDeleted(f: suspend (String) -> Unit) { val now by rememberUpdatedState(f); LaunchedEffect(Unit) { LibraryChanges.deleted.collect { now(it) } } }
-@Composable fun OnEdited(f: suspend (Item) -> Unit) { val now by rememberUpdatedState(f); LaunchedEffect(Unit) { LibraryChanges.edited.collect { now(it) } } }
+@Composable fun OnItemEdited(f: suspend (Item) -> Unit) { val now by rememberUpdatedState(f); LaunchedEffect(Unit) { LibraryChanges.edited.collect { now(it) } } }
 /** the list with this item's new details in its place */
 fun List<Item>.replacing(it: Item): List<Item> = if (none { x -> x.id == it.id }) this else map { x -> if (x.id == it.id) it else x }
 

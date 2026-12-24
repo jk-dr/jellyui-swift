@@ -486,7 +486,7 @@ fun MusicScreen() {
     var online by remember { mutableStateOf(Net.online) }
     LaunchedEffect(Net.online) { if (Net.online != online) { online = Net.online; m.reload() } }
     OnDeleted { id -> m.change { l -> l.filter { it.id != id } }; m.reload() } // and the rows asked again (an album left empty goes from Recent Albums)
-    OnEdited { e -> m.change { it.replacing(e) }; if (e.type == "MusicAlbum") m.reload() }
+    OnItemEdited { e -> m.change { it.replacing(e) }; if (e.type == "MusicAlbum") m.reload() }
     val pls = remember(m.playlists, m.favCount) { listOf(Item(id = "favourites", name = "Favourites", type = "Playlist", childCount = m.favCount)) + m.playlists.filter { it.id != "favourites" } }
     // a mix names its covers by their songs' ids
     val mixes = remember(m.mixes) { val by = (m.mixes?.items ?: emptyList()).associateBy { Scores.norm(it.id) }; (m.mixes?.mixes ?: emptyList()).distinctBy { it.name }.map { x -> x to (x.covers ?: emptyList()).mapNotNull { c -> by[Scores.norm(c)]?.let { Pic.poster(it, 200) } } } }
@@ -652,7 +652,7 @@ fun ListScreen(id: String, kind: ListKind) {
     var wasOff by remember { mutableStateOf(!Net.online) }
     LaunchedEffect(Net.online) { if (!Net.online) wasOff = true else if (wasOff) { wasOff = false; m.open() } }
     OnDeleted { m.drop(it) }
-    OnEdited { e -> m.change(e); if (e.id == m.head?.id) m.load() }
+    OnItemEdited { e -> m.change(e); if (e.id == m.head?.id) m.load() }
     val head = m.head
     val width = pageWidth()
     val artW = if (kind == ListKind.artist) minOf(220.dp, width - 32.dp) else minOf(width * 0.7f, 340.dp)
