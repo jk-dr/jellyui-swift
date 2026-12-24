@@ -25,6 +25,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -32,10 +33,10 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -126,10 +127,12 @@ object Insets {
 
 fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RootView() {
     val d = LocalDensity.current
-    val st = WindowInsets.statusBars.getTop(d); val nb = WindowInsets.navigationBars.getBottom(d)
+    // (their full height even while a viewer or reader hides them, or the pages underneath would move)
+    val st = WindowInsets.statusBarsIgnoringVisibility.getTop(d); val nb = WindowInsets.navigationBarsIgnoringVisibility.getBottom(d)
     val land = LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp && it.screenHeightDp < 500 }
     LaunchedEffect(st, nb, land) { if (!land && st > 0) with(d) { Insets.top = st.toDp(); Insets.bottom = nb.toDp() } }
     LaunchedEffect(Unit) { PlayerModel.restore(); Tour.apply() }
