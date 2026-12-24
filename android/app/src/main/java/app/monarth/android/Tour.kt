@@ -1,0 +1,58 @@
+package app.monarth.android
+
+import android.content.Intent
+import kotlinx.coroutines.delay
+
+/** Debug builds only: signs in and opens one screen from launch extras (route, server, user, pass), for the GitHub tests. */
+object Tour {
+    private var route: String? = null
+    private var server: String? = null
+    private var user = ""
+    private var pass = ""
+    /** extras a screen can look at: "queue" opens the queue over the full player */
+    var openQueue = false
+
+    fun read(i: Intent) {
+        if (!BuildConfig.DEBUG) return
+        route = i.getStringExtra("route"); server = i.getStringExtra("server"); user = i.getStringExtra("user") ?: ""; pass = i.getStringExtra("pass") ?: ""
+    }
+    suspend fun signIn() {
+        val s = server
+        if (!BuildConfig.DEBUG || Session.isSignedIn || s.isNullOrEmpty()) return
+        attempt { Api.login(s, user, pass) } ?: DebugLog.log("tour", "sign-in failed")
+    }
+    private suspend fun first(kind: String) = attempt { Api.items(mapOf("IncludeItemTypes" to kind, "Recursive" to true, "SortBy" to "SortName", "Limit" to 1)) }?.firstOrNull()
+
+    suspend fun apply() {
+        val r = route ?: return
+        if (!BuildConfig.DEBUG) return
+        route = null
+        delay(800)
+        DebugLog.log("tour", r)
+        when (r) {
+            "home" -> Nav.tab = RootTab.home
+            "movies" -> Nav.root(Lib.movies); "shows" -> Nav.root(Lib.shows); "music" -> Nav.root(Lib.music); "live" -> Nav.root(Lib.live); "downloads" -> Nav.root(Lib.downloads)
+            "search" -> Nav.tab = RootTab.search
+            "settings" -> Nav.tab = RootTab.settings
+            "discover-music" -> Nav.go(Route.Discover("music")); "discover-movies" -> Nav.go(Route.Discover("movie")); "discover-tv" -> Nav.go(Route.Discover("tv"))
+            "movie" -> first("Movie")?.let { Nav.go(Route.Movie(it.id)) }
+            "show" -> first("Series")?.let { Nav.go(Route.Show(it.id)) }
+            "video" -> first("Movie")?.let { Nav.play = PlayRequest(it.id) }
+            "episode" -> first("Episode")?.let { Nav.play = PlayRequest(it.id) }
+            "album" -> first("MusicAlbum")?.let { Nav.go(Route.Album(it.id)) }
+            "artist" -> first("MusicArtist")?.let { Nav.go(Route.Artist(it.id)) }
+            "playlist" -> first("Playlist")?.let { Nav.go(Route.Playlist(it.id)) }
+            "genre" -> attempt { Api.get<ItemsResult>("/Genres", mapOf("userId" to Api.uid, "Limit" to 1)) }?.items?.firstOrNull()?.let { Nav.go(Route.Genre(it.id)) }
+            "photos", "books" -> attempt { Api.views() }?.firstOrNull { it.collectionType == if (r == "books") "books" else "homevideos" }?.let { Nav.other(it.id) }
+            "book" -> first("Book")?.let { Nav.go(Route.Book(it.id)) }
+            "mini", "nowplaying", "lyrics", "queue" -> {
+                val songs = attempt { Api.items(mapOf("IncludeItemTypes" to "Audio", "Recursive" to true, "SortBy" to "SortName", "Limit" to 12)) } ?: return
+                val s = (if (r == "lyrics") attempt { Api.items(mapOf("IncludeItemTypes" to "Audio", "Recursive" to true, "Limit" to 1, "HasLyrics" to true)) }?.firstOrNull() else null) ?: songs.firstOrNull() ?: return
+                PlayerModel.play(listOf(s) + songs.filter { it.id != s.id })
+                if (r != "mini") { delay(1000); PlayerModel.showFull = true }
+                if (r == "queue") { delay(1500); openQueue = true }
+            }
+            else -> if (r.startsWith("settings-")) { Nav.tab = RootTab.settings; SettingsPage.entries.firstOrNull { it.name == r.drop(9) }?.let { Nav.go(Route.SettingsPage(it)) } }
+        }
+    }
+}

@@ -1,0 +1,44 @@
+package app.monarth.android
+
+import android.graphics.Color
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Modifier
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
+        window.isNavigationBarContrastEnforced = false
+        super.onCreate(savedInstanceState)
+        Tour.read(intent)
+        setContent {
+            Box(Modifier.fillMaxSize().background(Bg)) {
+                val on = Session.isSignedIn
+                LaunchedEffect(on) { if (on) AppLife.signedIn() else AppLife.signedOut() }
+                LaunchedEffect(Unit) { Tour.signIn() }
+                Crossfade(on, label = "app") { if (it) RootView() else LoginView() }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) { super.onNewIntent(intent); setIntent(intent) }
+}
+
+/** What starts and stops with the sign-in and with the app coming to the front. */
+object AppLife {
+    private var hooked = false
+    fun signedIn() {
+        if (!hooked) { hooked = true; Front.onReturn { if (Session.isSignedIn) front() }; Front.onLeave { LiveSocket.stop() }; Net.onBack { ReportOutbox.flush(); ScoreOutbox.flush() } }
+        front()
+    }
+    private fun front() { App.main { VideoDownloads.sync() }; App.main { LyricsStore.syncSaved() }; PlayerModel.fixFileNames(); LiveSocket.start() }
+    fun signedOut() { PlayerModel.stop(); LiveSocket.stop() }
+}

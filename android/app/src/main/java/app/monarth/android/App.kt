@@ -1,0 +1,30 @@
+package app.monarth.android
+
+import android.app.Application
+import android.content.Context
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+
+class App : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        ctx = this
+        DebugLog.start()
+        Front.start()
+        Net.start()
+        Disk.trim()
+    }
+
+    companion object {
+        lateinit var ctx: Context
+            private set
+
+        /** Work that outlives a page. Runs on the main thread unless it says otherwise; an error in one job never stops the app. */
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, e -> DebugLog.log("app", "error: $e") })
+        fun io(f: suspend CoroutineScope.() -> Unit) = scope.launch(Dispatchers.IO, block = f)
+        fun main(f: suspend CoroutineScope.() -> Unit) = scope.launch(block = f)
+    }
+}
