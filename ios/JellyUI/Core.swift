@@ -233,7 +233,7 @@ enum Api {
         return url(path, q)
     }
 
-    static func request(_ path: String, query: [String: Any?] = [:], method: String = "GET", body: Any? = nil, quiet: Bool = false, live: Bool = false) async throws -> Data {
+    static func request(_ path: String, query: [String: Any?] = [:], method: String = "GET", body: Any? = nil, quiet: Bool = false, live: Bool = false, keep: Bool = true) async throws -> Data {
         guard let u = url(path, query) else { throw ApiError(status: 0, message: "Bad address") }
         var r = URLRequest(url: u)
         r.httpMethod = method
@@ -252,7 +252,7 @@ enum Api {
         }
         Net.requestWorked()
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        if method == "GET", (200..<300).contains(code), data.count < 4_000_000 { Disk.write(Disk.answers, u, data) }
+        if method == "GET", keep, (200..<300).contains(code), data.count < 4_000_000 { Disk.write(Disk.answers, u, data) }
         if code == 401 && !quiet {
             await MainActor.run { Session.shared.signOut() }
         }
