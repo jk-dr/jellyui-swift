@@ -46,6 +46,7 @@ object Tour {
         route = null
         delay(800)
         DebugLog.log("tour", r)
+        if (TourExtras.apply(r)) return
         when (r) {
             "home" -> Nav.tab = RootTab.home
             "movies" -> Nav.root(Lib.movies); "shows" -> Nav.root(Lib.shows); "music" -> Nav.root(Lib.music); "live" -> Nav.root(Lib.live); "downloads" -> Nav.root(Lib.downloads)

@@ -58,6 +58,8 @@ import androidx.compose.material.icons.outlined.PeopleOutline
 import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.BrightnessLow
+import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -207,9 +209,12 @@ private fun Stage(pb: VideoModel, activity: ComponentActivity, onExit: () -> Uni
     val st = remember { VideoStage(pb, activity, view, onExit) }
     DisposableEffect(st) {
         st.setup()
-        activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose { activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); st.teardown() }
     }
+    // (while a television has the film, the phone's screen may go off)
+    LaunchedEffect(st.onTv) { if (st.onTv) activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    LaunchedEffect(st.textSub, st.player) { (st.player as? TvPlayer)?.subtitle(st.textSub) }
+    LookForTelevisions()
     LaunchedEffect(pb.source) { pb.source?.let { st.swap(it) } }
     LaunchedEffect(pb.phase) { st.phaseChanged() }
     LaunchedEffect(pb.ms?.id) { st.chooseDefaultSub() }
@@ -234,8 +239,9 @@ private fun Stage(pb: VideoModel, activity: ComponentActivity, onExit: () -> Uni
             val fold = LocalFold.current?.takeIf { it.table && !st.pip }
             Box(if (fold != null) Modifier.fillMaxWidth().height(fold.top) else Modifier.fillMaxSize()) {
             Picture(st)
+            if (st.onTv) OnTelevision(pb)
             if (st.pip) { Subs(st, 6.dp, w.value / 850); return@Box }
-            if (fold != null) Subs(st, 16.dp, 1f) else Subs(st, animateDpAsState(if (st.visible && !st.locked) 140.dp else 52.dp, tween(200), label = "subs").value, 1f)
+            if (!st.onTv) { if (fold != null) Subs(st, 16.dp, 1f) else Subs(st, animateDpAsState(if (st.visible && !st.locked) 140.dp else 52.dp, tween(200), label = "subs").value, 1f) }
             st.flash?.let { f ->
                 Txt(f.text, q(20), Modifier.align(if (f.side < 0) Alignment.CenterStart else if (f.side > 0) Alignment.CenterEnd else Alignment.Center).padding(horizontal = w * 0.14f)
                     .background(Color.Black.copy(alpha = 0.55f), CircleShape).padding(horizontal = 18.dp, vertical = 10.dp).heavy(0.5f), 1)
@@ -257,6 +263,13 @@ private fun Stage(pb: VideoModel, activity: ComponentActivity, onExit: () -> Uni
             }
         }
     }
+}
+
+/** what the phone shows while the film is on a television: its poster, faint, and where it plays */
+@Composable
+private fun OnTelevision(pb: VideoModel) = Box(Modifier.fillMaxSize().background(Bg), Alignment.TopCenter) {
+    pb.poster?.let { Pic_(it, Modifier.fillMaxSize().alpha(0.22f), 0.dp) }
+    Row(Modifier.padding(top = 76.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) { Sym(Icons.Rounded.CastConnected, 18, Pink); Txt("Playing on ${Television.name ?: "the television"}", q(14, hex(0xD4D4D4)), lines = 1) }
 }
 
 /** The film itself: a surface of its own (its colours, HDR and battery are the system's best there), sized to the picture's shape. */
@@ -440,9 +453,10 @@ private fun Bar(st: VideoStage, room: Dp, modifier: Modifier) = Box(modifier.fil
                     val on = pb.subIndex > -1 || st.textSub > -1
                     BarBtn(if (on) Icons.Rounded.Subtitles else Icons.Outlined.Subtitles, "Subtitles", on) { st.open(VTray.subs) }
                 }
+                if (Television.near) BarBtn(if (st.onTv) Icons.Rounded.CastConnected else Icons.Rounded.Cast, "Play on", st.onTv) { st.open(VTray.tv) }
             }
             VTray.more -> More(st)
-            else -> Tray(st, t, Modifier.width(if (t == VTray.speed || t == VTray.quality || t == VTray.subs) minOf(room, 560.dp) else room))
+            else -> Tray(st, t, Modifier.width(if (t == VTray.speed || t == VTray.quality || t == VTray.subs || t == VTray.tv) minOf(room, 560.dp) else room))
         }
     }
 }
@@ -471,7 +485,7 @@ private fun Tray(st: VideoStage, t: VTray, modifier: Modifier) = Column(modifier
     val pb = st.pb
     if (t == VTray.episodes) { VEpisodeRow(pb.eps, pb.itemId, { st.closeTray() }) { st.go(it) }; return@Column }
     Row(Modifier.padding(start = 18.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Txt(when (t) { VTray.speed -> "Speed"; VTray.quality -> "Quality"; VTray.cast -> "Cast"; VTray.similar -> "Similar"; else -> "Subtitles and audio" }, q(17, Pink), Modifier.weight(1f).heavy(), 1)
+        Txt(when (t) { VTray.speed -> "Speed"; VTray.quality -> "Quality"; VTray.cast -> "Cast"; VTray.similar -> "Similar"; VTray.tv -> "Play on"; else -> "Subtitles and audio" }, q(17, Pink), Modifier.weight(1f).heavy(), 1)
         TrayClose { st.closeTray() }
     }
     when (t) {
@@ -481,6 +495,7 @@ private fun Tray(st: VideoStage, t: VTray, modifier: Modifier) = Column(modifier
         }
         VTray.cast -> VCastRow(pb.cast)
         VTray.similar -> VSimilarRow(pb.similar) { st.exit(); Nav.go(it.route) }
+        VTray.tv -> Row(Modifier.padding(horizontal = 10.dp)) { Lines(null, tvLines().map { l -> Line(l.label, null, l.on) { st.closeTray(); l.press() } }) }
         else -> TracksPanel(st)
     }
 }

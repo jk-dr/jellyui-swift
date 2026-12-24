@@ -32,7 +32,15 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- "play … on Monarth", said to the phone -->
+            <intent-filter>
+                <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
+        <!-- the icon's shortcuts go through here: opened directly, Android would start the app anew every time -->
+        <activity android:name=".ShortcutActivity" android:exported="true" android:theme="@android:style/Theme.NoDisplay" android:taskAffinity="" android:excludeFromRecents="true" android:noHistory="true" />
         <!-- files given to the share sheet (the debug log, photos): only cacheDir/share and cacheDir/Shared -->
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.files" android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/files" />
@@ -50,6 +58,23 @@
         <receiver android:name=".ResumeReceiver" android:exported="true">
             <intent-filter><action android:name="android.intent.action.MEDIA_BUTTON" /></intent-filter>
         </receiver>
+        <!-- Android Auto: what the app has for a car, and its mark there -->
+        <meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc" />
+        <meta-data android:name="com.google.android.gms.car.notification.SmallIcon" android:resource="@drawable/ic_playing" />
+        <!-- covers for the car and the system's player card: pictures only, each address stamped by the app (CoverProvider) -->
+        <provider android:name=".CoverProvider" android:authorities="${applicationId}.covers" android:exported="true" tools:ignore="ExportedContentProvider" />
+        <!-- Chromecast -->
+        <meta-data android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME" android:value="app.monarth.android.TvOptions" />
+        <!-- the home screen widget and the quick settings tile -->
+        <receiver android:name=".SongWidgetReceiver" android:exported="true" android:label="Now playing">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/song_widget" />
+        </receiver>
+        <service android:name=".PlayTile" android:exported="true" android:label="Monarth" android:icon="@drawable/ic_playing" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+            <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="true" />
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
+        </service>
         <!-- a film resumed from the lock screen -->
         <service android:name=".VideoService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
     </application>

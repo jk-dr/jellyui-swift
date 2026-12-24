@@ -21,8 +21,10 @@ class App : Application() {
         Disk.trim()
         StreamTee.sweep()
         Notify.watch(this)
+        PlaybackService.library = CarLibrary()
         Settings.songCache; Session.isSignedIn; SavedMarks.changes; PlayerModel.queue // (their values are made here, before a screen reads them)
         io { SongCache.enabled; SongCache.savedItems() }
+        Around.told()
     }
 
     companion object {

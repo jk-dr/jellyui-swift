@@ -618,6 +618,8 @@ private fun Controls(st: FullState, it: Item?, noLyrics: Boolean, full: Boolean)
                 if (it != null) Cell { PlayerMenu(it, ink, !full) }
             }
         }
+        // (it stays in place with no Chromecast about: it does the looking, and shows only once one is found)
+        if (!full) CastButton(Modifier.align(Alignment.TopEnd).padding(top = (g.top + 8).dp, end = 12.dp))
         PlayBar(PlayerModel.duration, { st.look.ink }, Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp).padding(bottom = (131 + g.bottom).dp))
     }
 }

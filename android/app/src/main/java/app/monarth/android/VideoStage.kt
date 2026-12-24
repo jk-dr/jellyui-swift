@@ -43,7 +43,7 @@ import kotlin.math.min
 import kotlin.math.sqrt
 
 /** what the glass bar has opened into */
-enum class VTray { episodes, subs, speed, more, quality, cast, similar }
+enum class VTray { episodes, subs, speed, more, quality, cast, similar, tv }
 val SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
 val BITRATES_VIDEO = listOf(120_000_000 to "Auto (best)", 40_000_000 to "40 Mbps", 20_000_000 to "20 Mbps", 10_000_000 to "10 Mbps", 6_000_000 to "6 Mbps", 4_000_000 to "4 Mbps", 2_000_000 to "2 Mbps", 1_000_000 to "1 Mbps")
 
@@ -69,7 +69,11 @@ fun makeVideoPlayer(ctx: android.content.Context): Player {
 @OptIn(UnstableApi::class)
 class VideoStage(val pb: VideoModel, private val activity: ComponentActivity, private val view: View, private val onExit: () -> Unit) {
     private val scope = pb.scope
-    var player by mutableStateOf(makeVideoPlayer(activity)); private set
+    var player by mutableStateOf(if (pb.tv) TvPlayer() else makeVideoPlayer(activity)); private set
+    /** a television has the film */
+    val onTv: Boolean get() = player is TvPlayer
+    /** the phone's own player while a television has the film */
+    private var phone: Player? = null
 
     var playing by mutableStateOf(false)
     var buffering by mutableStateOf(true)
@@ -166,6 +170,8 @@ class VideoStage(val pb: VideoModel, private val activity: ComponentActivity, pr
         PlayerModel.pause()
         player.addListener(listener)
         session.bind(player)
+        Television.film = this
+        tvChanged() // (one connected, or gone, while the film was opening)
         scope.launch { while (true) {
             delay(250)
             val s = now
@@ -176,25 +182,43 @@ class VideoStage(val pb: VideoModel, private val activity: ComponentActivity, pr
         scope.launch { while (true) { delay(10_000); if (reported && !stopped) pb.report("Progress", now, !playing) } }
     }
 
-    /** Another player takes over where this one is (a television, or the phone again). The one it replaces is given back, not released. */
-    fun use(next: Player): Player {
+    /** A television took the film, or gave it back: it goes on there from where it is (on the phone it waits, paused). What the one plays the
+     *  other may not, so the server is asked for a stream again. */
+    fun tvChanged() {
+        val tv = Television.on
+        if (tv == onTv) { if (tv == pb.tv) return } else if (tv) phone = use(TvPlayer(), again = false).also { it.stop() }
+        else { use(phone ?: makeVideoPlayer(activity), again = false).release(); phone = null; keepPaused = true }
+        pb.tv = tv; pb.convert = 0; lastKey = pb.source?.key ?: -1 // (the stream there is was for the other)
+        val at = pb.startSec.let { if (it > 0) it else position }
+        DebugLog.log("video", if (tv) "to the television at ${at.toInt()}" else "back on the phone at ${at.toInt()}")
+        closeTray()
+        opening = true; buffering = true; playErr = ""; position = at; errRetries = 0
+        swapMsg = if (tv) "Opening on ${Television.name ?: "the television"}…" else "Opening the stream…"
+        scope.launch { try { pb.open(pb.itemId, at) } catch (e: Exception) { if (e is CancellationException) throw e; fail(videoError(e), e is IOException) } }
+    }
+
+    /** Another player takes over where this one is (a television, or the phone again). The one it replaces is given back, not released.
+     *  `again`: with the stream there is */
+    fun use(next: Player, again: Boolean = true): Player {
         val was = player
-        val at = now; val on = !paused
+        val at = if (opening) position else now; val on = opening || !paused
         was.removeListener(listener); was.pause()
         player = next
         pb.startSec = at; keepPaused = !on; lastKey = -1
         next.addListener(listener)
         session.bind(next)
-        pb.source?.let { swap(it) }
+        if (again) pb.source?.let { swap(it) }
         return was
     }
 
     fun teardown() {
         reportStop()
         window { it.screenBrightness = -1f }
+        if (Television.film === this) Television.film = null
         player.removeListener(listener)
         session.close()
         player.release()
+        phone?.release()
     }
 
     private fun changed() {
@@ -218,7 +242,7 @@ class VideoStage(val pb: VideoModel, private val activity: ComponentActivity, pr
     suspend fun onData() {
         delay(3000) // not for a moment's drop
         val most = Settings.videoBitrate
-        if (!Net.metered || pb.local != null || pb.isLive || pb.phase != VideoModel.Phase.ready || pb.maxBitrate <= most || stopped) return
+        if (!Net.metered || onTv || pb.local != null || pb.isLive || pb.phase != VideoModel.Phase.ready || pb.maxBitrate <= most || stopped) return
         reopen(bitrate = most, label = "On mobile data: lowering the quality…")
     }
 
@@ -226,7 +250,8 @@ class VideoStage(val pb: VideoModel, private val activity: ComponentActivity, pr
         if (src.key == lastKey) return
         lastKey = src.key
         opening = true; buffering = true; playErr = ""
-        val item = MediaItem.Builder().setUri(src.url).setMimeType(if (src.transcode) MimeTypes.APPLICATION_M3U8 else null).setMediaId(pb.itemId)
+        val w = if (onTv) TvLogic.film(src, pb.itemId, pb.ms, pb.title, pb.epLabel, Television.picture(pb.poster), pb.duration, pb.isLive) { Api.keyed(it) } else null
+        val item = MediaItem.Builder().setTag(w).setUri(src.url).setMimeType(if (src.transcode) MimeTypes.APPLICATION_M3U8 else null).setMediaId(pb.itemId)
             .setMediaMetadata(MediaMetadata.Builder().setTitle(pb.title).setArtist(pb.epLabel.ifEmpty { null }).setArtworkUri(pb.poster?.let { if (it.startsWith("/")) Uri.fromFile(File(it)) else Uri.parse(it) }).build()).build()
         // (the sound track picked in the last file is not one of this file's)
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_AUDIO).build()
