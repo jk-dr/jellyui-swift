@@ -71,6 +71,27 @@ for n in re.findall(r"<node [^>]*>", sys.stdin.read()):
   fail "nothing on screen says \"$1\""
 }
 
+# scroll_to TEXT: moves the page up until something that says exactly TEXT is well on the screen
+scroll_to() {
+  local y
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do
+    adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
+    y=$(adb exec-out cat /sdcard/ui.xml 2>/dev/null | python3 -c '
+import re, sys, html
+for n in re.findall(r"<node [^>]*>", sys.stdin.read()):
+    a = dict(re.findall(r"([\w-]+)=\"([^\"]*)\"", n))
+    if sys.argv[1] in (html.unescape(a.get("text", "")), html.unescape(a.get("content-desc", ""))):
+        _, y1, _, y2 = map(int, re.findall(r"-?\d+", a["bounds"]))
+        if 350 < (y1 + y2) // 2 < 1950:
+            print(y1)
+            break' "$1") || true
+    [ -z "$y" ] || return 0
+    swipe 540 1700 540 1100 500
+    sleep 1
+  done
+  fail "scrolled down without finding \"$1\""
+}
+
 # wait_log PATTERN [SECONDS]: until a line of this test's logcat matches (extended grep)
 wait_log() {
   for _ in $(seq "${2:-30}"); do grep -Eq -- "$1" "$LOG" && return; sleep 1; done

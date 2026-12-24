@@ -162,6 +162,7 @@ fun RootView() {
         // the film or episode: over everything, faded in
         Over(Nav.play) { r -> key(r.id) { VideoScreen(r) } }
         Editor.target?.let { EditScreen(it) }
+        NewPlaylistHost()
         ConfirmHost()
     }
 }

@@ -383,7 +383,9 @@ fun HRow(height: Dp, gap: Dp = 12.dp, pad: Dp = 11.dp, snap: Boolean = false, co
     val st = rememberLazyListState()
     val reset = LocalRowsReset.current
     val first = remember { reset }
-    LaunchedEffect(reset) { if (reset != first) st.animateScrollToItem(0) }
+    var done by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(reset) }
+    // a row that was off the screen when the page was refreshed is back at its start when it is scrolled to
+    LaunchedEffect(reset) { if (reset != done) { done = reset; if (reset != first) st.animateScrollToItem(0) else st.scrollToItem(0) } }
     LazyRow(Modifier.padding(top = 6.dp).fillMaxWidth().height(height), st, PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.Top,
         flingBehavior = if (snap) androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior(st, androidx.compose.foundation.gestures.snapping.SnapPosition.Start) else androidx.compose.foundation.gestures.ScrollableDefaults.flingBehavior(), content = content)
 }
