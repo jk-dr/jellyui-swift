@@ -1,5 +1,17 @@
 package app.monarth.android
 
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.geometry.Rect
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.relocation.BringIntoViewRequester
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
@@ -402,7 +414,15 @@ private fun Picture(m: EditModel, photos: () -> Unit, online: () -> Unit) = Colu
 @Composable
 private fun Input(value: String, set: (String) -> Unit, name: String, style: TextStyle, modifier: Modifier = Modifier, hint: String = "None", lines: IntRange = 1..1, keys: KeyboardOptions = KeyboardOptions.Default, done: (() -> Unit)? = null) {
     val focus = LocalFocusManager.current
-    BasicTextField(value, set, modifier.semantics { contentDescription = name }, textStyle = style, cursorBrush = SolidColor(Pink), singleLine = lines.last == 1, minLines = lines.first, maxLines = lines.last,
+    // the keyboard leaves the whole box to be seen, with a little room under it (by itself only the cursor's line is kept clear)
+    val clear = remember { BringIntoViewRequester() }
+    var typing by remember { mutableStateOf(false) }
+    var box by remember { mutableStateOf(IntSize.Zero) }
+    val ime = WindowInsets.ime; val density = LocalDensity.current
+    LaunchedEffect(typing) {
+        if (typing && lines.last == 1) snapshotFlow { ime.getBottom(density) }.collectLatest { delay(80); clear.bringIntoView(Rect(0f, 0f, box.width.toFloat(), box.height + 20 * density.density)) }
+    }
+    BasicTextField(value, set, modifier.bringIntoViewRequester(clear).onSizeChanged { box = it }.onFocusChanged { typing = it.isFocused }.semantics { contentDescription = name }, textStyle = style, cursorBrush = SolidColor(Pink), singleLine = lines.last == 1, minLines = lines.first, maxLines = lines.last,
         keyboardOptions = keys, keyboardActions = KeyboardActions { if (done != null) done() else focus.clearFocus() },
         decorationBox = { inner -> Box(Modifier.fillMaxWidth(), if (style.textAlign == TextAlign.End) Alignment.CenterEnd else Alignment.TopStart) { if (value.isEmpty()) Txt(hint, style.copy(color = HINT), lines = 1); inner() } })
 }

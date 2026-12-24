@@ -29,7 +29,15 @@ into() {
   for n in 1 2 3 4; do
     reach "$1"; sleep 1; tap_text "$1"; sleep 2
     adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
-    if [ "$(adb exec-out cat /sdcard/ui.xml | grep -o '<node [^>]*>' | grep 'focused="true"' | grep -c "\"$1\"" || true)" -gt 0 ]; then typed "$2"; return 0; fi
+    adb exec-out cat /sdcard/ui.xml >"$OUT/focus-$TEST.xml"
+    if python3 -c '
+import re, sys, html
+box = lambda a: list(map(int, re.findall(r"-?\d+", a["bounds"])))
+all = [dict(re.findall(r"([\w-]+)=\"([^\"]*)\"", n)) for n in re.findall(r"<node [^>]*>", open(sys.argv[1]).read())]
+named = [box(a) for a in all if sys.argv[2] in (html.unescape(a.get("content-desc", "")), html.unescape(a.get("text", "")))]
+on = [box(a) for a in all if a.get("focused") == "true" and "EditText" in a.get("class", "")]
+# (the name and the focus may be told of a box and of the box inside it)
+sys.exit(not any(f[0] < (n[0] + n[2]) / 2 < f[2] and f[1] <= (n[1] + n[3]) / 2 <= f[3] for n in named for f in on))' "$OUT/focus-$TEST.xml" "$1"; then typed "$2"; return 0; fi
   done
   fail "a tap did not go into: $1"
 }

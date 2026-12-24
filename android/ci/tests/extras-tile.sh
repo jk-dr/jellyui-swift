@@ -26,7 +26,10 @@ sleep 2
 adb shell am kill "$PKG"                              # closed by Android; a press brings the queue back
 sleep 2
 n=$(count '\[tile\] .*: Playing')
-adb shell cmd statusbar click-tile "$TILE"
+for _ in 1 2 3; do                                    # (the simulated phone's own status bar may just have crashed: pressed again)
+  adb shell cmd statusbar click-tile "$TILE"
+  for _ in $(seq 15); do [ "$(count '\[tile\] .*: Playing')" -le "$n" ] || break 2; sleep 1; done
+done
 wait_more '\[tile\] .*: Playing' "$n" 30
 sleep 6
 assert_no_crash
