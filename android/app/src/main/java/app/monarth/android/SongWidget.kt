@@ -71,7 +71,7 @@ class SongWidgetReceiver : GlanceAppWidgetReceiver() {
 }
 
 /** The home screen widget. `fixed`: shown as given (the tests' pictures) instead of what is playing. */
-class SongWidget(private val fixed: Shown? = null) : GlanceAppWidget() {
+class SongWidget(private val fixed: NowShown? = null) : GlanceAppWidget() {
     companion object {
         val SMALL = DpSize(110.dp, 48.dp); val ROW = DpSize(200.dp, 48.dp); val WIDE = DpSize(300.dp, 48.dp); val SQUARE = DpSize(110.dp, 110.dp); val BIG = DpSize(200.dp, 110.dp)
     }
@@ -80,7 +80,7 @@ class SongWidget(private val fixed: Shown? = null) : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         if (fixed == null) Around.show()
         // (a change while it is being drawn comes through the flow)
-        provideContent { val now by Around.state.collectAsState(); Face(context, fixed ?: now ?: Shown()) }
+        provideContent { val now by Around.state.collectAsState(); Face(context, fixed ?: now ?: NowShown()) }
     }
 
     private fun tone(c: Int) = ColorProvider(Color(c))
@@ -89,7 +89,7 @@ class SongWidget(private val fixed: Shown? = null) : GlanceAppWidget() {
     private fun open(c: Context, s: Shortcut?): Action = actionStartActivity(Intent(c, MainActivity::class.java).setAction(s?.action ?: Intent.ACTION_MAIN))
 
     @Composable
-    private fun Face(c: Context, s: Shown) {
+    private fun Face(c: Context, s: NowShown) {
         val size = LocalSize.current
         val app = open(c, if (s.id != null) Shortcut.player else null)
         Box(GlanceModifier.fillMaxSize().background(tone(s.tone)).cornerRadius(24.dp).clickable(app), Alignment.CenterStart) {
@@ -117,20 +117,20 @@ class SongWidget(private val fixed: Shown? = null) : GlanceAppWidget() {
         }
     }
 
-    @Composable private fun Heart(s: Shown) = Press(if (s.favourite) R.drawable.ic_heart else R.drawable.ic_heart_empty, if (s.favourite) "Remove from favourites" else "Add to favourites", 40.dp, 20.dp, does(WidgetPress.favourite), s.favourite)
+    @Composable private fun Heart(s: NowShown) = Press(if (s.favourite) R.drawable.ic_heart else R.drawable.ic_heart_empty, if (s.favourite) "Remove from favourites" else "Add to favourites", 40.dp, 20.dp, does(WidgetPress.favourite), s.favourite)
     @Composable private fun Previous() = Press(R.drawable.ic_previous, "Previous", 40.dp, 24.dp, does(WidgetPress.previous))
     @Composable private fun Next() = Press(R.drawable.ic_next, "Next", 40.dp, 24.dp, does(WidgetPress.next))
-    @Composable private fun Play(s: Shown) = Press(if (s.playing) R.drawable.ic_pause else R.drawable.ic_play, if (s.playing) "Pause" else "Play", 44.dp, 30.dp, does(WidgetPress.toggle))
+    @Composable private fun Play(s: NowShown) = Press(if (s.playing) R.drawable.ic_pause else R.drawable.ic_play, if (s.playing) "Pause" else "Play", 44.dp, 30.dp, does(WidgetPress.toggle))
 
     @Composable
     private fun Press(icon: Int, label: String, box: Dp, glyph: Dp, act: Action, lit: Boolean = false) =
         Box(GlanceModifier.size(box).cornerRadius(box / 2).clickable(act), Alignment.Center) { Image(ImageProvider(icon), label, GlanceModifier.size(glyph), colorFilter = ColorFilter.tint(if (lit) pink else ink)) }
 
     @Composable
-    private fun Cover(s: Shown, size: Dp) = Image(s.cover?.let { ImageProvider(it) } ?: ImageProvider(R.drawable.music_cover), null, GlanceModifier.size(size).cornerRadius(8.dp), ContentScale.Crop)
+    private fun Cover(s: NowShown, size: Dp) = Image(s.cover?.let { ImageProvider(it) } ?: ImageProvider(R.drawable.music_cover), null, GlanceModifier.size(size).cornerRadius(8.dp), ContentScale.Crop)
 
     @Composable
-    private fun Words(s: Shown, m: GlanceModifier, size: Int) = Column(m) {
+    private fun Words(s: NowShown, m: GlanceModifier, size: Int) = Column(m) {
         Text(s.title, style = TextStyle(ink, size.sp, FontWeight.Bold), maxLines = 1)
         if (s.artist.isNotEmpty()) Text(s.artist, style = TextStyle(faint, (size - 2).sp), maxLines = 1)
     }

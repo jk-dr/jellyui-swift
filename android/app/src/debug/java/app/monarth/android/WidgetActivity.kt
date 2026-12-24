@@ -32,12 +32,12 @@ class WidgetActivity : Activity() {
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }.also { l.addView(it, FrameLayout.LayoutParams(-1, -2)) }
         job = App.main {
             val s = Around.show()
-            suspend fun pic(x: Shown, size: DpSize, w: Float = size.width.value, h: Float = size.height.value) {
+            suspend fun pic(x: NowShown, size: DpSize, w: Float = size.width.value, h: Float = size.height.value) {
                 val v = SongWidget(x).compose(this@WidgetActivity, size = size).apply(applicationContext, list)
                 list.addView(v, LinearLayout.LayoutParams(dp(w), dp(h)).apply { bottomMargin = dp(12f) })
             }
             pic(s, SongWidget.SMALL, 130f, 60f); pic(s, SongWidget.ROW, 230f, 60f); pic(s, SongWidget.SQUARE, 140f, 140f); pic(s, SongWidget.BIG, 260f, 140f)
-            pic(Shown(true), SongWidget.ROW, 260f, 60f); pic(Shown(false), SongWidget.ROW, 260f, 60f)
+            pic(NowShown(true), SongWidget.ROW, 260f, 60f); pic(NowShown(false), SongWidget.ROW, 260f, 60f)
             DebugLog.log("widget", "drawn")
         }
     }

@@ -15,7 +15,7 @@ class PlayTile : TileService() {
     override fun onTileRemoved() { Around.tileOut = false }
     override fun onStartListening() { Around.tileOut = true; App.main { draw(Around.show()) } }
 
-    private fun draw(s: Shown) {
+    private fun draw(s: NowShown) {
         val t = qsTile ?: return
         t.icon = Icon.createWithResource(this, if (s.playing) R.drawable.ic_pause else if (s.id != null) R.drawable.ic_play else R.drawable.ic_playing)
         t.label = s.title.ifEmpty { "Monarth" }

@@ -11,7 +11,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /** What the widget and the tile show. `song`: the one playing, else the one the last queue was left on. */
-data class Shown(val signedIn: Boolean = false, val id: String? = null, val title: String = "", val artist: String = "", val playing: Boolean = false, val favourite: Boolean = false,
+data class NowShown(val signedIn: Boolean = false, val id: String? = null, val title: String = "", val artist: String = "", val playing: Boolean = false, val favourite: Boolean = false,
                  val cover: Bitmap? = null, val tone: Int = PLAIN_TONE)
 
 const val PLAIN_TONE = 0xFF1A1A1E.toInt()
@@ -19,7 +19,7 @@ const val PLAIN_TONE = 0xFF1A1A1E.toInt()
 /** The player outside the app: the home screen's widget and the quick settings tile. They are told only when the song, play or the
  *  heart changes, and only if the person has put one of them out; there is no timer. */
 object Around {
-    val state = MutableStateFlow<Shown?>(null)
+    val state = MutableStateFlow<NowShown?>(null)
     private var key: List<Any?>? = null
     private var job: Job? = null
 
@@ -43,10 +43,10 @@ object Around {
     }
 
     /** Reads what there is to show (also when the widget or the tile asks, in an app that was closed). */
-    suspend fun show(): Shown {
+    suspend fun show(): NowShown {
         val on = Session.isSignedIn
         val s = if (on) PlayerModel.current ?: PlayerModel.savedSong() else null
-        val base = Shown(on, s?.id, s?.title ?: "", s?.artistLine ?: "", s != null && PlayerModel.outsidePlays, s != null && Favs.isFav(s))
+        val base = NowShown(on, s?.id, s?.title ?: "", s?.artistLine ?: "", s != null && PlayerModel.outsidePlays, s != null && Favs.isFav(s))
         val was = state.value
         // the song's name doesn't wait for its cover; the same song keeps the one it has
         val kept = if (was?.id == s?.id) was else null
