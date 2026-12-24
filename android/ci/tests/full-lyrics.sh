@@ -25,4 +25,5 @@ sleep 4
 shot returned-later
 key MEDIA_NEXT; wait_said Playing "^$(song 4) "; sleep 5
 shot line-timed
+! grep -q "no shader" "$LOG" || fail "the lava shader did not compile"
 assert_no_crash

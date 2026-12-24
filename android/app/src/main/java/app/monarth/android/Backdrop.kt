@@ -115,14 +115,14 @@ fun BackdropView(cover: String?, playing: Boolean, modifier: Modifier = Modifier
         layout(c.maxWidth, c.maxHeight) { p.placeWithLayer(0, 0) { transformOrigin = TransformOrigin(0f, 0f); scaleX = 4f; scaleY = 4f; alpha = seen; compositingStrategy = CompositingStrategy.Offscreen } }
     }
     Box(modifier.then(small)) {
-        if (Build.VERSION.SDK_INT >= 33) Shaded(lamp) { tick.intValue } else Painted(lamp) { tick.intValue }
+        val sh = remember { if (Build.VERSION.SDK_INT >= 33) runCatching { RuntimeShader(Lava.AGSL) }.onFailure { DebugLog.log("lava", "no shader: ${it.message}") }.getOrNull() else null }
+        if (Build.VERSION.SDK_INT >= 33 && sh != null) Shaded(sh, lamp) { tick.intValue } else Painted(lamp) { tick.intValue }
     }
 }
 
 @RequiresApi(33)
 @Composable
-private fun Shaded(lamp: Lamp, tick: () -> Int) {
-    val sh = remember { RuntimeShader(Lava.AGSL) }
+private fun Shaded(sh: RuntimeShader, lamp: Lamp, tick: () -> Int) {
     val blobs = remember { FloatArray(Lava.count * 7) }
     Box(Modifier.fillMaxSize().drawBehind {
         tick()

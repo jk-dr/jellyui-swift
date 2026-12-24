@@ -140,7 +140,7 @@ fun QueuePanel(st: FullState, full: Boolean) {
     val pull = remember { Animatable(0f) }
     val height = with(d) { (g.H - g.qtop).dp.toPx() }
     val state = rememberUpdatedState(st)
-    class Touch { var on = false; var raw = 0f; var from = 0f; var moved = 0f; var wentDown = false }
+    class Touch { var on = false; var raw = 0f; var moved = 0f; var wentDown = false }
     val touch = remember { Touch() }
     val conn = remember(height) {
         object : NestedScrollConnection {

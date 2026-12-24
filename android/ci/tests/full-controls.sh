@@ -8,7 +8,7 @@ full 30 4 9 3
 shot controls
 tap 700 1880; sleep 1                                     # about two thirds along the bar
 shot sought
-now_at 4 35 50
+now_at 4 35 59
 tap 340 2050; sleep 1                                     # previous: back to the start, playing
 now_at 4 0 14
 tap 740 2050

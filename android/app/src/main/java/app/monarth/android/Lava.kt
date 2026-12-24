@@ -174,8 +174,8 @@ half4 main(float2 position) {
         wax += w * col;
         // the liquid has no colour of its own to speak of: every place takes on the colours of the shapes round it, over about a
         // third of the screen, so the whole background shifts from one to the next
-        float2 far = p - at;
-        float a = (0.05 + r) * exp(-dot(far, far) * 11.0) + 1e-5;
+        float2 away = p - at;
+        float a = (0.05 + r) * exp(-dot(away, away) * 11.0) + 1e-5;
         A += a;
         around += a * col;
     }
