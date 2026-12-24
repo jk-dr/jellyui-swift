@@ -41,13 +41,20 @@ jobs:
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
       - name: Build the debug app
         working-directory: android
-        run: bash ./gradlew --no-daemon --stacktrace :app:assembleDebug
+        run: bash ./gradlew --no-daemon --stacktrace :app:assembleDebug :app:assembleRelease
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: monarth-debug-apk
           path: android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
+      # (only for its test: signed with a throwaway key, not the owner's)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-build-for-its-test
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 3
 
   test:
     needs: build
@@ -56,7 +63,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: # one simulated phone per group: the tests whose names start with one of these
-        group: [start tabs, player, full-art full-bar full-controls full-dots, full-kinds full-lyrics full-queue, home, music, films live, search downloads, video, settings notes, edit, photos, books, wide-films wide-music wide-more, wide-fold wide-video, wide-full, extras]
+        group: [start tabs, player, full-art full-bar full-controls full-dots, full-kinds full-lyrics full-queue, home, music, films live, search downloads, video, settings notes, edit, photos, books, wide-films wide-music wide-more, wide-fold wide-video, wide-full, extras, release]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -83,6 +90,11 @@ jobs:
         with:
           name: monarth-debug-apk
           path: apk
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: contains(steps.pick.outputs.tests, 'release')
+        with:
+          name: release-build-for-its-test
+          path: apk-release
 
       - name: Let the emulator use the processor's virtualisation
         if: steps.pick.outputs.tests != ''
@@ -147,7 +159,7 @@ jobs:
           force-avd-creation: false
           disable-animations: false
           emulator-options: -no-snapshot-save -no-window -gpu swangle_indirect -noaudio -no-boot-anim -camera-back none
-          script: APK=$(ls apk/*.apk | head -1) bash android/ci/run.sh $TESTS
+          script: RELEASE_APK=$(ls apk-release/*.apk 2>/dev/null | head -1) APK=$(ls apk/*.apk | head -1) bash android/ci/run.sh $TESTS
 
       - name: Results in the summary
         if: always() && steps.pick.outputs.tests != ''

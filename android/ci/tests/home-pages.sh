@@ -23,11 +23,11 @@ tap_text Shows
 sleep 2
 shot genre-shows
 tap_text All
-for _ in 1 2 3 4 5 6; do swipe 540 1900 540 500 250; done
+for _ in $(seq 20); do swipe 540 1900 540 500 250; sleep 0.5; [ "$(requests /JellyUI/More)" = 0 ] || break; done
 wait_request /JellyUI/More
 sleep 3
 shot genre-scrolled
-for _ in 1 2 3 4 5 6 7 8 9; do swipe 540 700 540 2000 150; done
+for _ in $(seq 25); do swipe 540 700 540 2000 150; [ -z "$(at_text Movies)" ] || [ -n "$(at_text All)" ] || break; done
 sleep 2
 shot genre-closed                    # pulled past its top: back on Home
 for _ in 1 2 3 4; do [ -z "$(at_text Pinflix)" ] || break; swipe 540 700 540 1900 300; sleep 2; done
