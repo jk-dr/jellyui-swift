@@ -50,6 +50,7 @@ enum Route: Hashable {
     case book(String)
     case settings
     case settingsPage(SettingsPage) // one of its pages
+    case server(ServerPage) // the server's dashboard, for administrators
     case discoverArtist(Int) // Discover › Music: an artist not in the library, by Deezer id
     case discoverAlbum(Int) // Discover › Music: an album not in the library, by Deezer id
     case discover(String) // "movie" or "tv": the trending and popular rows for one kind; "music": songs not in the library yet
@@ -367,6 +368,7 @@ private struct Destination: View {
         case .book(let id): BookScreen(id: id).id(id)
         case .settings: SettingsScreen()
         case .settingsPage(let p): SettingsPageScreen(page: p)
+        case .server(let p): ServerScreen(page: p)
         case .discoverArtist(let id): DiscoverArtistScreen(id: id)
         case .discoverAlbum(let id): DiscoverAlbumScreen(id: id)
         case .discover(let k): if k == "music" { MusicDiscoverScreen() } else { DiscoverScreen(kind: k) }

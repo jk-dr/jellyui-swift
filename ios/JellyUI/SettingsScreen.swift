@@ -83,7 +83,7 @@ private struct SettingHit: Identifiable {
 
 // MARK: - Controls
 
-private let CARD = Color(hex: 0x161618)
+let CARD = Color(hex: 0x161618)
 /// the switches' colour when on: the app's pink is too pale for the system's white knob to show on it
 private let SWITCH = Color(hex: 0xe07f8b)
 
@@ -98,7 +98,7 @@ private struct PageIcon: View {
 }
 
 /// A group of rows in one card with thin lines between them, a small heading over it and a note under it.
-private struct SGroup<C: View>: View {
+struct SGroup<C: View>: View {
     var title: String?
     var note: String?
     /// where the lines between rows start: past the icons on the first page
@@ -127,7 +127,7 @@ private struct SGroup<C: View>: View {
     }
 }
 
-private struct SRow<C: View>: View {
+struct SRow<C: View>: View {
     let label: String
     @ViewBuilder var control: () -> C
     var body: some View {
@@ -140,17 +140,17 @@ private struct SRow<C: View>: View {
 }
 
 /// A row that is pressed: it lights up under the finger, as in the system's settings.
-private struct RowPress: ButtonStyle {
+struct RowPress: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.contentShape(Rectangle()).background(Color.white.opacity(configuration.isPressed ? 0.08 : 0))
     }
 }
 
-private struct Chevron: View {
+struct Chevron: View {
     var body: some View { Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Color(hex: 0x5a5a60)).accessibilityHidden(true) }
 }
 
-private struct ToggleRow: View {
+struct ToggleRow: View {
     let label: String
     @Binding var value: Bool
     var body: some View {
@@ -160,7 +160,7 @@ private struct ToggleRow: View {
 }
 
 /// One choice out of several: the row shows the one picked, the whole row opens the system's menu.
-private struct SelectRow<T: Hashable>: View {
+struct SelectRow<T: Hashable>: View {
     let label: String
     let options: [Option<T>]
     @Binding var value: T
@@ -182,7 +182,7 @@ private struct SelectRow<T: Hashable>: View {
     }
 }
 
-private struct StepperRow: View {
+struct StepperRow: View {
     let label: String
     @Binding var value: Double
     let min: Double, max: Double, step: Double
@@ -211,7 +211,7 @@ private struct StepperRow: View {
 }
 
 /// A row that does something: coloured words, no arrow.
-private struct ActRow: View {
+struct ActRow: View {
     let label: String
     var danger = false
     var value: String?
@@ -229,7 +229,7 @@ private struct ActRow: View {
     }
 }
 
-private struct InfoRow: View {
+struct InfoRow: View {
     let label: String
     let value: String
     var body: some View {
@@ -341,6 +341,21 @@ struct SettingsScreen: View {
         SGroup(inset: 60) {
             LinkRow(page: .downloads)
             LinkRow(page: .storage, value: size(songs + VideoDownloads.shared.usedBytes))
+        }
+        if session.isAdmin {
+            SGroup(inset: 60) {
+                Button { nav.go(.server(.home)) } label: {
+                    HStack(spacing: 14) {
+                        Image(systemName: "server.rack").font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+                            .frame(width: 30, height: 30).background(Color(hex: 0x8a5ab0).gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous)).accessibilityHidden(true)
+                        Text("Server").font(.q(16)).foregroundStyle(Color(hex: 0xececec))
+                        Spacer(minLength: 8)
+                        Chevron()
+                    }
+                    .padding(.horizontal, 16).frame(minHeight: 54)
+                }
+                .buttonStyle(RowPress())
+            }
         }
         SGroup(inset: 60) { LinkRow(page: .about) }
     }
