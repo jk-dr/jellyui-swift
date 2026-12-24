@@ -11,10 +11,15 @@ object Tour {
     private var pass = ""
     /** extras a screen can look at: "queue" opens the queue over the full player */
     var openQueue = false
+    /** route "play": songs=ID,ID (played in that order), more=random|downloads|enjoy, seek=SECONDS (gone to 3 s in) */
+    private var songs: List<String> = emptyList()
+    private var more: String? = null
+    private var seek = 0.0
 
     fun read(i: Intent) {
         if (!BuildConfig.DEBUG) return
         route = i.getStringExtra("route"); server = i.getStringExtra("server"); user = i.getStringExtra("user") ?: ""; pass = i.getStringExtra("pass") ?: ""
+        songs = i.getStringExtra("songs")?.split(",") ?: emptyList(); more = i.getStringExtra("more"); seek = i.getStringExtra("seek")?.toDoubleOrNull() ?: 0.0
     }
     suspend fun signIn() {
         val s = server
@@ -45,6 +50,11 @@ object Tour {
             "genre" -> attempt { Api.get<ItemsResult>("/Genres", mapOf("userId" to Api.uid, "Limit" to 1)) }?.items?.firstOrNull()?.let { Nav.go(Route.Genre(it.id)) }
             "photos", "books" -> attempt { Api.views() }?.firstOrNull { it.collectionType == if (r == "books") "books" else "homevideos" }?.let { Nav.other(it.id) }
             "book" -> first("Book")?.let { Nav.go(Route.Book(it.id)) }
+            "play" -> {
+                val by = attempt { Api.items(mapOf("Ids" to songs.joinToString(","), "Fields" to "AlbumArtist,RunTimeTicks")) }?.associateBy { it.id } ?: return
+                PlayerModel.play(songs.mapNotNull { by[it] }, 0, when (more) { "random" -> QueueMore(QueueSource.Random); "downloads" -> QueueMore(QueueSource.Downloads); "enjoy" -> QueueMore(QueueSource.Enjoy); else -> null })
+                if (seek > 0) { delay(3000); PlayerModel.seek(seek) }
+            }
             "mini", "nowplaying", "lyrics", "queue" -> {
                 val songs = attempt { Api.items(mapOf("IncludeItemTypes" to "Audio", "Recursive" to true, "SortBy" to "SortName", "Limit" to 12)) } ?: return
                 val s = (if (r == "lyrics") attempt { Api.items(mapOf("IncludeItemTypes" to "Audio", "Recursive" to true, "Limit" to 1, "HasLyrics" to true)) }?.firstOrNull() else null) ?: songs.firstOrNull() ?: return
@@ -52,6 +62,8 @@ object Tour {
                 if (r != "mini") { delay(1000); PlayerModel.showFull = true }
                 if (r == "queue") { delay(1500); openQueue = true }
             }
+            "notifications" -> Notes.show()
+            "edit-movie", "edit-show", "edit-episode", "edit-song", "edit-album" -> first(mapOf("movie" to "Movie", "show" to "Series", "episode" to "Episode", "song" to "Audio", "album" to "MusicAlbum").getValue(r.drop(5)))?.let { Editor.open(it.id) }
             else -> if (r.startsWith("settings-")) { Nav.tab = RootTab.settings; SettingsPage.entries.firstOrNull { it.name == r.drop(9) }?.let { Nav.go(Route.SettingsPage(it)) } }
         }
     }

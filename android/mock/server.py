@@ -1055,6 +1055,12 @@ def _(h, k):
     h.picture("art" + k, k, 1000, 1000, "")
 
 
+@on("/Monarth/Preview/(\\d+)\\.mp3", open_=True)
+def _(h, k):
+    """a Discover song's short clip"""
+    h.file("short-%02d.mp3" % (int(k) % 10), "audio/mpeg")
+
+
 @on("/JellyUI/Img/w(\\d+)/([a-z])(\\d+)\\.\\w+", open_=True)
 def _(h, w, k, n):
     n = int(n)
@@ -1655,6 +1661,8 @@ def dress(h, o):
     out = {k: dress(h, v) if k in ("topSongs", "tracks") else v for k, v in o.items() if k[0] != "_"}
     if o.get("_art"):
         out["picture" if "topSongs" in o else "artwork"] = "%s/Monarth/Art/%s.png?maxWidth=500" % (h.base(), o["_art"])
+    if o.get("seconds"):
+        out["preview"] = "%s/Monarth/Preview/%s.mp3" % (h.base(), o["key"][3:])
     return out
 
 

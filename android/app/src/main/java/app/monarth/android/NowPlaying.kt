@@ -621,9 +621,9 @@ private fun Controls(st: FullState, it: Item?, noLyrics: Boolean, full: Boolean)
         PlayBar(PlayerModel.duration, { st.look.ink }, Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp).padding(bottom = (131 + g.bottom).dp))
     }
 }
-private val bubble = listOf(Part(BUBBLE_D, 1.8f), Part(WORDS_D, 1.8f))
-private val heartOff = listOf(Part(HEART_D, 2f))
-private val heartOn = listOf(Part(HEART_D), Part(HEART_D, 2f))
+private val bubble = listOf(Bit(BUBBLE_D, 1.8f), Bit(WORDS_D, 1.8f))
+private val heartOff = listOf(Bit(HEART_D, 2f))
+private val heartOn = listOf(Bit(HEART_D), Bit(HEART_D, 2f))
 
 @Composable private fun Cell(c: @Composable () -> Unit) = Box(Modifier.width(76.dp).heightIn(min = 46.dp), Alignment.Center) { c() }
 @Composable
@@ -636,7 +636,7 @@ private fun ModeButton(d: String, on: Boolean, label: String, st: FullState, ena
     // shuffle doesn't stay on: it pulses, a little bigger for a moment then back
     val big by animateFloatAsState(if (on && label == "Shuffle") 1.18f else 1f, springy(0.3f, 0.7f, FINE), label = "pulse")
     Column(Modifier.tap(enabled, label = label, action = action).size(46.dp), Arrangement.spacedBy(3.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
-        Glyph(22.dp, remember(d) { listOf(Part(d, 2f)) }, Modifier.graphicsLayer { scaleX = big; scaleY = big }) { st.look.ink.color(if (on) 1.0 else 0.45) }
+        Glyph(22.dp, remember(d) { listOf(Bit(d, 2f)) }, Modifier.graphicsLayer { scaleX = big; scaleY = big }) { st.look.ink.color(if (on) 1.0 else 0.45) }
         Box(Modifier.size(4.dp).drawBehind { if (on) drawCircle(st.look.ink.color()) })
     }
 }
@@ -649,7 +649,7 @@ private fun PlayerMenu(it: Item, ink: () -> Color, on: Boolean) {
     Box {
         Box(Modifier.tap(on, label = "More") { open = true }.size(46.dp), Alignment.Center) { Glyph(22.dp, remember { roundIcon("moreV") }, color = ink) }
         Menu(open, { open = false }) {
-            SongEntries(it, { open = false }, player = true)
+            SongMenuItems(it, { open = false }, player = true)
             // Android's own list of speakers, headphones and televisions
             MenuItem("Play on another device", Icons.Rounded.SpeakerGroup) { open = false; runCatching { SystemOutputSwitcherDialogController.showDialog(view.context) } }
         }

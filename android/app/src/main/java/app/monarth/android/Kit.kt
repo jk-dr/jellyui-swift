@@ -78,6 +78,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -157,7 +159,8 @@ fun Modifier.tap(enabled: Boolean = true, long: (() -> Unit)? = null, press: Boo
     val down by src.collectIsPressedAsState()
     val h = LocalHapticFeedback.current
     graphicsLayer { alpha = if (press && down) 0.75f else 1f; compositingStrategy = CompositingStrategy.ModulateAlpha }
-        .combinedClickable(src, null, enabled, label, Role.Button, onLongClick = long?.let { f -> { h.performHapticFeedback(HapticFeedbackType.LongPress); f() } }, onClick = action)
+        .then(if (label != null) Modifier.semantics { contentDescription = label } else Modifier) // the name a screen reader says
+        .combinedClickable(src, null, enabled, null, Role.Button, onLongClick = long?.let { f -> { h.performHapticFeedback(HapticFeedbackType.LongPress); f() } }, onClick = action)
 }
 
 /** greyed out and untappable when offline, unless `ok` (something on the phone) */
@@ -280,7 +283,7 @@ fun Modifier.wrapWide(): Modifier = layout { m, c -> val p = m.measure(c.copy(mi
 
 // MARK: - Confirm (one dialog for the whole app)
 
-open class ConfirmRequest(val title: String, val message: String, val button: String = "OK", val notice: Boolean = false, val run: suspend () -> Unit = {})
+open class ConfirmRequest(val title: String, val message: String, val button: String = "OK", val notice: Boolean = false, val cancel: String = "Cancel", val run: suspend () -> Unit = {})
 class Notice(title: String, message: String) : ConfirmRequest(title, message, notice = true)
 object Confirm {
     var pending by mutableStateOf<ConfirmRequest?>(null)
@@ -291,8 +294,8 @@ object Confirm {
 fun ConfirmHost() {
     val r = Confirm.pending ?: return
     AlertDialog(onDismissRequest = { Confirm.pending = null }, containerColor = hex(0x1D1D20), shape = RoundedCornerShape(28.dp),
-        title = { Txt(r.title, q(20, Pink)) }, text = { Txt(r.message, q(15, MidText)) },
-        dismissButton = if (r.notice) null else { { TextButton({ Confirm.pending = null }) { Txt("Cancel", q(16, MidText)) } } },
+        title = { Txt(r.title, q(20, Pink)) }, text = if (r.message.isEmpty()) null else { { Txt(r.message, q(15, MidText)) } },
+        dismissButton = if (r.notice) null else { { TextButton({ Confirm.pending = null }) { Txt(r.cancel, q(16, MidText)) } } },
         confirmButton = { TextButton({ Confirm.pending = null; if (!r.notice) App.main { r.run() } }) { Txt(r.button, q(16, if (r.notice) Pink else Danger)) } })
 }
 
@@ -383,7 +386,9 @@ fun HRow(height: Dp, gap: Dp = 12.dp, pad: Dp = 11.dp, snap: Boolean = false, co
     val st = rememberLazyListState()
     val reset = LocalRowsReset.current
     val first = remember { reset }
-    LaunchedEffect(reset) { if (reset != first) st.animateScrollToItem(0) }
+    var done by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(reset) }
+    // a row that was off the screen when the page was refreshed is back at its start when it is scrolled to
+    LaunchedEffect(reset) { if (reset != done) { done = reset; if (reset != first) st.animateScrollToItem(0) else st.scrollToItem(0) } }
     LazyRow(Modifier.padding(top = 6.dp).fillMaxWidth().height(height), st, PaddingValues(horizontal = pad), horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.Top,
         flingBehavior = if (snap) androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior(st, androidx.compose.foundation.gestures.snapping.SnapPosition.Start) else androidx.compose.foundation.gestures.ScrollableDefaults.flingBehavior(), content = content)
 }

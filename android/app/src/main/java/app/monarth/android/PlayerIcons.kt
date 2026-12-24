@@ -28,25 +28,25 @@ const val WORDS_D = "M7.4 8.8h9.2M7.4 12.3h5"
 const val HEART_D = "M16.5 3c-1.74 0-3.41.81-4.5 2.09C10.91 3.81 9.24 3 7.5 3 4.42 3 2 5.42 2 8.5c0 3.78 3.4 6.86 8.55 11.54L12 21.35l1.45-1.32C18.6 15.36 22 12.28 22 8.5 22 5.42 19.58 3 16.5 3z"
 
 /** One part of a glyph: filled, or drawn as a round-ended line this thick (in the glyph's own 24 units). */
-class Part(val d: String, val line: Float = 0f)
+class Bit(val d: String, val line: Float = 0f)
 
 /** A glyph of several parts. Its colour is read as it is drawn, so a fading colour redraws it and nothing else; see-through as one
  *  picture, so parts that overlap don't show. */
 @Composable
-fun Glyph(size: Dp, parts: List<Part>, modifier: Modifier = Modifier, color: () -> Color) = Box(modifier.size(size).graphicsLayer { alpha = color().alpha; compositingStrategy = if (parts.size > 1) CompositingStrategy.Offscreen else CompositingStrategy.ModulateAlpha }.drawBehind {
+fun Glyph(size: Dp, parts: List<Bit>, modifier: Modifier = Modifier, color: () -> Color) = Box(modifier.size(size).graphicsLayer { alpha = color().alpha; compositingStrategy = if (parts.size > 1) CompositingStrategy.Offscreen else CompositingStrategy.ModulateAlpha }.drawBehind {
     val c = color().copy(alpha = 1f)
     scale(this.size.minDimension / 24f, Offset.Zero) { for (p in parts) drawPath(svg(p.d), c, style = if (p.line > 0) Stroke(p.line, cap = StrokeCap.Round, join = StrokeJoin.Round) else Fill) }
 })
 
 /** The player's play / pause / previous / next drawn with rounded corners (a filled shape traced with a round-joined line), to sit
  *  with the loop and shuffle; the other controls keep their own drawing. */
-fun roundIcon(name: String): List<Part> {
+fun roundIcon(name: String): List<Bit> {
     val (fill, line) = when (name) {
         "play" -> "M8.5 5.8v12.4l9.8-6.2z" to ""
         "pause" -> "M7.5 5.5h2.6v13H7.5zM13.9 5.5h2.6v13h-2.6z" to ""
         "skipPrev" -> "M17.5 6.8v10.4L9.6 12z" to "M6.5 6.5v11"
         "skipNext" -> "M6.5 6.8v10.4l7.9-5.2z" to "M17.5 6.5v11"
-        else -> return listOf(Part(iconPaths[name] ?: ""))
+        else -> return listOf(Bit(iconPaths[name] ?: ""))
     }
-    return listOf(Part(fill), Part(fill, 2.2f)) + if (line.isEmpty()) emptyList() else listOf(Part(line, 2.4f))
+    return listOf(Bit(fill), Bit(fill, 2.2f)) + if (line.isEmpty()) emptyList() else listOf(Bit(line, 2.4f))
 }

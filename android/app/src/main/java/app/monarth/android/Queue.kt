@@ -23,13 +23,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
-import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
-import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.ClearAll
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.RepeatOne
-import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RemoveCircleOutline
@@ -310,20 +304,7 @@ private fun QueueRow(song: Item, i: Int, now: Boolean, played: Boolean, carry: C
             MenuItem("Remove from queue", Icons.Rounded.RemoveCircleOutline, danger = true) { menu = false; remove() }
             if (PlayerModel.queue.size > 1) MenuItem("Clear the queue", Icons.Rounded.ClearAll, danger = true) { menu = false; PlayerModel.clearUpcoming() }
             HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
-            SongEntries(song, { menu = false })
+            SongMenuItems(song, { menu = false })
         }
     }
-}
-
-// TODO: once Music.kt has them, call SongMenuItems(it, close, player) here instead of these
-/** A song's own menu entries; in the player also shuffle and repeat. */
-@Composable
-internal fun SongEntries(it: Item, close: () -> Unit, player: Boolean = false) {
-    MenuItem("Play next", Icons.AutoMirrored.Rounded.PlaylistPlay) { close(); PlayerModel.playNext(it) }
-    MenuItem("Add to queue", Icons.AutoMirrored.Rounded.PlaylistAdd) { close(); PlayerModel.addToQueue(listOf(it)) }
-    it.albumId?.let { a -> MenuItem("Go to album", Icons.Rounded.Album) { close(); PlayerModel.showFull = false; Nav.go(Route.Album(a)) } }
-    if (!player) return
-    MenuItem("Shuffle", Icons.Rounded.Shuffle) { close(); PlayerModel.toggleShuffle() }
-    val r = PlayerModel.repeatMode
-    MenuItem(if (r == "one") "Repeat: one song" else if (r == "all") "Repeat: all" else "Repeat: off", if (r == "one") Icons.Rounded.RepeatOne else Icons.Rounded.Repeat) { close(); PlayerModel.cycleRepeat() }
 }

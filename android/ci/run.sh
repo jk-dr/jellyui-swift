@@ -33,6 +33,11 @@ trap finish EXIT
 if [ -n "${APK:-}" ] && ! adb install -r -g "$APK"; then echo "FAIL install" | tee -a "$OUT/results.txt"; exit 1; fi
 adb shell settings put secure immersive_mode_confirmations confirmed
 adb shell settings put global hide_error_dialogs 1
+# a cold emulator's own home screen often stops responding: its box would lie over the app, so it is closed and left to settle
+sleep 15
+for p in com.google.android.apps.nexuslauncher com.google.android.googlequicksearchbox; do adb shell am force-stop $p; done
+adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null
+adb shell input keyevent HOME; sleep 5
 
 bad=0
 for n in "${names[@]}"; do
@@ -42,7 +47,7 @@ for n in "${names[@]}"; do
   fi
   echo "== $n"
   a=$(date +%s)
-  if timeout "${LIMIT:-600}" bash "$t"; then r=PASS; else r=FAIL; bad=1; fi
+  if timeout "${LIMIT:-420}" bash "$t"; then r=PASS; else r=FAIL; bad=1; fi
   echo "$r $n ($(($(date +%s) - a)) s)" >>"$OUT/results.txt"
 done
 echo "== results"; cat "$OUT/results.txt"

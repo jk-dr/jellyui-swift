@@ -27,13 +27,13 @@ class FullGesturesTest {
         override fun settle(large: Boolean) { this.large = large }
     }
     /** a drag through these points, let go at this speed */
-    private fun Stage.drag(from: Offset, vararg by: Offset, v: Offset = Offset.Zero, rest: Boolean = false): FullSwipe {
+    private fun Stage.drag(from: Offset, a: Offset, b: Offset? = null, v: Offset = Offset.Zero, rest: Boolean = false): FullSwipe {
         val s = FullSwipe(this, from, zoneAt(from, this))
         if (rest) s.rests()
-        by.forEach(s::move); s.end(by.last(), v)
+        s.move(a); b?.let(s::move); s.end(b ?: a, v)
         return s
     }
-    private val strip = Offset(380f, 400f); private val controls = Offset(200f, 700f); private val small = Offset(30f, 70f)
+    private val strip = Offset(380f, 400f); private val controls = Offset(200f, 800f); private val small = Offset(30f, 70f)
 
     @Test fun geometry() { // the iPhone app's numbers
         val g = QGeo(900f, 40f, 24f)
