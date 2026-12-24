@@ -169,7 +169,7 @@ fun BookReader(saved: SavedBook, close: () -> Unit) {
                 comic = c
             }
         }
-        DebugLog.log("book", "open ${saved.kind} at ${page + 1}/$pages")
+        DebugLog.log("book", "open ${saved.kind} at ${page + 1}/${doc?.count ?: comic.size}")
         delay(1600)
         opened = true
         if (panel == null) chrome = false

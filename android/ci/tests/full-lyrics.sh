@@ -19,7 +19,7 @@ key MEDIA_PAUSE; sleep 1
 shot paused
 key MEDIA_PLAY; sleep 1
 key HOME; sleep 8
-adb shell am start -n "$PKG/$ACTIVITY" >/dev/null; sleep 2
+adb shell am start -n "$PKG/$ACTIVITY" -e plain 1 >/dev/null; sleep 2
 shot returned
 sleep 4
 shot returned-later

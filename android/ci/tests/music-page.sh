@@ -24,7 +24,10 @@ for n in 1 2 3; do swipe 540 1900 540 700 600; sleep 2; shot "down-$n"; done
 swipe 540 600 540 2100 150
 swipe 540 600 540 2100 150
 swipe 540 600 540 2100 150
-sleep 2
+swipe 540 600 540 2100 150
+swipe 540 600 540 2100 150
+swipe 540 600 540 2100 150
+sleep 3
 tap_text "Shuffle all"
 sleep 2
 [ "$(requests /Items)" -gt 5 ] || fail "nothing was asked for"

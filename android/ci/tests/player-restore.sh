@@ -19,6 +19,6 @@ for _ in $(seq 20); do [ "$(said Playing | awk '{print $1}' | sort -u | wc -l)" 
 [ "$(said Playing | awk '{print $1}' | sort -u | wc -l)" -ge 3 ] || fail "nothing after the first two songs"
 adb shell am force-stop "$PKG"
 sleep 2
-adb shell am start -n "$PKG/$ACTIVITY" >/dev/null
+adb shell am start -n "$PKG/$ACTIVITY" -e plain 1 >/dev/null
 sleep 8
 assert_no_crash

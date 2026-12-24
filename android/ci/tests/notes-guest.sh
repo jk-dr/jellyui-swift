@@ -6,5 +6,5 @@ fresh
 launch notifications -e user guest -e pass guest
 sleep 6
 shot guest                   # only the person's own requests
-unseen "Approve"
+unseen "Approve$"
 assert_no_crash

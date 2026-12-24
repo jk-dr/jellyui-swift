@@ -109,8 +109,10 @@ fun BooksScreen(id: String) {
         if (list.isEmpty()) withContext(Dispatchers.IO) { Api.saved<ItemsResult>("/Items", query + ("userId" to Api.uid)) }?.let { list = it.items; loaded = true }
         failed = false
         BookStore.sync()
+        val asked = System.nanoTime()
         val got = attempt { Api.items(query) }
-        if (got != null) { list = got; Mem.keep("books-$id", got); BookStore.catchUp(got) }
+        // (an old answer read with no connection knows nothing of what was read since: the places kept here stand)
+        if (got != null) { list = got; Mem.keep("books-$id", got); if (Api.oldAt < asked) BookStore.catchUp(got) }
         failed = got == null && list.isEmpty()
         loaded = true
         // the server has no cover for some: a few are fetched on Wi-Fi, for the cover inside them (and they then open at once)
@@ -205,8 +207,9 @@ fun BookScreen(id: String) {
         if (item == null) withContext(Dispatchers.IO) { Api.savedItem(id) }?.let { take(it) }
         failed = false
         BookStore.sync()
+        val asked = System.nanoTime()
         val got = attempt { Api.item(id) }
-        if (got != null) { BookStore.catchUp(listOf(got)); take(got) } else if (item == null) failed = true
+        if (got != null) { if (Api.oldAt < asked) BookStore.catchUp(listOf(got)); take(got) } else if (item == null) failed = true
     }
     LaunchedEffect(Unit) { load() }
     val kept = BookStore.books[id]

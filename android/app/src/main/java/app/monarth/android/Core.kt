@@ -171,6 +171,10 @@ object Api {
         return b.build()
     }
 
+    /** when an answer last came from the phone because the server was out of reach: whatever is asked after a moment and finds this
+     *  no later than that moment is what the server says now */
+    @Volatile var oldAt = Long.MIN_VALUE; private set
+
     /** An address that carries the token, for pictures and streams handed to something that cannot send headers. */
     fun keyed(path: String, query: Map<String, Any?> = emptyMap()): String? = url(path, Session.token?.let { query + ("api_key" to it) } ?: query)
 
@@ -183,7 +187,7 @@ object Api {
         try { client.newCall(r.build()).await().use { code = it.code; data = it.body.bytes() } } catch (e: IOException) {
             Net.requestFailed(e)
             // no connection: what the server said last time (saved below), if there is one
-            if (method == "GET") Disk.read(Disk.answers, u.toString())?.let { return@withContext it }
+            if (method == "GET") Disk.read(Disk.answers, u.toString())?.let { oldAt = System.nanoTime(); return@withContext it }
             throw e
         }
         Net.requestWorked()

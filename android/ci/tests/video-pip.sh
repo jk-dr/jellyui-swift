@@ -8,7 +8,7 @@ tap 1200 540; sleep 1
 key HOME
 wait_log 'pip true' 15
 sleep 3; shot small-window
-adb shell am start -n "$PKG/$ACTIVITY" >/dev/null
+adb shell am start -n "$PKG/$ACTIVITY" -e plain 1 >/dev/null
 wait_log 'pip false' 15
 sleep 3; shot back
 pause
@@ -17,7 +17,7 @@ n=$(count 'pip true')
 tap_text More; sleep 1; tap_text "Pop out"
 wait_more 'pip true' "$n" 15
 sleep 2; shot popped-out
-adb shell am start -n "$PKG/$ACTIVITY" >/dev/null
+adb shell am start -n "$PKG/$ACTIVITY" -e plain 1 >/dev/null
 sleep 3
 key BACK
 wait_request /Sessions/Playing/Stopped 10

@@ -22,6 +22,7 @@ key MEDIA_PREVIOUS                                    # far in: back to the star
 sleep 1
 key MEDIA_PREVIOUS                                    # at the start: the song before
 wait_said Playing "^$(song 14) 0 " 10
+for _ in $(seq 10); do [ "$(said Playing | grep -c "^$(song 14) ")" -ge 2 ] && break; sleep 1; done
 [ "$(said Playing | grep -c "^$(song 14) ")" -ge 2 ] || fail "previous did not go back"
 key MEDIA_NEXT
 sleep 2

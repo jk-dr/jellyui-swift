@@ -40,7 +40,7 @@ sleep 1
 adb shell input swipe 1300 400 1300 400 3000 & sleep 2; shot held-fast; wait $!
 sleep 1
 adb shell 'input tap 2100 450; input tap 2100 450'; shot double-tap
-sleep 5
+play "play-$(film 5)"                                         # (that was near its end)
 pause
 tap_text "Forward 30 seconds"; sleep 1; shot skipped
 tap_text Lock; sleep 1; shot locked

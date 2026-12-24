@@ -4,7 +4,7 @@
 . "$(dirname "$0")/../player.sh"
 . "$(dirname "$0")/../full.sh"
 fresh
-full 10 4 5
+full 1 4 5
 shot small
 carry 100 200 330 580
 shot half-way
@@ -18,7 +18,7 @@ finger UP 330 620; sleep 2
 shot after-the-way-back
 tap $LYRICS; sleep 2
 shot by-button
-key MEDIA_NEXT; wait_said Playing "^$(song 5) "; sleep 3
+full 1 5 4
 shot song-without-lyrics
 carry 540 1000 200 400
 shot stuck

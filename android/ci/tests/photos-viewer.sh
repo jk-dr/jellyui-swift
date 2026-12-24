@@ -5,7 +5,7 @@ fresh
 launch photos
 wait_request /Images/Primary
 sleep 6
-tap 540 1100
+tap 540 1300
 sleep 0.2; shot opening
 wait_log 'photos.*at [0-9]+ of'
 sleep 3; shot viewer
@@ -27,10 +27,10 @@ shot slideshow-later
 tap 540 1000; sleep 1; tap_text Pause; sleep 1
 swipe 540 900 560 1900 250; sleep 0.1; shot pulled; sleep 2; shot closed
 # turned sideways
-tap 540 1100; sleep 3
+tap 540 1300; sleep 3
 adb shell settings put system accelerometer_rotation 0; adb shell settings put system user_rotation 1; sleep 4; shot sideways
 adb shell settings put system user_rotation 0; sleep 3
 key BACK; sleep 2; shot back
-tap_text Videos; sleep 4; tap 150 1100; sleep 3; shot video-in-viewer
+tap_text Videos; sleep 4; tap 150 850; sleep 3; shot video-in-viewer
 tap_text Play; sleep 5; shot video-playing
 assert_no_crash

@@ -86,7 +86,7 @@ object Tour {
         val it = attempt { Api.item(id) } ?: return
         val dir = VideoDownloads.dir
         suspend fun save(path: String, name: String) = withContext(Dispatchers.IO) { attempt { Api.client.newCall(Request.Builder().url(Api.keyed(path)!!).build()).await().use { r -> File(dir, name).outputStream().use { o -> r.body.byteStream().copyTo(o) } } } }
-        save("/Videos/$id/stream?static=true", "$id.mp4")
+        for (n in 1..5) { save("/Videos/$id/stream?static=true", "$id.mp4"); if (File(dir, "$id.mp4").length() > 0) break; delay(1000) }
         save("/Videos/$id/$id/Subtitles/3/0/Stream.vtt", "$id.3.vtt")
         VideoDownloads.items[id] = DLItem(id, it.type ?: "Movie", it.title, it.seriesId, it.seriesName, it.parentIndexNumber, it.indexNumber, runtime = it.seconds, file = "$id.mp4", state = DLState.done, progress = 1.0,
             position = 30.0, needsSync = true, subs = listOf(DLSub(3, "eng", "English", "$id.3.vtt", isDefault = true)))
