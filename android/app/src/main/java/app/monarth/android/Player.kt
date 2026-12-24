@@ -1,80 +1,1213 @@
 package app.monarth.android
 
+import android.content.Context
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.ParserException
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.FileDataSource
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.mp3.Mp3Extractor
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
+import okhttp3.Request
+import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
+import java.time.Instant
+import java.time.temporal.ChronoUnit
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
-// STUB (owner: player). The names and types here are what the other files use: keep them.
-
-/** where a queue gets its next songs from; saved with the queue */
-@Serializable
-sealed interface QueueSource {
-    @Serializable data object Random : QueueSource
-    @Serializable data object Enjoy : QueueSource
-    @Serializable data object Downloads : QueueSource
-    @Serializable data class Radio(val seed: String, val served: Int) : QueueSource
-}
-class QueueMore(var source: QueueSource) { suspend fun next(): List<Item> = emptyList() }
-
+/** The music player: a queue played by ExoPlayer, with the notification and lock-screen controls (PlaybackService). The queue is
+ *  the app's own; the player itself holds only the playing song and the next one, waiting behind it. Used on the main thread. */
+@OptIn(UnstableApi::class)
 object PlayerModel {
-    var queue by mutableStateOf<List<Item>>(emptyList())
+    private var queueS by mutableStateOf<List<Item>>(emptyList())
+    var queue: List<Item> get() = queueS; set(v) { queueS = v; needPrep(); queueRev++; saveSoon() }
     var index by mutableIntStateOf(0)
     var isPlaying by mutableStateOf(false)
+    /** updated about twice a second, for bars and labels */
     var position by mutableStateOf(0.0)
     var duration by mutableStateOf(0.0)
     var showFull by mutableStateOf(false)
     /** the full screen covers everything: what is under it stops moving */
     var covered by mutableStateOf(false)
     var loading by mutableStateOf(false)
+    /** meant to be playing but waiting on the network: the time has stopped, so the lyrics and the backdrop stop with it, while the
+     *  buttons still show Pause (it carries on by itself once the sound comes back) */
     var stalled by mutableStateOf(false)
-    var repeatMode by mutableStateOf("off")
+    private var repeatS by mutableStateOf("off")
+    /** off, all, one */
+    var repeatMode: String get() = repeatS; set(v) { repeatS = v; needPrep(); tell() }
     var shuffleOn by mutableStateOf(false)
+    /** bumped by every seek: the lyrics re-sync to it at once */
     var seeks by mutableIntStateOf(0)
+    /** counts seeks as they BEGIN (seeks counts them as they land) */
     var seekStarts by mutableIntStateOf(0)
+    /** the last song change was the song ending (the backdrop and colours cross-fade); a skip, a jump or a tap changes at once */
     var smoothChange by mutableStateOf(true)
     val current: Item? get() = queue.getOrNull(index)
     val next: Item? get() = queue.getOrNull(index + 1)
+
+    /** where the queue gets its next songs */
+    var more: QueueMore? = null
+    /** set while a film is playing: the notification, the headset and the lock screen then go to it */
+    var video: Player? = null; set(v) { field = v; PlaybackService.show(v) }
+
+    /** where a seek is going: shown (by `now`) until the player is really there, so the bar and the lyrics do not flick back first */
+    private var seekTarget: Double? = null
+    private var seekToken = 0
+    private var pendingStart: Double? = null
+    private var fetchingMore = false
+    /** the person wants sound (set by play, cleared by pause / stop) */
+    var wantsPlay = false; private set
+    /** songs in a row that would not play: after a few the queue stops skipping (no signal would otherwise drain the whole queue) */
+    private var failedInARow = 0
+    /** bumped when the queue is replaced: a fetch started for the old queue then adds nothing to the new one */
+    private var queueGeneration = 0
+    /** the song ended at the end of the queue while more songs were on their way (the value is `auto`) */
+    private var pendingEnd: Boolean? = null
+    private var triedUniversal = false
+
+    private val ui = Handler(Looper.getMainLooper())
+
+    /** One song in the player: what it is played from, and what goes with it. */
+    private class Track(val it: Item, val url: String, val file: File?, val tee: StreamTee?, val gate: Gate?) { val key = "t${++made}"; companion object { var made = 0 } }
+    private var cur: Track? = null
+    private var prepared: Track? = null
+    private val tracks = mutableListOf<Track>()
+    /** the playing song has been ready to play (before that it is still opening) */
+    private var opened = false
+    /** the playing song stopped with an error */
+    private var broke = false
+    private val clock = PlayClock()
+
+    private var made: ExoPlayer? = null
+    private val exo: ExoPlayer get() = made ?: build().also { made = it }
+    private fun build(): ExoPlayer = ExoPlayer.Builder(App.ctx).setLooper(Looper.getMainLooper())
+        .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true) // calls and other apps
+        .setHandleAudioBecomingNoisy(true) // headphones out: the sound must not carry on out of the phone's speaker
+        .setWakeMode(C.WAKE_MODE_NETWORK)
+        // start as soon as the first piece of the song is in
+        .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(50_000, 50_000, 250, 1000).setPrioritizeTimeOverSizeThresholds(true).build())
+        .build().apply {
+            trackSelectionParameters = trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+            addListener(Events)
+        }
+
+    /** several changes to the player made as one: what it says in between is not listened to */
+    private var quiet = 0
+    private inline fun quietly(f: () -> Unit) { quiet++; try { f() } finally { quiet-- } }
+
+    private object Events : Player.Listener {
+        override fun onMediaItemTransition(m: MediaItem?, reason: Int) {
+            val p = prepared
+            if (quiet == 0 && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && p != null && m?.mediaId == p.key) movedOn(p)
+        }
+        override fun onPlaybackStateChanged(state: Int) {
+            if (quiet > 0) return
+            when (state) { Player.STATE_READY -> ready(); Player.STATE_ENDED -> if (cur != null && !broke) nextSong(auto = true) }
+        }
+        override fun onPlayWhenReadyChanged(on: Boolean, reason: Int) {
+            // another app took the audio for good, or the headphones came out
+            if (!on && (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS || reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY)) pause()
+        }
+        override fun onPlaybackSuppressionReasonChanged(reason: Int) { interrupted = reason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS }
+        override fun onTracksChanged(t: Tracks) {
+            // a file with no sound this phone can play (ALAC): the player would run through it in silence
+            if (quiet == 0 && !t.isEmpty && !t.isTypeSelected(C.TRACK_TYPE_AUDIO)) cur?.let { failed(it, null) }
+        }
+        override fun onPlayerError(e: PlaybackException) { if (quiet == 0) cur?.let { failed(it, e) } }
+        override fun onEvents(p: Player, e: Player.Events) { if (quiet == 0) changed() }
+    }
+
+    private val exoNow: Double get() = made?.let { it.currentPosition / 1000.0 } ?: 0.0
     /** the exact place now, for the lyrics (not state) */
-    val now: Double get() = position
-    fun play(songs: List<Item>, at: Int = 0, more: QueueMore? = null, shuffle: Boolean = false) { queue = songs; index = at }
-    fun shuffle(songs: List<Item>, more: QueueMore? = null) = play(songs.shuffled(), 0, more)
-    fun shuffleQuick(first: List<Item>, rest: suspend () -> List<Item>, more: QueueMore? = null) = play(first, 0, more)
-    fun toggleShuffle() {}
-    fun shuffleUpcoming() {}
-    fun cycleRepeat() {}
-    fun moreQueue() {}
-    fun jump(to: Int, auto: Boolean = false) { index = to }
-    fun playNow(it: Item) = play(listOf(it))
-    fun addToQueue(songs: List<Item>) { queue = queue + songs }
-    fun playNext(song: Item) {}
-    fun move(from: Int, to: Int) {}
-    fun remove(at: Int) {}
-    fun removeEverywhere(id: String) {}
-    fun clearUpcoming() {}
-    fun nextSong(auto: Boolean = false) {}
-    fun previous() {}
-    fun toggle() {}
-    fun play() {}
-    fun pause() {}
-    fun seek(to: Double) {}
-    fun stop() { queue = emptyList(); index = 0 }
-    fun isOnline(it: Item): Boolean = it.isVirtual
-    fun isNewToServer(id: String): Boolean = false
-    /** the server's message that it filed an online song */
-    fun serverSaved(raw: String) {}
-    fun markDiscover(ids: List<String>) {}
-    fun applyFresh(fresh: List<Item>, newPicture: Boolean = false) {}
-    fun fixFileNames() {}
-    fun restore() {}
-    fun refreshLike(it: Item) {}
+    val now: Double get() {
+        seekTarget?.let { return it }
+        val p = made
+        if (p == null || cur == null || !opened) return position
+        return clock.read(p.currentPosition / 1000.0, System.nanoTime(), p.isPlaying)
+    }
+
+    init {
+        // (after whoever asked for the player has it: this may be a screen being drawn)
+        ui.post {
+            // a play cut short last time (the app was closed mid-song) is reported now
+            Prefs.string("scorePending")?.split("|")?.let { p ->
+                Prefs.set("scorePending", null)
+                val h = p.getOrNull(1)?.toDoubleOrNull(); val d = p.getOrNull(2)?.toDoubleOrNull()
+                if (h != null && d != null) Scores.reportPlay(p[0], h, d)
+            }
+            Scores.refresh(force = true)
+            ScoreOutbox.flush()
+            // a song that stopped when the connection dropped starts again where it stopped
+            Net.onBack { recover(always = true) }
+            Front.onLeave { save() }
+        }
+    }
+
+    /** What the player is doing changed: what the screens and the notification show. */
+    private fun changed() {
+        val p = made ?: return
+        if (p.isPlaying) {
+            isPlaying = true; stalled = false; waitJob?.cancel(); startTicks()
+            cur?.let { if (heardLog != it.key) { heardLog = it.key; DebugLog.log("player", "playing ${it.it.id} at ${exoNow.toInt()} s (${if (it.file != null) "saved" else if (it.tee != null) "saving" else "stream"})") } }
+        } else if (p.playWhenReady && p.playbackState == Player.STATE_BUFFERING && !interrupted) waiting()
+        else { isPlaying = false; stalled = holding || (wantsPlay && seekWhenSaved != null); waitJob?.cancel() }
+        tell()
+    }
+
+    private var heardLog = ""
+    private var ticks: Job? = null
+    private var lastReport = 0L
+    private var lastSave = 0L
+    private fun clockMs() = SystemClock.elapsedRealtime()
+    private fun startTicks() {
+        if (ticks?.isActive == true) return
+        ticks = App.main {
+            while (made?.isPlaying == true) {
+                if (seekTarget == null && !holding && !broke) position = now
+                sampleHeard()
+                if (clockMs() - lastSave > 5000) { lastSave = clockMs(); saveSoon() } // the place in the song, kept every 5 s
+                PlaybackService.face.checkClock()
+                if (clockMs() - lastReport > 10_000) { report("Progress"); lastReport = clockMs() }
+                delay(500)
+            }
+        }
+    }
+
+    // MARK: queue
+
+    /** the queue is being replaced: a fetch still running for the old one must not add to the new one */
+    private fun resetQueueState() { queueGeneration++; fetchingMore = false; pendingEnd = null }
+
+    fun play(songs: List<Item>, at: Int = 0, more: QueueMore? = null, shuffle: Boolean = false) {
+        if (songs.isEmpty()) return
+        report("Stopped")
+        resetQueueState()
+        smoothChange = false
+        this.more = more
+        val want = at.coerceIn(0, songs.size - 1)
+        if (shuffle) flashShuffle()
+        queue = songs
+        // offline, a song not saved on the phone is passed over for the next one that is
+        val first = playableIndex(want, 1)
+        if (first == null) { index = want; stop(); Confirm.ask(Notice("You're offline", "None of these songs are saved on this phone.")); return }
+        index = first
+        load()
+    }
+
+    /** The first song from `i` (going by `step`) that can play now: offline, only songs saved on the phone. */
+    fun playableIndex(i: Int, step: Int): Int? {
+        var j = i
+        while (j in queue.indices) { if (Net.playable(queue[j])) return j; j += step }
+        return null
+    }
+
+    /** A shuffled queue that keeps topping itself up with fresh songs as it runs low. */
+    fun shuffle(songs: List<Item>, more: QueueMore? = null) = play(songs.shuffled(), 0, more, shuffle = true)
+
+    /** Starts playing a handful of songs at once, then fetches the rest in the background and adds them, mixed, behind them. */
+    fun shuffleQuick(first: List<Item>, rest: suspend () -> List<Item>, more: QueueMore? = null) {
+        shuffle(first, more)
+        val gen = queueGeneration
+        App.main {
+            val got = attempt { rest() } ?: emptyList()
+            // a new queue was started meanwhile: these songs belong to the old one
+            if (gen == queueGeneration) { add(got.shuffled()); carryOn() }
+        }
+    }
+
+    private fun add(got: List<Item>) {
+        val have = queue.map { it.id }.toMutableSet()
+        val fresh = got.filter { have.add(it.id) }
+        if (fresh.isNotEmpty()) queue = queue + fresh
+    }
+    private fun carryOn() { pendingEnd?.let { auto -> pendingEnd = null; val on = wantsPlay; nextSong(auto); if (auto && !on) pause() } } // (paused meanwhile: it stays so)
+
+    /** Shuffle is an action, not a mode: it mixes the songs still to come once, and its button lights for a moment */
+    fun toggleShuffle() { shuffleUpcoming(); flashShuffle() }
+
+    private var flash: Job? = null
+    /** `shuffleOn` only drives the button's pulse */
+    private fun flashShuffle() { flash?.cancel(); shuffleOn = true; flash = App.main { delay(220); shuffleOn = false } }
+
+    /** Shuffle the songs still to come (the one playing and those already played stay where they are). */
+    fun shuffleUpcoming() { if (index + 1 < queue.size) queue = queue.take(index + 1) + queue.drop(index + 1).shuffled() }
+
+    fun cycleRepeat() { repeatMode = when (repeatMode) { "off" -> "all"; "all" -> "one"; else -> "off" } }
+
+    private fun topUp() {
+        val m = more ?: return
+        if (fetchingMore) return
+        fetchingMore = true
+        val gen = queueGeneration
+        App.main {
+            val got = attempt { m.next() } ?: emptyList()
+            // the queue was replaced while this fetch ran: its songs belong to the old queue
+            if (gen != queueGeneration) return@main
+            add(got)
+            fetchingMore = false
+            carryOn()
+        }
+    }
+    fun moreQueue() = topUp()
+
+    fun jump(to: Int, auto: Boolean = false) {
+        if (to !in queue.indices || !Net.playable(queue[to])) return
+        smoothChange = auto
+        report("Stopped", ended = auto)
+        index = to
+        load()
+    }
+
+    /** Plays a song now, put in right after the playing one; the songs queued behind it stay. */
+    fun playNow(it: Item) {
+        if (queue.isEmpty() || current == null) { play(listOf(it)); return }
+        queue = queue.take(index + 1) + it + queue.drop(index + 1)
+        jump(index + 1)
+    }
+
+    fun addToQueue(songs: List<Item>) { if (queue.isEmpty()) play(songs) else if (songs.isNotEmpty()) queue = queue + songs }
+
+    fun playNext(song: Item) {
+        if (queue.isEmpty()) { play(listOf(song)); return }
+        queue = queue.take(index + 1) + song + queue.drop(index + 1)
+    }
+
+    /** a song dragged to another place in the queue; the playing one plays on */
+    fun move(from: Int, to: Int) {
+        if (from !in queue.indices || to !in queue.indices || from == to) return
+        index = when { index == from -> to; index in (from + 1)..to -> index - 1; index in to until from -> index + 1; else -> index }
+        queue = queue.toMutableList().apply { add(to, removeAt(from)) }
+    }
+
+    fun remove(at: Int) {
+        if (at !in queue.indices) return
+        if (at == index) {
+            // the playing song: the next one takes its place (the end of the queue stops playback)
+            report("Stopped")
+            smoothChange = false
+            queue = queue.toMutableList().apply { removeAt(at) }
+            // (offline, songs not saved on the phone are skipped, as at the end of a song)
+            val j = playableIndex(index, 1)
+            if (j == null) { queue = emptyList(); stop(); return }
+            index = j
+            load()
+            return
+        }
+        if (at < index) index -= 1
+        queue = queue.toMutableList().apply { removeAt(at) }
+    }
+
+    /** A song deleted from the server leaves the queue wherever it is. If it is the one playing, the next song plays; when nothing
+     *  comes after it, playback stops and the queue is cleared. */
+    fun removeEverywhere(id: String) {
+        if (queue.none { it.id == id }) return
+        val before = queue.take(index).count { it.id == id }
+        val rest = queue.filter { it.id != id }
+        if (current?.id != id) { index = maxOf(0, index - before); queue = rest; return }
+        val from = index - before // the song that came after the deleted one (offline, the next that is saved)
+        val at = rest.indices.firstOrNull { it >= from && Net.playable(rest[it]) }
+        if (at == null) { stop(); return }
+        report("Stopped")
+        smoothChange = false
+        empty()
+        queue = rest
+        index = at
+        load()
+    }
+
+    fun clearUpcoming() {
+        val c = current ?: return
+        index = 0
+        queue = listOf(c)
+    }
+
+    /** back at the start of the last song, stopped at the end of the queue: pressing play is a new play of it */
+    private var parked = false
+
+    fun nextSong(auto: Boolean = false) {
+        // (the finished song is loaded again)
+        if (auto && repeatMode == "one") { report("Stopped", ended = true); load(); return }
+        // the next song that can play (offline, songs not saved on the phone are skipped)
+        playableIndex(index + 1, 1)?.let { jump(it, auto); return }
+        // at the end of an endless queue: wait for the songs on their way (topUp carries on from here)
+        if (fetchingMore) { pendingEnd = auto; awake(30_000); return }
+        val first = if (repeatMode == "all") playableIndex(0, 1) else null
+        if (first != null) jump(first, auto)
+        else if (auto) { report("Stopped", ended = true); load(autoplay = false); parked = true } // back at its start, stopped
+        else stop()
+    }
+
+    fun previous() {
+        if (now <= 3 && index > 0) playableIndex(index - 1, -1)?.let { jump(it); return }
+        // back to the start of this song, playing (also from a pause)
+        seek(0.0)
+        play()
+    }
+
+    fun toggle() {
+        // a song still being fetched, or waiting out a dropped connection, shows Pause though the player itself is stopped: the tap pauses it
+        val p = made
+        val on = if (warming || holding || stalled || pendingStart != null) wantsPlay else p != null && p.playWhenReady && !broke && !interrupted && p.playbackState != Player.STATE_IDLE
+        if (on) pause() else play()
+    }
+
+    fun play() {
+        if (current == null) return
+        wantsPlay = true
+        gaveUp = 0
+        PlaybackService.start()
+        if (warming) { loading = true; tell(); return } // it starts by itself once its first bytes are in
+        // the song failed (no connection) while it was paused: asked for again, from the same place
+        if (cur == null || broke) { load(at = maxOf(0.0, seekTarget ?: position)); return }
+        if (seekWhenSaved != null) { stalled = true; tell(); return } // waiting for the place it was sent to: it starts there
+        if (pendingStart != null) { loading = true; tell(); return } // still opening part way in: it starts once it is there
+        if (parked) { parked = false; startHeard(cur!!); report("Playing") }
+        sound()
+        tell()
+    }
+
+    /** Starts the player, asking for the phone's audio again if a call had it. */
+    private fun sound() { if (interrupted) { quietly { exo.pause() }; interrupted = false }; exo.play() }
+
+    fun pause() {
+        wantsPlay = false
+        if (warming || pendingStart != null) loading = false
+        endHold()
+        waitJob?.cancel()
+        stalled = false
+        made?.pause()
+        isPlaying = false
+        sampleHeard()
+        if (seekTarget == null && opened && !broke) position = now
+        saveSoon()
+        tell()
+    }
+
+    fun seek(to: Double) {
+        val s = maxOf(0.0, to)
+        sampleHeard()
+        heardT = -1.0 // the next sample starts counting again from wherever the seek lands
+        // The song isn't there yet: still being fetched (warming), waiting to be tried again (holding), stopped by an error, or still
+        // opening. The place is kept and shown, and the song opens at it.
+        val opening = cur != null && !opened
+        if (warming || holding || opening || cur == null || broke) {
+            if (warming) warmStart = s else if (opening && !broke) { pendingStart = s; quietly { exo.pause(); exo.seekTo((s * 1000).toLong()) }; loading = wantsPlay }
+            seekToken++
+            seekTarget = s; position = s
+            seekStarts++; seeks++
+            tell()
+            return
+        }
+        seekWhenSaved = null
+        // a song that is streaming can't skip to an exact place (an MP3 lands a little off, and the lyrics then run early or late):
+        // it carries on from its saved copy, which can. Not saved yet: it moves over as soon as it is.
+        val it = current
+        if (it != null && onlineNow != it.id && !onFile) {
+            val f = SongCache.cached(it.id)
+            if (f != null) { seekStarts++; seeks++; reopen(s, f); return }
+            realign = it.id
+        }
+        seekStarts++
+        position = s
+        if (it != null && onlineNow == it.id && it.id in savedOnline) reopen(s) else land(s)
+        seeks++
+        tell()
+    }
+
+    /** Moves the player to a place. Until it is really there, `now` says the place, so the bar and the lyrics stay on it. */
+    private fun land(s: Double) {
+        val tok = ++seekToken
+        seekTarget = s
+        val id = current?.id
+        // (a song being converted, or still coming in without a length, can only be read from its start)
+        if (!exo.isCurrentMediaItemSeekable && s > 0) { waitForPlace(s, tok); return }
+        clock.reset()
+        exo.seekTo((s * 1000).toLong())
+        // an online song's file is still coming in on the server: the player can sit on such a seek without ever answering
+        if (id != null && onlineNow == id) App.main {
+            delay(2000)
+            if (tok != seekToken || current?.id != id || seekTarget == null) return@main
+            if (landed(s)) arrived() else waitForPlace(s, tok)
+        }
+    }
+
+    private var askedAgain = -9
+    private fun landed(s: Double): Boolean = exo.playbackState == Player.STATE_READY && abs(exoNow - s) < 1.5
+
+    private fun arrived() {
+        seekTarget = null; seekWhenSaved = null; stalled = false
+        clock.reset()
+        position = exoNow
+        seeks++
+        if (wantsPlay && !interrupted && !exo.playWhenReady) exo.play()
+        tell()
+    }
+
+    /** The place can't be reached in what is loaded: the song stops there and waits, instead of playing on from the old place. An
+     *  online song goes on from its library copy the moment it is saved (onSaved), a converted one from its saved copy (songSaved);
+     *  any other is asked for again at that place. */
+    private fun waitForPlace(s: Double, tok: Int) {
+        val it = current ?: return
+        val converted = onlineNow != it.id && cur?.tee?.noLength == true
+        if (onlineNow != it.id && !converted) {
+            // (once: then it plays from where it could get to)
+            if (askedAgain == tok - 1 || !exo.isCurrentMediaItemSeekable) arrived() else { load(autoplay = wantsPlay, at = s); askedAgain = seekToken }
+            return
+        }
+        if (it.id in savedOnline) { reopen(s); return }
+        if (converted) SongCache.cached(it.id)?.let { f -> reopen(s, f); return }
+        if (seekWhenSaved != null) return
+        DebugLog.log("player", "waiting to be saved, to go to ${s.toInt()} s")
+        seekWhenSaved = s
+        exo.pause()
+        isPlaying = false; stalled = wantsPlay; loading = false
+        tell()
+        // never saved: on from where it was, rather than silence
+        App.main {
+            delay(60_000)
+            if (tok == seekToken && seekWhenSaved != null) { seekWhenSaved = null; stalled = false; arrived() }
+        }
+    }
+
+    /** the playing song's own file on the phone is what plays (not a stream) */
+    private val onFile: Boolean get() = cur?.file != null
+    /** the streaming song was skipped in: its saved copy takes over once it is in, so the lyrics line up */
+    private var realign: String? = null
+    /** (SongCache) a song was just saved on the phone */
+    fun songSaved(id: String) {
+        // the next song was going to be streamed, and nothing of it has come yet: from the phone, then
+        prepared?.let { p -> if (p.it.id == id && p.file == null && (p.tee?.received ?: 0) == 0L && duration - now > 5) { dropPrepared(); prepareNext() } }
+        if (current?.id != id) return
+        val place = seekWhenSaved
+        if (place == null && realign != id) return
+        realign = null
+        if (onFile || (place == null && pendingStart != null)) return
+        val f = SongCache.cached(id) ?: return
+        seekWhenSaved = null
+        reopen(place ?: now, f)
+    }
+
+    fun stop() {
+        report("Stopped")
+        resetQueueState()
+        warmJob?.cancel(); warming = false
+        endHold()
+        waitJob?.cancel(); watchJob?.cancel()
+        stalled = false
+        more = null
+        wantsPlay = false
+        loading = false
+        isPlaying = false
+        pendingStart = null; seekTarget = null; seekToken++; seekWhenSaved = null; onlineNow = null
+        empty()
+        if (savedRev == -1) savedRev = 0 // the last queue, if there is one still to be brought back, goes too
+        if (queue.isNotEmpty()) queue = emptyList() else saveSoon()
+        index = 0
+        position = 0.0
+        duration = 0.0
+        showFull = false
+        tell()
+    }
+
+    fun toggleFavourite() { current?.let { Favs.toggle(it) } }
+
+    // MARK: loading
+
+    /** Where a song is played from: its saved copy, else a stream (`original`: the file as it is; otherwise what Android plays as it
+     *  is, and anything else, ALAC above all, as an mp3). `ahead`: the next song, loaded before it plays; the request says so
+     *  (`prefetch=1`) so the server doesn't take it as a play. */
+    private fun source(it: Item, original: Boolean, ahead: Boolean = false): String? {
+        val flag: Any? = if (ahead) 1 else null
+        // an online-only song: the plugin serves it on the plain stream; Discover songs not filed yet too
+        if (original || isOnline(it)) return Api.keyed("/Audio/${it.id}/stream", mapOf("static" to true, "deviceId" to Session.deviceId, "prefetch" to flag))
+        return Api.keyed("/Audio/${it.id}/universal", mapOf(
+            "userId" to Api.uid, "deviceId" to Session.deviceId, "container" to "mp3,aac,m4a|aac,m4b|aac,mp4|aac,flac,wav,ogg,oga,opus,webm|opus,webm|vorbis",
+            "transcodingContainer" to "mp3", "transcodingProtocol" to "http", "audioCodec" to "mp3", "maxStreamingBitrate" to 10_000_000, "prefetch" to flag,
+        ))
+    }
+
+    /** A song for the player. A server stream of a song that is a file on the server goes through the app, so its bytes become the
+     *  saved copy once all are in; a saved copy, an online song not saved yet, or saving turned off plays as it is. */
+    private fun track(it: Item, url: String, file: File? = null, tee: Boolean = true, gate: Boolean = false): Track {
+        val t = if (file == null && tee && SongCache.enabled && !it.isVirtual && !isOnline(it))
+            StreamTee(url, StreamTee.file(), songClient, { SongCache.teeStarted(it.id) }, { f, mime -> SongCache.adopt(it, f, mime) }, { unsure -> SongCache.teeEnded(it.id, unsure) }) else null
+        return Track(it, url, file, t, if (gate) Gate() else null).also { x -> tracks += x }
+    }
+
+    private fun media(t: Track): MediaSource {
+        val from = DataSource.Factory {
+            when { t.file != null -> FileDataSource(); t.tee != null -> TeeDataSource(t.tee)
+                else -> OkHttpDataSource.Factory(songClient).createDataSource().let { d -> t.gate?.let { GatedDataSource(d, it) } ?: d } }
+        }
+        // a saved song is opened with exact timing: without it a skip in an MP3 lands up to a second from the time shown, and the
+        // lyrics (which follow that time) are out for the rest of the song
+        val ex = DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true).setDisableArtworkMetadata(true)
+        if (t.file != null) ex.setMp3ExtractorFlags(Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING)
+        val again = object : DefaultLoadErrorHandlingPolicy(2) {
+            override fun getRetryDelayMsFor(i: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
+                if (t.tee != null || t.file != null || i.exception is HttpDataSource.InvalidResponseCodeException) C.TIME_UNSET else super.getRetryDelayMsFor(i)
+        }
+        val m = MediaItem.Builder().setMediaId(t.key).setUri(t.file?.let { Uri.fromFile(it) } ?: Uri.parse(t.url)).build()
+        return ProgressiveMediaSource.Factory(from, ex).setLoadErrorHandlingPolicy(again).createMediaSource(m)
+    }
+
+    /** Songs the player no longer has (skipped, replaced, stopped): their downloads stop, partial files go. */
+    private fun prune() {
+        tracks.removeAll { t -> (t !== cur && t !== prepared).also { gone -> if (gone) { t.gate?.open(); t.tee?.cancel() } } }
+    }
+
+    private fun empty() { quietly { made?.pause(); made?.stop(); made?.clearMediaItems() }; cur = null; prepared = null; opened = false; broke = false; prune() }
+
+    /** The song is ready: at its start, at the place it was opened at, or after a seek. */
+    private fun ready() {
+        val first = !opened
+        opened = true; loading = false; failedInARow = 0
+        exo.duration.let { if (it != C.TIME_UNSET && it > 0) duration = it / 1000.0 }
+        val s = pendingStart ?: seekTarget
+        if (s == null) { if (first) tell(); return }
+        if (pendingStart != null) { pendingStart = null; seekToken++ }
+        seekTarget = s
+        if (landed(s)) arrived() else waitForPlace(s, seekToken)
+    }
+
+    // MARK: a song that stops with an error
+
+    /** waiting to try the song again after its connection dropped (the buttons show Pause, as while it loads) */
+    private var holding = false
+    private var holdJob: Job? = null
+    /** how often this song was tried again at this place: a new song, or getting further into it, starts the count again */
+    private var heldId = ""; private var heldAt = 0.0; private var heldN = 0
+    /** when it stopped trying (0: it hasn't) */
+    private var gaveUp = 0L
+    private fun endHold() { holding = false; holdJob?.cancel(); holdJob = null }
+
+    /** The connection was the problem, not the song. */
+    fun isNetwork(e: Throwable?): Boolean {
+        var x = e
+        while (x != null) {
+            if (x is ParserException || x is HttpDataSource.InvalidResponseCodeException || x is FileNotFoundException || x is StreamTee.Refused) return false
+            if (x is java.net.SocketException || x is java.io.InterruptedIOException || x is java.net.UnknownHostException || x is java.net.ProtocolException || x is javax.net.ssl.SSLException
+                || x is java.io.EOFException || x is okhttp3.internal.http2.StreamResetException || x is okhttp3.internal.http2.ConnectionShutdownException) return true
+            if (x is HttpDataSource.HttpDataSourceException && x.cause == null) return true
+            x = x.cause
+        }
+        return (e as? PlaybackException)?.errorCode.let { it == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED || it == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT }
+    }
+
+    /** The playing song stopped with an error. A dropped connection waits and carries on from the same place; a song that really
+     *  won't play is tried another way, then passed over. `lost`: nothing more came. */
+    private fun failed(t: Track, e: PlaybackException?, lost: Boolean = false) {
+        val it = t.it
+        if (holding || current?.id != it.id || t !== cur) return
+        val at = maxOf(0.0, seekTarget ?: if (opened) exoNow else position)
+        // the end of a song that is all in: it is the next one, waiting behind it, that would not open
+        if (e != null && opened && prepared != null && duration > 0 && duration - at < 3) { nextSong(auto = true); return }
+        broke = true
+        waitJob?.cancel()
+        quietly { exo.stop() }
+        DebugLog.log("player", "failed at ${at.toInt()} s: ${e?.errorCodeName ?: if (lost) "nothing more came" else "no sound in it"} ${e?.cause ?: ""}")
+        if (onlineNow == it.id && cutRetries < 3) { cutRetries++; reopen(at); return }
+        // the phone's own sound output, not the song
+        val output = e != null && e.errorCode in 5000..5999
+        if (t.file != null && !output) {
+            // a saved copy that will not play is forgotten, and not saved again
+            SongCache.drop(it.id, unplayable = true)
+            load(autoplay = wantsPlay, at = at)
+            return
+        }
+        if (lost || output || isNetwork(e) || !Net.online) {
+            if (!wantsPlay) { loading = false; isPlaying = false; tell(); return } // paused: asked for again when play is pressed
+            hold(it, at)
+            return
+        }
+        if (!triedUniversal) { load(universal = true, autoplay = wantsPlay, at = at); return }
+        failedInARow++
+        // a few songs in a row that will not play: stop here, paused, instead of skipping through the whole queue
+        if (failedInARow >= 3 || !wantsPlay) { loading = false; wantsPlay = false; isPlaying = false; tell(); return }
+        nextSong()
+    }
+
+    private var waitJob: Job? = null
+    /** a call or another app has the audio */
+    private var interrupted = false
+
+    /** Still waiting for sound after 1 s: stalled (the lyrics stop). A song saved on the phone carries on from its copy; if nothing new
+     *  comes for 12 s the song is asked for again from here (a slow download that is still coming in is waited for). */
+    private fun waiting() {
+        if (waitJob?.isActive == true) return
+        val t = cur ?: return
+        waitJob = App.main {
+            fun still() = wantsPlay && cur === t && !broke && exo.playWhenReady && exo.playbackState == Player.STATE_BUFFERING && !interrupted
+            delay(1000)
+            if (!still()) return@main
+            isPlaying = false; stalled = true
+            if (opened) DebugLog.log("player", "ran dry at ${now.toInt()} s")
+            tell()
+            var quiet = 0; var had = -1L
+            while (quiet < 24) {
+                if (!onFile && SongCache.isSaved(t.it.id)) SongCache.cached(t.it.id)?.let { reopen(seekTarget ?: now, it); return@main }
+                delay(500)
+                if (!still()) return@main
+                val have = t.tee?.received ?: exo.bufferedPosition
+                quiet = if (have > had) 0 else quiet + 1
+                had = maxOf(had, have)
+                if (!opened) quiet = 0 // (not started yet: the connection's own time limit ends it)
+            }
+            waitJob = null
+            failed(t, null, lost = true)
+        }
+    }
+
+    /** Tries the song again from where it stopped, after 2, 4, 6... seconds. After six tries it waits for the connection to come back
+     *  (Net calls recover) or for play to be pressed. */
+    private fun hold(it: Item, at: Double) {
+        if (heldId == it.id && abs(at - heldAt) < 5) heldN++ else heldN = 1
+        heldId = it.id; heldAt = at
+        position = at
+        loading = false; isPlaying = false
+        if (heldN > 6) { stalled = false; gaveUp = clockMs(); tell(); return }
+        holding = true; stalled = true
+        awake(20_000)
+        Net.requestFailed(IOException())
+        tell()
+        holdJob?.cancel()
+        holdJob = App.main {
+            delay(heldN * 2000L)
+            if (holding && wantsPlay && current?.id == it.id) load(at = maxOf(0.0, position)) // (moved by a seek meanwhile)
+        }
+    }
+
+    private val lock by lazy { App.ctx.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "monarth:song").apply { setReferenceCounted(false) } }
+    /** Between songs, or between tries, the player itself doesn't keep the phone awake. */
+    private fun awake(ms: Long) { runCatching { lock.acquire(ms) } }
+
+    /** the current song is an online one whose first bytes are being waited for: nothing is in the player yet */
+    private var warming = false
+    /** where it will start: moved by a seek (a lyric tapped) while it is being fetched */
+    private var warmStart = 0.0
+
+    private fun load(universal: Boolean = false, autoplay: Boolean = true, at: Double = 0.0) {
+        val it = current ?: return
+        endHold()
+        waitJob?.cancel()
+        stalled = false
+        warming = false
+        parked = false
+        gaveUp = 0
+        if (autoplay) PlaybackService.start()
+        // an online song not downloaded yet: the server says 503 "retry" until its first bytes are in. They are waited for here (about
+        // 2-3 s), then it loads as usual and starts at once.
+        if (!universal && needsWarm(it)) source(it, original = false)?.let { url ->
+            warmJob?.cancel(); watchJob?.cancel()
+            empty()
+            duration = it.seconds; position = at; loading = autoplay; wantsPlay = autoplay; isPlaying = false
+            warming = true; warmStart = at; pendingStart = null
+            seekToken++; seekTarget = at; seekWhenSaved = null; onlineNow = null
+            tell()
+            awake(40_000)
+            val id = it.id; val i = index
+            warmJob = App.main {
+                val ok = waitForStream(url)
+                if (index != i || current?.id != id) return@main
+                warming = false
+                warmed += id
+                load(universal = !ok, autoplay = wantsPlay, at = warmStart)
+            }
+            return
+        }
+        warmJob?.cancel()
+        seekTarget = null
+        seekToken++ // a move still under way in the song before says nothing about this one
+        seekWhenSaved = null
+        // `universal` here means the second try: the original file as it is
+        triedUniversal = universal
+        val file = if (universal) null else SongCache.cached(it.id)
+        val url = source(it, original = universal) ?: return
+        SongCache.precache(queue, index, discoverIds)
+        val t = track(it, url, file, tee = !universal)
+        cur = t; prepared = null; opened = false; broke = false
+        startHeard(t)
+        duration = it.seconds
+        position = at
+        loading = true
+        wantsPlay = autoplay
+        realign = null
+        pendingStart = if (at > 0) at else null
+        if (at > 0) { seekTarget = at; seekToken++ }
+        clock.reset()
+        if (more != null && queue.size - index <= 5) topUp()
+        quietly {
+            // (opened part way in: it plays once it is at its place, see ready)
+            exo.playWhenReady = false
+            exo.setMediaSource(media(t), (at * 1000).toLong())
+            exo.prepare()
+            if (autoplay && at <= 0) exo.play()
+        }
+        prepareNext()
+        prune()
+        if (autoplay) { if (told != t.it.id) report("Playing") } else isPlaying = false
+        lastReport = clockMs()
+        saveSoon()
+        refreshIfDiscover(it)
+        watchOnline(it)
+        lyricsAhead(it, next)
+        changed()
+    }
+
+    /** lyrics ready before the screen opens; the next song's too, but only of a song the server has: asking for an online one's
+     *  lyrics makes the server download and file it, so it showed in Recently downloaded without ever being played */
+    private fun lyricsAhead(it: Item?, n: Item?) {
+        if (it != null) App.main { attempt { LyricsStore.load(it) } }
+        if (n != null && !isOnline(n)) App.main { attempt { LyricsStore.load(n) } }
+    }
+
+    /** The song ended and the next one, waiting behind it, is already playing with no gap: it is taken on as the current song.
+     *  Otherwise (repeat one, a next song that changed) it goes the usual way. */
+    private fun movedOn(p: Track) {
+        val n = next
+        if (repeatMode == "one" || n == null || n.id != p.it.id) { nextSong(auto = true); return }
+        report("Stopped", ended = true)
+        smoothChange = true
+        endHold(); waitJob?.cancel()
+        index += 1
+        prepared = null
+        cur = p
+        broke = false
+        pendingStart = null; seekTarget = null; seekToken++; realign = null
+        clock.reset()
+        quietly { if (exo.mediaItemCount > 1 && exo.currentMediaItemIndex == 1) exo.removeMediaItem(0) }
+        p.gate?.open() // playing now: all of it
+        opened = exo.playbackState == Player.STATE_READY
+        loading = false
+        triedUniversal = false
+        prune()
+        startHeard(p)
+        duration = exo.duration.takeIf { it != C.TIME_UNSET && it > 0 }?.let { it / 1000.0 } ?: n.seconds
+        position = 0.0
+        SongCache.precache(queue, index, discoverIds)
+        if (more != null && queue.size - index <= 5) topUp()
+        report("Playing")
+        lastReport = clockMs()
+        saveSoon()
+        refreshIfDiscover(n)
+        watchOnline(n)
+        lyricsAhead(null, next)
+        prepareNext()
+        changed()
+    }
+
+    // MARK: kept across launches
+
+    /** `more`: where the queue gets its next songs (without it a queue that grew by itself stopped growing once the app was reopened) */
+    @Serializable private class Saved(val queue: List<Item>, val from: Int = 0, val more: QueueSource? = null)
+    private val saveFile by lazy { File(App.ctx.filesDir, "player-queue.json") }
+    private val disk = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private var queueRev = 0
+    private var savedRev = -1
+    private var savedFrom = -1
+    private var savePending = false
+
+    /** The queue, the song and the place in it are kept (once a second at most) so the player bar is back after the app restarts. */
+    fun saveSoon() {
+        if (savePending) return
+        savePending = true
+        ui.postDelayed({ savePending = false; save() }, 1000)
+    }
+
+    /** The song and the place in it go to the settings (cheap, every few seconds); the queue's file is written only when the queue or
+     *  the stretch of it that is kept changed. */
+    fun save() {
+        if (index !in queue.indices) {
+            if (savedRev != -2 && savedRev != -1) disk.launch { saveFile.delete() }
+            // (nothing has been played or brought back yet: the last queue is still to come)
+            if (savedRev != -1) { savedRev = -2; savedFrom = -1 }
+            return
+        }
+        val from = maxOf(0, index - 100)
+        Prefs.set("pq.index", index - from)
+        Prefs.set("pq.pos", maxOf(0.0, now))
+        if (queueRev == savedRev && from == savedFrom) return
+        savedRev = queueRev; savedFrom = from
+        val s = Saved(queue.subList(from, minOf(queue.size, from + 500)).toList(), from, more?.source)
+        disk.launch { runCatching { val t = File(saveFile.path + ".tmp"); t.writeText(json.encodeToString(s)); t.renameTo(saveFile) } }
+    }
+
+    val hasSaved: Boolean get() = saveFile.exists()
+    private suspend fun readSaved(): Saved? = withContext(Dispatchers.IO) { runCatching { json.decodeFromString<Saved>(saveFile.readText()) }.getOrNull() }
+    /** the song the last queue was on, without bringing the queue back */
+    suspend fun savedSong(): Item? = readSaved()?.queue?.getOrNull(Prefs.int("pq.index"))
+
+    /** At launch: the last queue comes back, paused at the place it was left (nothing plays until the person presses play). */
+    fun restore() { App.main { restoreNow() } }
+    suspend fun restoreNow() {
+        if (queue.isNotEmpty()) return
+        val s = readSaved() ?: return
+        val i = Prefs.int("pq.index")
+        if (queue.isNotEmpty() || i !in s.queue.indices) return
+        smoothChange = false
+        more = s.more?.let { QueueMore(it) }
+        queue = s.queue
+        index = i
+        savedRev = queueRev; savedFrom = 0
+        load(autoplay = false, at = Prefs.double("pq.pos"))
+    }
+
+    // MARK: online songs
+
+    /** online songs the server has said are saved in the library (`/YtSearch/Ensure`) */
+    private val savedOnline = mutableSetOf<String>()
+    /** a seek in an online song that the downloading file could not reach: done on the library copy once it is saved */
+    private var seekWhenSaved: Double? = null
+    private var cutRetries = 0
+    private var watchJob: Job? = null
+
+    /** not a file on the server yet: a YouTube / SoundCloud / catalogue result, or a Discover song not filed yet */
+    fun isOnline(it: Item): Boolean = it.id !in savedOnline && (it.isVirtual || it.id in discoverIds)
+    /** the playing song, when it started as the downloading stream (it keeps that to the end, even once saved) */
+    private var onlineNow: String? = null
+
+    /** While an online song plays: asks every 2 s whether it is saved (4 min at most). Once it is, its details are fetched again and a
+     *  seek the downloading file could not reach is done on the library copy. */
+    private fun watchOnline(it: Item) {
+        watchJob?.cancel()
+        seekWhenSaved = null
+        if (onlineNow != it.id) cutRetries = 0
+        // a saved copy on the phone, or a song already in the library, is not the downloading stream
+        onlineNow = if (isOnline(it) && SongCache.cached(it.id) == null) it.id else null
+        if (onlineNow == null) return
+        val id = it.id
+        watchJob = App.main {
+            val until = clockMs() + 240_000
+            while (clockMs() < until) {
+                val r = parseJson(attempt { Api.request("/YtSearch/Ensure/$id", method = "POST", quiet = true) } ?: return@main) // 404: not an online song
+                if ((r["saved"] ?: r["Saved"]).bool == true) { onSaved(id); return@main }
+                if ((r["error"] ?: r["Error"]).str != null) return@main
+                delay(2000)
+            }
+        }
+    }
+
+    /** a song the server is still taking in (online, just saved, or a Discover song): its lyrics may not be there yet */
+    fun isNewToServer(id: String): Boolean = onlineNow == id || id in savedOnline || id in discoverIds
+
+    /** The live connection says an online song was filed: as if Ensure had said so (its polling stops). */
+    fun serverSaved(raw: String) {
+        val id = listOfNotNull(current?.id, onlineNow).firstOrNull { Scores.norm(it) == Scores.norm(raw) } ?: queue.firstOrNull { Scores.norm(it.id) == Scores.norm(raw) }?.id ?: raw
+        if (id in savedOnline) { App.main { Api.freshSong(id)?.let { applyFresh(listOf(it)) } }; return } // said again: the server has changed it since (a better cover)
+        if (onlineNow == id) watchJob?.cancel()
+        onSaved(id)
+    }
+
+    private fun onSaved(id: String) {
+        savedOnline += id
+        LyricsChanged.post(id) // the lyrics screen asks again at once
+        val t = seekWhenSaved
+        if (current?.id == id && onlineNow == id && t != null) { seekWhenSaved = null; reopen(t) }
+        else if (current?.id == id && onlineNow == id && stalled && pendingStart == null && !holding) reopen(now) // it had run dry waiting for more
+        App.main { Api.freshSong(id)?.let { applyFresh(listOf(it)) } }
+    }
+
+    /** A stalled or failed stream, picked up again from where it stopped: at once from the saved copy if the song is on the phone,
+     *  otherwise when the connection comes back (Net calls this). */
+    fun recover(always: Boolean = false) {
+        val it = current ?: return
+        if (!wantsPlay || onFile || warming) return
+        if (!always && !SongCache.isSaved(it.id)) return
+        if (!stalled && !holding && failedInARow == 0 && !broke && cur != null) return
+        // long after it gave up, with the app away: music that starts by itself would only startle
+        if (Front.away && gaveUp > 0 && clockMs() - gaveUp > 600_000) return
+        failedInARow = 0
+        cutRetries = 0
+        load(at = maxOf(0.0, seekTarget ?: position))
+    }
+
+    /** The current song replaced by a fresh stream at `t` (the library copy once saved); the next song stays queued behind it. `file`:
+     *  its saved copy, instead of a stream. */
+    private fun reopen(t: Double, file: File? = null) {
+        val it = current ?: return
+        realign = null
+        val url = Api.keyed("/Audio/${it.id}/stream", mapOf("static" to true, "lib" to if (it.id in savedOnline) 1 else null, "deviceId" to Session.deviceId)) ?: return
+        val old = heardKey == cur?.key
+        val x = track(it, url, file, tee = false)
+        waitJob?.cancel()
+        triedUniversal = true // already the plain file: a failure goes on to the next song
+        quietly {
+            exo.pause()
+            if (exo.mediaItemCount == 0) exo.setMediaSource(media(x), (t * 1000).toLong())
+            else { val i = exo.currentMediaItemIndex; exo.addMediaSource(i + 1, media(x)); exo.seekTo(i + 1, (t * 1000).toLong()); exo.removeMediaItems(0, i + 1) }
+            if (exo.playbackState == Player.STATE_IDLE) exo.prepare()
+        }
+        cur = x; opened = false; broke = false
+        if (old) { heardKey = x.key; heardT = -1.0 } // the time heard so far is kept
+        prune()
+        clock.reset()
+        // it plays once it is at its place (ready); a second seek before then only changes the place
+        pendingStart = t
+        seekToken++
+        seekTarget = t; position = t
+        loading = wantsPlay
+        prepareNext()
+        changed()
+    }
+
+    private var warmJob: Job? = null
+    /** online songs whose first bytes the server has (their stream answers at once) */
+    private val warmed = mutableSetOf<String>()
+    private fun needsWarm(it: Item): Boolean = isOnline(it) && it.id !in warmed && !SongCache.isSaved(it.id)
+
+    private val warmClient by lazy { songClient.newBuilder().readTimeout(60, TimeUnit.SECONDS).build() }
+    /** Asks for the first 2 bytes until the server has them: 503 means "downloading, retry" (every 0.5 s, about 30 s at most). False on
+     *  any other answer or no connection: the song then goes the usual way (and fails over as usual). */
+    private suspend fun waitForStream(url: String): Boolean {
+        val until = clockMs() + 30_000
+        while (clockMs() < until) {
+            val code = attempt { warmClient.newCall(Request.Builder().url(url).header("Range", "bytes=0-1").build()).await().use { it.code } } ?: return false
+            if (code == 200 || code == 206) return true
+            if (code != 503) return false
+            delay(500)
+        }
+        return false
+    }
+
+    // MARK: songs from Discover
+
+    /** Songs started from Discover › Music. The server files each into the library during its first seconds of play (same id); its
+     *  album and picture arrive a little later, so its details are fetched again after it starts. */
+    private val discoverIds = mutableSetOf<String>()
+    fun markDiscover(ids: List<String>) { discoverIds += ids }
+
+    private fun refreshIfDiscover(it: Item) {
+        if (it.id !in discoverIds && !fileNamed(it)) return
+        val id = it.id
+        App.main {
+            for (wait in listOf(15_000L, 40_000L)) { // once it has settled; again in case the picture was still coming
+                delay(wait)
+                val fresh = Api.freshSong(id) ?: continue
+                applyFresh(listOf(fresh))
+                if (fresh.imageTag("Primary") != null || fresh.albumPrimaryImageTag != null) break
+            }
+            discoverIds -= id
+        }
+    }
+
+    /** Newer details of songs (after the server filed them) replace the kept ones: the queue, the lock screen, the saved songs.
+     *  `newPicture`: its picture was changed on purpose, so the kept cover goes */
+    fun applyFresh(fresh: List<Item>, newPicture: Boolean = false) {
+        val by = fresh.associateBy { it.id }
+        // a Discover song keeps the cover it was chosen by (the filed copy's picture can be the video's still)
+        fun keep(f: Item, old: Item) = if (f.cover == null && !newPicture) f.copy(cover = old.cover) else f
+        val q = queue.map { old -> by[old.id]?.let { keep(it, old) } ?: old }
+        if (q != queue) queue = q
+        val here = q.associateBy { it.id }
+        SongCache.update(fresh.map { here[it.id] ?: it }, newPicture)
+        tell()
+    }
+
+    /** a song kept with its file's name instead of its title (saved while the server was still filing it) */
+    fun fileNamed(it: Item): Boolean = (it.name ?: "").let { n -> n.startsWith("ct-") || n.startsWith("yt-") || n.startsWith("sc-") }
+
+    private var fixedNames = false
+    /** Once a launch: every kept song named like a file (in the queue or saved on the phone) is fetched again and replaced. */
+    fun fixFileNames() {
+        if (fixedNames) return
+        fixedNames = true
+        App.main {
+            val ids = (queue + withContext(Dispatchers.IO) { SongCache.savedItems() }).filter(::fileNamed).map { it.id }.distinct()
+            val good = ids.chunked(100).flatMap { part ->
+                attempt { Api.items(mapOf("Ids" to part.joinToString(","), "Fields" to "AlbumArtist,RunTimeTicks,PrimaryImageAspectRatio", "EnableUserData" to true)) } ?: emptyList()
+            }.filter { !fileNamed(it) }
+            if (good.isNotEmpty()) applyFresh(good)
+        }
+    }
+
+    // MARK: the next song, ready behind this one
+
+    private var prepPending = false
+    private fun needPrep() {
+        if (prepPending) return
+        prepPending = true
+        ui.post { prepPending = false; prepareNext(); tell() }
+    }
+
+    private fun dropPrepared() {
+        val p = prepared ?: return
+        quietly { for (i in exo.mediaItemCount - 1 downTo 0) if (exo.getMediaItemAt(i).mediaId == p.key) exo.removeMediaItem(i) }
+        prepared = null
+        prune()
+    }
+
+    /** Queues the next song behind the playing one (from its saved copy when there is one), so it starts the moment this one ends. */
+    private fun prepareNext() {
+        // an unplayable next song (offline, not saved) is not queued: the end of this one then skips ahead to one that is; nor an online
+        // song not downloaded yet: the server answers its early load with 503; it is loaded when it becomes the current song
+        val want = if (repeatMode == "one") null else next?.takeIf { Net.playable(it) && !needsWarm(it) }
+        if (prepared != null && prepared?.it?.id == want?.id) return
+        dropPrepared()
+        if (want == null || cur == null || broke) return
+        val file = SongCache.cached(want.id)
+        val url = source(want, original = false, ahead = true) ?: return
+        // kept as it streams, unless the cache is already downloading it (on Wi-Fi): never fetched twice
+        // a next song the server doesn't have yet: only its first seconds are fetched ahead, never the whole file, and the request
+        // says prefetch=1 so the server doesn't file it into the library until it is really played
+        val t = track(want, url, file, tee = !SongCache.isBusy(want.id), gate = file == null && isOnline(want))
+        quietly { exo.addMediaSource(media(t)) }
+        prepared = t
+    }
+
+    // MARK: heard time (Monarth score): seconds of the current song actually heard (forward progress of its own clock)
+
+    private var heardId = ""
+    private var heardKey = ""
+    private var heard = 0.0
+    private var heardDur = 0.0
+    private var heardT = -1.0
+    private var heardSaved = 0L
+    private val heardHere: Boolean get() = made?.currentMediaItem?.mediaId == heardKey
+
+    /** seconds the given song has been heard so far, if it is the one playing */
+    fun heardSoFar(id: String): Double? {
+        if (heardId.isEmpty() || Scores.norm(heardId) != Scores.norm(id)) return null
+        sampleHeard()
+        return heard
+    }
+
+    private fun startHeard(t: Track) {
+        // (the same song asked for again after its connection dropped: what was heard so far counts on)
+        if (heardId == t.it.id) { heardKey = t.key; heardT = -1.0; return }
+        if (heardId.isNotEmpty()) finishHeard()
+        heardId = t.it.id; heardKey = t.key; heard = 0.0; heardDur = t.it.seconds; heardT = -1.0
+    }
+
+    /** Adds the playback progress since the last look. Pauses (clock still), seeks and stalls (jumps) never count. */
+    private fun sampleHeard() {
+        val p = made ?: return
+        if (heardId.isEmpty() || !heardHere) return
+        val t = p.currentPosition / 1000.0
+        if (heardT >= 0 && p.playWhenReady) { val d = t - heardT; if (d > 0 && d <= 1.5) heard += d }
+        heardT = t
+        if (p.duration != C.TIME_UNSET && p.duration > 0) heardDur = p.duration / 1000.0
+        // kept every 5 s, so a play cut short by the app being closed is still reported at the next launch
+        if (clockMs() - heardSaved > 5000) { heardSaved = clockMs(); Prefs.set("scorePending", "$heardId|$heard|$heardDur") }
+    }
+
+    /** The song stopped or another is taking over: report what was heard (once), then forget it. */
+    private fun finishHeard(ended: Boolean = false) {
+        if (heardId.isEmpty()) return
+        if (!ended) sampleHeard()
+        if (heardDur - heard < 0.6 && heard > 0 && ended) heard = heardDur // ended: the last half second was heard too
+        val id = heardId; val h = heard; val d = heardDur
+        heardId = ""; heardKey = ""; heard = 0.0; heardT = -1.0
+        Prefs.set("scorePending", null)
+        Scores.reportPlay(id, h, d)
+    }
+
+    // MARK: server reports
+
+    /** the song the server was last told is playing */
+    private var told: String? = null
+    private var lastSent: Job? = null
+    private fun report(kind: String, ended: Boolean = false) {
+        if (kind == "Stopped") finishHeard(ended)
+        val it = current
+        if (kind == "Stopped") told = null
+        if (it == null || !Session.isSignedIn) return
+        val path = when (kind) { "Playing" -> "/Sessions/Playing"; "Stopped" -> "/Sessions/Playing/Stopped"; else -> "/Sessions/Playing/Progress" }
+        val at = if (ended) maxOf(duration, position) else maxOf(0.0, now)
+        // a song that has just started is playing, whatever isPlaying still says from the song before
+        val body = mapOf("ItemId" to it.id, "PositionTicks" to (at * 10_000_000).toLong(), "IsPaused" to if (kind == "Playing") false else !isPlaying, "CanSeek" to true)
+        if (kind == "Playing") Local.countPlay(it.id)
+        // no connection: a finished song is kept and reported when the server answers again (its play count, last played), with the
+        // time it was played, so the server counts it on the right day
+        val late = body + ("PlayedAt" to Instant.now().truncatedTo(ChronoUnit.SECONDS).toString())
+        if (!Net.online) { if (kind == "Stopped") ReportOutbox.add(path, late); return }
+        if (kind == "Playing") told = it.id
+        val before = lastSent
+        lastSent = App.main {
+            withTimeoutOrNull(5000) { before?.join() } // in the order they happened
+            try { Api.request(path, method = "POST", body = body, quiet = true) }
+            catch (e: IOException) { if (kind == "Stopped") ReportOutbox.add(path, late) }
+            catch (e: ApiError) {}
+        }
+    }
+
+    // MARK: lock screen, notification, headset (PlaybackService)
+
+    /** what the outside sees: one of these, and whether it is meant to be playing */
+    val outside: Int get() = when {
+        current == null -> Player.STATE_IDLE
+        made?.isPlaying == true || !wantsPlay || gaveUp > 0 || interrupted -> Player.STATE_READY
+        else -> Player.STATE_BUFFERING
+    }
+    val outsidePlays: Boolean get() = current != null && wantsPlay && gaveUp == 0L
+    val isInterrupted: Boolean get() = interrupted
+    val really: Boolean get() = made?.isPlaying == true && seekTarget == null
+
+    private var telling = false
+    private fun tell() {
+        if (telling) return
+        telling = true
+        ui.post { telling = false; PlaybackService.tell() }
+    }
+
+    /** Puts the song back in the notification (a film that closed cleared it). */
+    fun republishNowPlaying() = tell()
+    /** The notification's heart shows whether the playing song is a favourite. */
+    fun refreshLike(it: Item) = tell()
 }
 
+/** What the person has just (un)favourited, by item id (lists show items fetched earlier, so their own flag goes stale). */
 object Favs {
     val map = mutableStateMapOf<String, Boolean>()
     fun isFav(it: Item): Boolean = map[it.id] ?: it.isFavourite
     fun set(id: String, on: Boolean) { map[id] = on }
-    fun toggle(it: Item) {}
+    fun toggle(it: Item) {
+        val was = isFav(it)
+        set(it.id, !was)
+        Scores.like(it.id, !was, PlayerModel.heardSoFar(it.id))
+        if (PlayerModel.current?.id == it.id) PlayerModel.refreshLike(it)
+        App.main {
+            if (Api.setFavourite(it.id, !was)) return@main
+            // it didn't reach the server: the heart goes back to what the server has
+            if (isFav(it) != !was) return@main // pressed again meanwhile
+            set(it.id, was)
+            Scores.like(it.id, was)
+            if (PlayerModel.current?.id == it.id) PlayerModel.refreshLike(it)
+        }
+    }
 }
