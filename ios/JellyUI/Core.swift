@@ -233,7 +233,7 @@ enum Api {
         return url(path, q)
     }
 
-    static func request(_ path: String, query: [String: Any?] = [:], method: String = "GET", body: Any? = nil, quiet: Bool = false) async throws -> Data {
+    static func request(_ path: String, query: [String: Any?] = [:], method: String = "GET", body: Any? = nil, quiet: Bool = false, live: Bool = false) async throws -> Data {
         guard let u = url(path, query) else { throw ApiError(status: 0, message: "Bad address") }
         var r = URLRequest(url: u)
         r.httpMethod = method
@@ -246,8 +246,8 @@ enum Api {
         let data: Data, resp: URLResponse
         do { (data, resp) = try await session.data(for: r) } catch {
             Net.requestFailed(error)
-            // no connection: what the server said last time (saved below), if there is one
-            if method == "GET", let saved = Disk.read(Disk.answers, u) { return saved }
+            // no connection: what the server said last time (saved below), if there is one ("live": only an answer from now will do)
+            if method == "GET", !live, let saved = Disk.read(Disk.answers, u) { return saved }
             throw error
         }
         Net.requestWorked()
@@ -260,8 +260,8 @@ enum Api {
         return data
     }
 
-    static func get<T: Decodable>(_ path: String, _ query: [String: Any?] = [:], quiet: Bool = false) async throws -> T {
-        let d = try await request(path, query: fields(path, query), quiet: quiet)
+    static func get<T: Decodable>(_ path: String, _ query: [String: Any?] = [:], quiet: Bool = false, live: Bool = false) async throws -> T {
+        let d = try await request(path, query: fields(path, query), quiet: quiet, live: live)
         return try jellyDecoder.decode(T.self, from: d)
     }
 
@@ -348,10 +348,10 @@ enum Api {
 
     static var uid: String { Session.shared.userId ?? "" }
 
-    static func items(_ q: [String: Any?]) async throws -> [Item] {
+    static func items(_ q: [String: Any?], live: Bool = false) async throws -> [Item] {
         var q = q
         q["userId"] = uid
-        let r: ItemsResult = try await get("/Items", q)
+        let r: ItemsResult = try await get("/Items", q, live: live)
         return r.items
     }
     static func views() async throws -> [Item] {
@@ -372,8 +372,8 @@ enum Api {
     /// (RecursiveItemCount, nothing here reads it), which takes this server 3 to 7 seconds. The list address with the fields
     /// named answers the same in a tenth of a second.
     static let itemFields = "Overview,Genres,People,MediaSources,MediaStreams,Studios,Taglines,ProviderIds,RemoteTrailers,ChildCount,DateCreated,PremiereDate,Chapters,Trickplay,ExternalUrls,CanDelete,AlbumArtist,Path,PrimaryImageAspectRatio"
-    static func item(_ id: String) async throws -> Item {
-        let r: ItemsResult = try await get("/Items", itemQuery(id))
+    static func item(_ id: String, live: Bool = false) async throws -> Item {
+        let r: ItemsResult = try await get("/Items", itemQuery(id), live: live)
         guard let it = r.items.first else { throw ApiError(status: 404, message: "Removed from the library") }
         return it
     }

@@ -264,6 +264,9 @@ final class VideoModel {
             pos = ud.played == true ? 0 : Double(ud.playbackPositionTicks ?? 0) / 1e7
             favourite = it.isFavourite
             if !stale(dl.id) { extras(it) }
+        } else if let it = Api.savedItem(dl.id) { // no connection: the rest of what the server said last time, but not its place
+            favourite = it.isFavourite
+            if !stale(dl.id) { extras(it) }
         }
         if stale(dl.id) || gone { return }
         startSec = (duration > 0 && pos / duration > 0.95) ? 0 : pos
