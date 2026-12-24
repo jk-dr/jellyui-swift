@@ -1,5 +1,10 @@
 package app.monarth.android
 
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
@@ -122,7 +127,11 @@ object Insets {
     /** the floating tab bar above the system's own */
     val bar = 62.dp
     /** what covers a page's bottom: the tab bar, the system bar */
-    val foot: Dp get() = bar + bottom + 6.dp
+    val foot: Dp get() = (if (rail) 0.dp else bar) + bottom + 6.dp
+    /** a wide window: what the side rail (and a camera in its side) takes, and whether the rail is there in place of the tab bar */
+    var left by mutableStateOf(0.dp)
+    var right by mutableStateOf(0.dp)
+    var rail by mutableStateOf(false)
 }
 
 fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
@@ -146,7 +155,7 @@ fun RootView() {
             LaunchedEffect(Nav.tab) { if (Nav.tab !in visited) visited += Nav.tab }
             // Home, then out of the app: Android's back on a tab's first page
             BackHandler(Nav.tab != RootTab.home && Nav.path.isEmpty()) { Nav.tab = RootTab.home }
-            Box(Modifier.fillMaxSize().hazeSource(glass)) {
+            Box(Modifier.fillMaxSize().hazeSource(glass).padding(start = Insets.left, end = Insets.right)) {
                 for (t in RootTab.entries) if (t in visited || t == Nav.tab) key(t) {
                     // a tab in the back stays as it was (its place, its open pages) but is not drawn
                     val on = t == Nav.tab
@@ -155,9 +164,10 @@ fun RootView() {
                     }
                 }
             }
-            Column(Modifier.align(Alignment.BottomCenter).padding(bottom = Insets.bottom + 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (Insets.rail) Rail(Modifier.align(Alignment.CenterStart))
+            Column(Modifier.align(Alignment.BottomCenter).padding(start = Insets.left, end = Insets.right, bottom = Insets.bottom + 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 if (PlayerModel.current != null) Box(Modifier.widthIn(max = 640.dp).padding(bottom = 8.dp)) { MiniPlayer() }
-                TabBar()
+                if (!Insets.rail) TabBar()
             }
         }
         if (PlayerModel.showFull) NowPlaying()
@@ -184,13 +194,29 @@ private val tabs = listOf(Triple(RootTab.home, "Home", Icons.Rounded.Home), Trip
 @Composable
 private fun TabBar() {
     val shape = RoundedCornerShape(31.dp)
-    Row(Modifier.padding(horizontal = 20.dp).widthIn(max = 480.dp).fillMaxWidth().height(Insets.bar).glass(shape, Bg.copy(alpha = 0.35f)).padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.padding(horizontal = 20.dp).widthIn(max = if (LocalWide.current == Wide.compact) 480.dp else 420.dp).fillMaxWidth().height(Insets.bar).glass(shape, Bg.copy(alpha = 0.35f)).padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
         for ((t, name, icon) in tabs) {
             val on = Nav.tab == t
             val c = if (on) Pink else hex(0xDADADA)
             Column(Modifier.weight(1f).fillMaxSize().tap(label = name) { Nav.select(t) }.background(if (on) Color.White.copy(alpha = 0.10f) else Color.Transparent, RoundedCornerShape(27.dp)),
                 Arrangement.Center, Alignment.CenterHorizontally) { Sym(icon, 25, c); Txt(name, q(10.5f, c), lines = 1) }
         }
+    }
+}
+
+/** The tab bar of a wide window: the same four, down the left side, and the library switcher under them. */
+@Composable
+private fun Rail(modifier: Modifier) {
+    val shape = RoundedCornerShape(31.dp)
+    Column(modifier.padding(start = Insets.left - RAIL + 12.dp, top = Insets.top + 8.dp, bottom = Insets.bottom + 8.dp).width(84.dp).glass(shape, Bg.copy(alpha = 0.35f)).verticalScroll(rememberScrollState()).padding(4.dp), Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) {
+        for ((t, name, icon) in tabs) {
+            val on = Nav.tab == t
+            val c = if (on) Pink else hex(0xDADADA)
+            Column(Modifier.fillMaxWidth().height(62.dp).tap(label = name) { Nav.select(t) }.background(if (on) Color.White.copy(alpha = 0.10f) else Color.Transparent, RoundedCornerShape(27.dp)),
+                Arrangement.Center, Alignment.CenterHorizontally) { Sym(icon, 25, c); Txt(name, q(10.5f, c), lines = 1) }
+        }
+        Box(Modifier.padding(vertical = 4.dp).size(44.dp, 1.dp).background(Color.White.copy(alpha = 0.1f)))
+        LibrarySwitcher(if (Nav.tab == RootTab.home) RootTab.home else RootTab.libraries, rail = true)
     }
 }
 
@@ -236,17 +262,26 @@ private fun TabStack(tab: RootTab) {
         try { progress.collect { b -> e.p.snapTo(1f - 0.22f * b.progress) }; Nav.back() }
         catch (c: CancellationException) { scope.launch { e.p.animateTo(1f, tween(180)) }; throw c }
     }
+    // Settings in a wide window: its list stays on the left, its pages open beside it
+    val panes = tab == RootTab.settings && LocalWide.current == Wide.expanded
+    val (listW, gap) = split(0.36f, 320.dp, 400.dp); val all = pageWidth()
+    fun beside(e: Entry) = panes && e.route is Route.SettingsPage
+    val bare by remember { derivedStateOf { shown.none { it.route is Route.SettingsPage && !it.gone && it.p.value >= 1f } } }
     Box(Modifier.fillMaxSize()) {
         // the first page, then the pushed ones; only the top two are kept laid out, deeper ones keep their state
         val under = shown.size - 1
-        Layer(shown.getOrNull(0), under < 1) { holder.SaveableStateProvider("root") { CompositionLocalProvider(LocalRootPage provides true, LocalCloseOnPull provides null) { TabRoot(tab) } } }
+        Layer(if (panes) shown.firstOrNull { !beside(it) } else shown.getOrNull(0), under < 1) { holder.SaveableStateProvider("root") { CompositionLocalProvider(LocalRootPage provides true, LocalCloseOnPull provides null) {
+            Box(if (panes) Modifier.width(listW).fillMaxHeight() else Modifier.fillMaxSize()) { CompositionLocalProvider(LocalPageWidth provides if (panes) listW else LocalPageWidth.current) { TabRoot(tab) } }
+            // nothing chosen yet: the first of them
+            if (panes && bare) Box(Modifier.padding(start = listW + gap).fillMaxSize()) { CompositionLocalProvider(LocalPageWidth provides all - listW - gap) { SettingsPageScreen(SettingsPage.account) } }
+        } } }
         shown.forEachIndexed { i, e ->
             if (i >= shown.size - 2 || !e.p.isRunning && i >= shown.size - 2) key(e.key) {
-                PageMove(e) { Layer(shown.getOrNull(i + 1), i == under) { holder.SaveableStateProvider(e.key) {
-                    CompositionLocalProvider(LocalRootPage provides false, LocalCloseOnPull provides if (e.box != null) ({ if (path.lastOrNull() == e.route) Nav.back() }) else null) {
+                Box(Modifier.fillMaxSize().padding(start = if (beside(e)) listW + gap else 0.dp)) { PageMove(e) { Layer(shown.getOrNull(i + 1), i == under) { holder.SaveableStateProvider(e.key) {
+                    CompositionLocalProvider(LocalPageWidth provides if (beside(e)) all - listW - gap else LocalPageWidth.current, LocalRootPage provides false, LocalCloseOnPull provides if (e.box != null) ({ if (path.lastOrNull() == e.route) Nav.back() }) else null) {
                         Box(Modifier.fillMaxSize().background(Bg)) { Destination(e.route) }
                     }
-                } } }
+                } } } }
             }
         }
         TabHeader(tab)
@@ -277,7 +312,7 @@ private fun PageMove(e: Entry, content: @Composable () -> Unit) {
         if (r == null) { alpha = t.coerceIn(0f, 1f); val s = lerp(0.9f, 1f, t); scaleX = s; scaleY = s; translationX = size.width * (1 - s) / 2; translationY = size.height * (1 - s) / 2; return@graphicsLayer }
         val s = lerp(r.width / size.width, 1f, t)
         scaleX = s; scaleY = s
-        translationX = lerp(r.left, 0f, t); translationY = lerp(r.top, 0f, t)
+        translationX = lerp(r.left - Insets.left.toPx(), 0f, t); translationY = lerp(r.top, 0f, t)
         alpha = (t / 0.22f).coerceIn(0f, 1f)
         val h = lerp(r.height, size.height, t) / s; val rad = lerp(e.box.radius * density, 28f * density, t.coerceIn(0f, 1f)) / s
         clip = true
@@ -335,7 +370,8 @@ private fun TabHeader(tab: RootTab) {
     val path = Nav.paths.getValue(tab)
     val last = path.lastOrNull()
     // a library's own page is a place, not a step: no back button
-    val pushed = last != null && last !is Route.Library && !(tab == RootTab.libraries && path.size == 1 && last is Route.Photos)
+    val pushed = last != null && last !is Route.Library && !(tab == RootTab.libraries && path.size == 1 && last is Route.Photos) &&
+        !(Insets.rail && tab == RootTab.settings && path.size == 1 && last is Route.SettingsPage) // (its list is beside it)
     val tint = last?.let { Nav.tints[it] }
     Box(Modifier.fillMaxWidth().height(Insets.top + Insets.head).clipToBounds().background(Bg).pointerInput(Unit) { awaitEachGesture { awaitPointerEvent(PointerEventPass.Final).changes.forEach { it.consume() } } }) {
         if (tint != null) { PageTint(tint); Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Bg, Bg.copy(alpha = 0f))))) }
@@ -348,7 +384,7 @@ private fun TabHeader(tab: RootTab) {
                 Spacer(Modifier.weight(1f))
                 BellButton()
             }
-            if (tab == RootTab.home || tab == RootTab.libraries) Box(Modifier.align(Alignment.Center).padding(horizontal = if (pushed) 84.dp else 60.dp)) { LibrarySwitcher(tab) }
+            if (!Insets.rail && (tab == RootTab.home || tab == RootTab.libraries)) Box(Modifier.align(Alignment.Center).padding(horizontal = if (pushed) 84.dp else 60.dp)) { LibrarySwitcher(tab) }
         }
     }
 }
@@ -367,7 +403,7 @@ fun otherLibraries(): List<Item> = (Mem.stale<List<Item>>("views") ?: emptyList(
 
 /** The page's place in the middle of the header: a menu that switches library. */
 @Composable
-private fun LibrarySwitcher(tab: RootTab) {
+private fun LibrarySwitcher(tab: RootTab, rail: Boolean = false) {
     var open by remember { mutableStateOf(false) }
     var others by remember { mutableStateOf(emptyList<Item>()) }
     LaunchedEffect(Unit) {
@@ -380,7 +416,11 @@ private fun LibrarySwitcher(tab: RootTab) {
     val lib = if (tab == RootTab.libraries) Nav.lib else (path.lastOrNull { it is Route.Library } as? Route.Library)?.lib
     val home = tab == RootTab.home && lib == null
     Box {
-        Row(Modifier.tap { open = true }, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        if (rail) Column(Modifier.fillMaxWidth().height(70.dp).tap(label = "Choose a library") { open = true }.padding(horizontal = 4.dp), Arrangement.Center, Alignment.CenterHorizontally) {
+            Sym(if (other != null) libSymbol(other.collectionType) else lib?.icon ?: Icons.Rounded.VideoLibrary, 23, Pink)
+            Txt(if (home) "Browse" else other?.title ?: lib?.title ?: "Library", q(10.5f, Pink), Modifier.padding(top = 1.dp), 1)
+            Sym(Icons.Rounded.KeyboardArrowDown, 15, Pink.copy(alpha = 0.7f))
+        } else Row(Modifier.tap { open = true }, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             Txt(other?.title ?: lib?.title ?: "Home", q(19, Pink), Modifier.weight(1f, false).heavy(0.6f), 1)
             Sym(Icons.Rounded.KeyboardArrowDown, 16, Pink.copy(alpha = 0.7f))
         }

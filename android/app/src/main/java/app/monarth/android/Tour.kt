@@ -23,9 +23,12 @@ object Tour {
     /** tests on a phone without a graphics chip: plain panels, as the glass takes it seconds to draw */
     var plainGlass = false; private set
 
+    /** tests of folding phones, which the emulator is not: "table" or "book", as if half open there */
+    var fold: String? = null; private set
+
     fun read(i: Intent) {
         if (!BuildConfig.DEBUG) return
-        plainGlass = i.hasExtra("plain")
+        plainGlass = i.hasExtra("plain"); fold = i.getStringExtra("fold")
         route = i.getStringExtra("route"); server = i.getStringExtra("server"); user = i.getStringExtra("user") ?: ""; pass = i.getStringExtra("pass") ?: ""
         songs = i.getStringExtra("songs")?.split(",") ?: emptyList(); more = i.getStringExtra("more"); seek = i.getStringExtra("seek")?.toDoubleOrNull() ?: 0.0
     }

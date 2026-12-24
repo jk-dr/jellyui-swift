@@ -1,5 +1,8 @@
 package app.monarth.android
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
@@ -36,6 +39,9 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+
+/** where a sheet stands in a wide window: in the middle, or a panel along the right side (on a phone both come up from the bottom) */
+enum class SheetPlace { middle, side }
 
 /** Moves a Sheet: `close()` slides it away from wherever it is, then takes it off. */
 class SheetControl(private val scope: CoroutineScope, height: Float, private val dp: Float) {
@@ -84,20 +90,27 @@ class SheetControl(private val scope: CoroutineScope, height: Float, private val
  *  closes it, even while it is still sliding in (the slide simply turns round). `free` false: it can't be pulled or tapped away;
  *  `back` is what Android's back does instead of closing it. */
 @Composable
-fun Sheet(name: String, gone: () -> Unit, free: () -> Boolean = { true }, back: ((SheetControl) -> Unit)? = null, content: @Composable (SheetControl) -> Unit) {
-    val h = LocalWindowInfo.current.containerSize.height.toFloat()
-    val scope = rememberCoroutineScope()
+fun Sheet(name: String, gone: () -> Unit, free: () -> Boolean = { true }, back: ((SheetControl) -> Unit)? = null, place: SheetPlace = SheetPlace.middle, content: @Composable (SheetControl) -> Unit) {
     val density = LocalDensity.current.density
+    val wide = LocalWide.current != Wide.compact; val side = wide && place == SheetPlace.side
+    val fold = LocalFold.current?.takeIf { it.book }
+    // (a side panel goes out to the right: its width and the gap beside it)
+    val sideW = (fold?.let { LocalWindowInfo.current.containerSize.width / density - it.right.value - 24 } ?: 420f).coerceIn(300f, 420f)
+    val h = if (side) (sideW + 12 + Insets.right.value) * density else LocalWindowInfo.current.containerSize.height.toFloat()
+    val scope = rememberCoroutineScope()
     val c = remember { SheetControl(scope, h, density) }
     SideEffect { c.h = h; c.gone = gone; c.free = free }
     LaunchedEffect(Unit) { c.y.animateTo(0f, spring(0.9f, 273f, 1f)) }
     BackHandler { if (back != null) back(c) else c.close() }
-    Box(Modifier.fillMaxSize(), Alignment.BottomCenter) {
+    Box(Modifier.fillMaxSize(), if (side) Alignment.CenterEnd else if (wide) Alignment.Center else Alignment.BottomCenter) {
         Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = 0.5f * (1 - c.y.value / c.h).coerceIn(0f, 1f)) }.pointerInput(Unit) { detectTapGestures { if (c.free()) c.close() } })
-        Box(Modifier.padding(top = Insets.top + 8.dp).widthIn(max = 720.dp).fillMaxSize().graphicsLayer { translationY = c.y.value.coerceAtLeast(0f) }
+        val at = if (side) Modifier.padding(top = Insets.top + 8.dp, end = 12.dp + Insets.right, bottom = Insets.bottom + 8.dp).width(sideW.dp).fillMaxHeight()
+            else if (wide) Modifier.padding(start = fold?.right ?: 0.dp).padding(start = 12.dp, end = 12.dp, top = Insets.top + 16.dp, bottom = Insets.bottom + 16.dp).widthIn(max = 600.dp).heightIn(max = 860.dp).fillMaxSize()
+            else Modifier.padding(top = Insets.top + 8.dp).widthIn(max = 720.dp).fillMaxSize()
+        Box(at.graphicsLayer { c.y.value.coerceAtLeast(0f).let { if (side) translationX = it else translationY = it } }
             .semantics { paneTitle = name }
-            .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).background(Bg)
+            .clip(if (wide) RoundedCornerShape(28.dp) else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).background(Bg)
             .pointerInput(Unit) { detectTapGestures {} } // nothing falls through to the page behind
-            .draggable(rememberDraggableState { c.by(it) }, Orientation.Vertical, onDragStarted = { c.begin() }, onDragStopped = { c.letGo(it) })) { content(c) }
+            .draggable(rememberDraggableState { c.by(it) }, if (side) Orientation.Horizontal else Orientation.Vertical, onDragStarted = { c.begin() }, onDragStopped = { c.letGo(it) })) { content(c) }
     }
 }

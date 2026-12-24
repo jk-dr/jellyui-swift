@@ -260,10 +260,13 @@ private fun ActRow(label: String, danger: Boolean = false, disabled: Boolean = f
 @Composable
 private fun InfoRow(label: String, value: String) = SRow(label, Modifier.semantics(mergeDescendants = true) {}) { SelectionContainer(Modifier.widthIn(max = 230.dp)) { Txt(value, q(15, DimText, TextAlign.End)) } }
 
+/** the row of the page open beside the list, where both fit */
+@Composable private fun Modifier.beside(p: SettingsPage): Modifier = if (Insets.rail && ((Nav.paths.getValue(RootTab.settings).lastOrNull() as? Route.SettingsPage)?.page ?: SettingsPage.account) == p) background(Color.White.copy(alpha = 0.07f)) else this
+
 /** A row that opens another page of Settings. */
 @Composable
 private fun LinkRow(page: SettingsPage, label: String? = null, value: String? = null, icon: Boolean = true) =
-    Row(Modifier.rowTap(name = label ?: page.title, state = value) { Nav.go(Route.SettingsPage(page)) }.fillMaxWidth().heightIn(min = 54.dp).padding(start = 16.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.rowTap(name = label ?: page.title, state = value) { Nav.settings(page) }.beside(page).fillMaxWidth().heightIn(min = 54.dp).padding(start = 16.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         if (icon) { PageIcon(page); Spacer(Modifier.size(14.dp)) }
         Txt(label ?: page.title, q(16, INK), Modifier.weight(1f))
         if (value != null) Txt(value, q(15, DimText), Modifier.padding(start = 8.dp), 1)
@@ -288,9 +291,9 @@ fun SettingsScreen() {
         override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset { if (source == NestedScrollSource.UserInput && abs(available.y) > 2f) focus.clearFocus(); return Offset.Zero }
     } }
     Box(Modifier.nestedScroll(conn)) { Page {
-        item(key = "title") { Title("Settings") }
-        item(key = "search") { Box(Modifier.padding(horizontal = 20.dp).padding(top = 14.dp, bottom = 22.dp)) { SearchBox(q) { q = it } } }
-        item(key = "body") { Column(Modifier.padding(horizontal = 20.dp)) { if (q.isBlank()) Pages(songs) else Results(q) } }
+        item(key = "title") { Box(Modifier.limited()) { Title("Settings") } }
+        item(key = "search") { Box(Modifier.limited().padding(horizontal = 20.dp).padding(top = 14.dp, bottom = 22.dp)) { SearchBox(q) { q = it } } }
+        item(key = "body") { Column(Modifier.limited().padding(horizontal = 20.dp)) { if (q.isBlank()) Pages(songs) else Results(q) } }
     } }
 }
 
@@ -319,7 +322,7 @@ private fun Pages(songs: Long) {
     val name = Session.userName
     // who is signed in: opens the account page
     SGroup { row {
-        Row(Modifier.rowTap(name = "Account", state = name) { Nav.go(Route.SettingsPage(SettingsPage.account)) }.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 16.dp, bottom = 16.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+        Row(Modifier.rowTap(name = "Account", state = name) { Nav.settings(SettingsPage.account) }.beside(SettingsPage.account).fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 16.dp, bottom = 16.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
             Avatar(name, 56.dp)
             Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
                 Txt(name, q(20, hex(0xF2F2F2)), Modifier.heavy(0.4f), 1)
@@ -346,9 +349,9 @@ private fun Avatar(name: String, side: Dp) = Box(Modifier.size(side).background(
 
 @Composable
 fun SettingsPageScreen(page: SettingsPage) = Page {
-    item(key = "title") { Title(page.title) }
+    item(key = "title") { Box(Modifier.limited()) { Title(page.title) } }
     item(key = "body") {
-        Column(Modifier.padding(horizontal = 20.dp).padding(top = 18.dp)) {
+        Column(Modifier.limited().padding(horizontal = 20.dp).padding(top = 18.dp)) {
             when (page) {
                 SettingsPage.account -> AccountPage(); SettingsPage.home -> HomePage(); SettingsPage.playback -> PlaybackPage(); SettingsPage.subtitles -> SubtitlesPage(); SettingsPage.music -> MusicPage()
                 SettingsPage.downloads -> DownloadsPage(); SettingsPage.photos -> PhotosPage(); SettingsPage.storage -> StoragePage(); SettingsPage.about -> AboutPage()

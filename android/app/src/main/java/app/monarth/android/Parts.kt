@@ -78,7 +78,7 @@ fun OnShown(f: () -> Unit) {
 // MARK: - Sizes
 
 /** the width a page has */
-@Composable fun pageWidth(): Dp = LocalConfiguration.current.screenWidthDp.dp
+@Composable fun pageWidth(): Dp = LocalPageWidth.current.let { if (it == Dp.Unspecified) LocalConfiguration.current.screenWidthDp.dp else it }
 /** a column of songs: the page less its sides, so the next column shows at the edge (never wider than reads well) */
 @Composable fun songColumn(): Dp = minOf(pageWidth() - 56.dp, 460.dp)
 
