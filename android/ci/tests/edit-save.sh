@@ -7,15 +7,15 @@ SONG=50000000000000000000000000000144
 fresh
 launch edit-movie
 see "Change picture" 25
-tap_text "Title"; key MOVE_END; typed " Again"
+tap_text "Title"; sleep 2; key MOVE_END; typed " Again"; sleep 2
 keyboard_away
 reach "Year"
-tap_text "Year"; key MOVE_END; key DEL
+tap_text "Year"; sleep 2; key MOVE_END; key DEL
 keyboard_away
 tap_text "Save"
 see "The year needs four digits"
 shot wrong-year
-tap_text "Year"; key MOVE_END; typed "8"
+tap_text "Year"; sleep 2; key MOVE_END; typed "8"
 keyboard_away
 into "Add to genres" "Pirates"; shot genre-box
 keyboard_away
@@ -60,7 +60,7 @@ assert_no_crash
 
 launch edit-song
 see "Change picture" 25
-tap_text "Title"; key MOVE_END; typed " Live"
+tap_text "Title"; sleep 2; key MOVE_END; typed " Live"; sleep 2
 keyboard_away
 into "Add to artists" "Guest Pigeon"
 keyboard_away

@@ -64,6 +64,7 @@ for n in re.findall(r"<node [^>]*>", sys.stdin.read()):
     a = dict(re.findall(r"([\w-]+)=\"([^\"]*)\"", n))
     if sys.argv[1] in (html.unescape(a.get("text", "")), html.unescape(a.get("content-desc", ""))):
         x1, y1, x2, y2 = map(int, re.findall(r"-?\d+", a["bounds"]))
+        if x2 - x1 < 6 or y2 - y1 < 6: continue   # (scrolled out of view)
         print((x1 + x2) // 2, (y1 + y2) // 2)
         break' "$1" || true
 }

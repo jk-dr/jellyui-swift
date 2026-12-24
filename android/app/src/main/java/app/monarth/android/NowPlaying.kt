@@ -328,7 +328,7 @@ private suspend fun PointerInputScope.swipes(st: FullState) = awaitEachGesture {
     val sw = FullSwipe(st, at, zone)
     st.swipe = sw
     val vt = VelocityTracker().apply { addPosition(d.uptimeMillis, d.position) }
-    var t = Offset.Zero; var done = false; var rested = false; var past = 0L
+    var t = Offset.Zero; var done = false; var rested = false; var past = 0L; var moves = 0
     try {
         while (true) {
             // held still for a moment on the large cover: it is picked up
@@ -336,7 +336,13 @@ private suspend fun PointerInputScope.swipes(st: FullState) = awaitEachGesture {
             if (e == null) { rested = true; if (t.getDistance() <= 8) sw.rests(); continue }
             val c = e.changes.firstOrNull { it.id == d.id } ?: break
             past = c.uptimeMillis - d.uptimeMillis
-            if (!c.pressed) { val v = vt.calculateVelocity(); if (sw.taken) c.consume(); sw.end(t, Offset(v.x, v.y) / density); done = true; break }
+            if (!c.pressed) {
+                var v = vt.calculateVelocity().let { v -> Offset(v.x, v.y) / density }
+                // a busy phone may hear only of the finger's coming and going: a quick swipe is still one, by where it ended
+                if (moves < 2) { val to = (c.position - d.position) / density; if (to.getDistance() > 24) { t = to; v = to * (1000f / max(1L, past)); sw.move(t) } }
+                if (sw.taken) c.consume(); sw.end(t, v); done = true; break
+            }
+            moves++
             vt.addPosition(c.uptimeMillis, c.position)
             t = (c.position - d.position) / density
             sw.move(t)

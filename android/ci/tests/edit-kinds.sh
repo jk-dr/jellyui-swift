@@ -30,7 +30,7 @@ tap_like "Status, "
 sleep 1
 shot status
 tap_text "Unreleased"
-sleep 1
+sleep 3
 key BACK                     # something changed: asked first
 see "Discard your changes"
 shot discard
