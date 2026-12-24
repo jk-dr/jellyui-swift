@@ -90,7 +90,7 @@ private fun PrepRing(pct: Double, waiting: Boolean) {
         arc(PrepInk.track.copy(alpha = pulse?.value ?: 1f), 0f, 360f, 4.dp, 7.dp)
         turn?.let { arc(Color.White, it.value - 90, 49f, 1.5.dp, 3.dp, StrokeCap.Round) }
         if (full > 0) arc(PrepInk.blue, -90f, 360 * full, 4.dp, 7.dp, StrokeCap.Round)
-    }, Alignment.Center) { Txt("${pct.roundToInt()}%", q(42, PrepInk.ok).tabular, lines = 1) }
+    }, Alignment.Center) { Txt("${pct.roundToInt()}%", q(42, PrepInk.ok).tabular, Modifier.graphicsLayer { alpha = pulse?.value ?: 1f }, 1) }
 }
 
 /** One line of the checklist: a blue tick once done, a spinning ring on the step under way. */
@@ -137,10 +137,10 @@ fun PrepScreen(pb: VideoModel, onLeave: () -> Unit) {
                     // the web's wide layout: the poster on the left, the checklist beside it
                     val h = min(tall - 60.dp, 330.dp)
                     if (pb.poster != null) VPic(pb.poster, Modifier.size(h * 2 / 3, h), 14.dp)
-                    Column(Modifier.widthIn(max = 420.dp).weight(1f, false)) { Details(pb, st, pct, gate, client, gateEta(eta, pct, gate.open), anyway && waitSince > 0 && now - waitSince > 15_000, now - gateStart > 30_000, TextAlign.Start, onLeave) }
+                    Column(Modifier.widthIn(max = 420.dp).weight(1f, false)) { Details(pb, st, pct, gate, client, gateEta(eta, pct, gate.open), client == 0 && anyway && waitSince > 0 && now - waitSince > 15_000, elapsed > 30 && now - gateStart > 30_000, TextAlign.Start, onLeave) }
                 } else Column(Modifier.widthIn(max = 420.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                     PrepTitle(pb.title, Modifier.padding(bottom = 6.dp))
-                    Details(pb, st, pct, gate, client, gateEta(eta, pct, gate.open), anyway && waitSince > 0 && now - waitSince > 15_000, now - gateStart > 30_000, TextAlign.Center, onLeave)
+                    Details(pb, st, pct, gate, client, gateEta(eta, pct, gate.open), client == 0 && anyway && waitSince > 0 && now - waitSince > 15_000, elapsed > 30 && now - gateStart > 30_000, TextAlign.Center, onLeave)
                 }
             }
             Box(Modifier.padding(start = 16.dp, top = 12.dp).tap(action = onLeave).size(44.dp).background(Color.Black.copy(alpha = 0.45f), CircleShape).described("Back"), Alignment.Center) { Icon("back", 22) }

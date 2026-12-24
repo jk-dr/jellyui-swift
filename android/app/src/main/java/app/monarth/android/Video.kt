@@ -92,6 +92,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -119,7 +120,10 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -532,7 +536,7 @@ private fun BoxScope.Over(st: VideoStage, w: Dp) {
     var ep by remember { mutableStateOf<VEp?>(null) }
     val next = pb.next
     if (st.cardT != null && next != null) ep = next
-    AnimatedVisibility(st.cardT != null && next != null && calm && !st.locked, Modifier.align(Alignment.BottomEnd).padding(end = right, bottom = lift), fadeIn(tween(200)) + slideInHorizontally(spring(0.82f, 224f)) { it }, fadeOut(tween(250)) + slideOutHorizontally(tween(250)) { it }) {
+    AnimatedVisibility(st.cardT != null && next != null && calm, Modifier.align(Alignment.BottomEnd).padding(end = right, bottom = lift), fadeIn(tween(200)) + slideInHorizontally(spring(0.82f, 224f)) { it }, fadeOut(tween(250)) + slideOutHorizontally(tween(250)) { it }) {
         ep?.let { n -> VNextCard(n, st.cardLeft, st.cardTotal, { st.go(n.id, finished = true) }, { st.stayForCredits() }) }
     }
     AnimatedVisibility(st.hint, Modifier.align(Alignment.Center), fadeIn(tween(300)), fadeOut(tween(300))) { HintCard() }
@@ -575,7 +579,11 @@ private fun VideoSeek(st: VideoStage, active: Boolean) {
     var endsAt by remember { mutableStateOf(Prefs.bool("videoEndsAt")) }
     val at = { held ?: pos.doubleValue }
     Column {
-        BoxWithConstraints(Modifier.fillMaxWidth().height(32.dp).described("Position").pointerInput(st) {
+        BoxWithConstraints(Modifier.fillMaxWidth().height(32.dp).semantics {
+            contentDescription = "Position"
+            // (read without following it: a screen reader asks, it is not told thirty times a second)
+            if (total > 0) { progressBarRangeInfo = ProgressBarRangeInfo(Snapshot.withoutReadObservation { at() / total }.toFloat().coerceIn(0f, 1f), 0f..1f); setProgress { f -> st.seekTo(f * total); true } }
+        }.pointerInput(st) {
             awaitEachGesture {
                 val d = awaitFirstDown(); d.consume()
                 if (len <= 0) return@awaitEachGesture // no known length, nothing to scrub to

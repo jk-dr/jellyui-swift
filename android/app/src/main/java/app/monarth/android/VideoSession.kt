@@ -76,7 +76,8 @@ class VideoSession(private val activity: ComponentActivity, private val stage: V
         val g = Guarded(p)
         val s = session
         if (s != null) s.player = g
-        else session = MediaSession.Builder(activity.applicationContext, g).setId("video").setSessionActivity(open).build().also { notes.setMediaSessionToken(it.platformToken) }
+        // (its own name each time: the last film's may still be fading out)
+        else session = MediaSession.Builder(activity.applicationContext, g).setId("video-${System.nanoTime()}").setSessionActivity(open).build().also { notes.setMediaSessionToken(it.platformToken) }
         notes.setPlayer(g)
     }
 

@@ -593,5 +593,5 @@ class VideoStage(val pb: VideoModel, private val activity: ComponentActivity, pr
     fun showUnlock() { unlockShown = true; unlockJob?.cancel(); unlockJob = scope.launch { delay(3000); unlockShown = false } }
 
     /** Android's back: out of what is open first */
-    fun back() { if (locked) showUnlock() else if (hint) hint = false else if (tray != null) closeTray() else exit() }
+    fun back() { if (playErr.isNotEmpty()) exit() else if (locked) showUnlock() else if (hint) hint = false else if (tray != null) closeTray() else exit() }
 }
