@@ -182,9 +182,8 @@ fun PhotoViewer(show: PhotoShow, close: () -> Unit) {
     SystemBars(chrome || leaving, chrome || leaving)
     // pictures turn with the phone, whatever the rest of the app does
     DisposableEffect(activity) {
-        val was = activity?.requestedOrientation
         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER
-        onDispose { if (was != null) activity.requestedOrientation = was }
+        onDispose { activity?.let(::upright) }
     }
     LaunchedEffect(index) { DebugLog.log("photos", "at ${index + 1} of ${list.size}"); info = null; if (index > list.size - 20) App.main { show.feed.more() } }
     LaunchedEffect(slide, index, Settings.slideDelay, Nav.play == null) {
@@ -195,7 +194,7 @@ fun PhotoViewer(show: PhotoShow, close: () -> Unit) {
 
     val glass = rememberGlass()
     val c = LocalConfiguration.current
-    val wide = c.screenWidthDp > c.screenHeightDp
+    val wide = c.screenWidthDp > c.screenHeightDp && LocalWide.current == Wide.compact // (a phone on its side)
     CompositionLocalProvider(LocalGlass provides glass) {
         Box(Modifier.fillMaxSize().onSizeChanged { view = it.toSize() }.pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }.then(if (slide) Modifier.keepScreenOn() else Modifier)) {
             Box(Modifier.fillMaxSize().hazeSource(glass)) {

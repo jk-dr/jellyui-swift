@@ -119,7 +119,7 @@ fun LoginView() {
     } }
     LaunchedEffect(Unit) { if (step == 1 && serverName.isEmpty()) attempt { Api.probe(Session.server) }?.let { serverName = it } }
 
-    Box(Modifier.fillMaxSize().background(Bg).background(Brush.radialGradient(listOf(Pink.copy(alpha = 0.10f), Color.Transparent), Offset(560f, 0f), 1400f)).systemBarsPadding().imePadding(), Alignment.Center) {
+    Box(Modifier.fillMaxSize().background(Bg).background(Brush.radialGradient(listOf(Pink.copy(alpha = 0.10f), Color.Transparent), Offset(if (LocalWide.current == Wide.compact) 560f else androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width / 2f, 0f), 1400f)).systemBarsPadding().imePadding(), Alignment.Center) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 14.dp).widthIn(max = 460.dp).background(hex(0x121214), RoundedCornerShape(41.dp)).border(1.dp, Color.White.copy(alpha = 0.05f), RoundedCornerShape(41.dp)).padding(16.dp)) {
             Row(Modifier.padding(start = 10.dp, top = 10.dp, bottom = 22.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                 Image(painterResource(R.drawable.logo), null, Modifier.size(30.dp)); Txt("Monarth", lato(24, Pink))

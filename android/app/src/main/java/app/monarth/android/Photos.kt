@@ -1,5 +1,6 @@
 package app.monarth.android
 
+import androidx.compose.runtime.SideEffect
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -176,6 +177,19 @@ fun PhotosScreen(id: String, /** the library's own page, not a folder in it */ r
         val feed = s.feeds[s.mode]
         val rows = remember(feed?.items, feed?.sections, across) { feed?.let { photoRows(it, across) } ?: emptyList() }
         val nowRows by rememberUpdatedState(rows); val nowAcross by rememberUpdatedState(across)
+
+        // the window became wider or narrower: the photo at the top stays at the top
+        val before = remember { arrayOf(wide to rows) }
+        SideEffect {
+            val (w, old) = before[0]; before[0] = wide to rows
+            if (w == wide) return@SideEffect
+            val v = list.layoutInfo.visibleItemsInfo.firstOrNull { (it.key as? String)?.startsWith("r|") == true } ?: return@SideEffect
+            val i = old.indexOfFirst { it.key == v.key }
+            if (i <= 0 || list.firstVisibleItemIndex < v.index - i) return@SideEffect
+            val top = (old[i] as PhotoRow.Pics).items[0].id
+            val to = rows.indexOfFirst { r -> r is PhotoRow.Pics && r.items.any { it.id == top } }
+            if (to >= 0) list.requestScrollToItem(v.index - i + to)
+        }
 
         // the next page, asked for near the end
         if (feed != null) LaunchedEffect(feed) {

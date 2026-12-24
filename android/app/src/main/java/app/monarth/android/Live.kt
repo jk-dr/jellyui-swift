@@ -1,5 +1,7 @@
 package app.monarth.android
 
+import androidx.compose.ui.unit.Dp
+import androidx.compose.foundation.lazy.rememberLazyListState
 import android.text.format.DateFormat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -98,13 +100,17 @@ fun LiveScreen() {
     val recList = remember(byId, recents) { recents.mapNotNull { byId[it] } }
     val root = LocalRootPage.current
 
+    val place = rememberLazyListState()
     BoxWithConstraints {
         val wide = maxWidth
         val across = maxOf(1, ((wide - 32.dp + 12.dp) / 232.dp).toInt())
         val pages = maxOf(1, (list.size + LPAGE - 1) / LPAGE); val cur = minOf(pageNo, pages)
         val rows = remember(list, cur, across) { list.drop((cur - 1) * LPAGE).take(LPAGE).chunked(across) }
         val favList = chans.filter(isFav)
-        Page(refresh = { load() }) {
+        // (a wide window's cards fill the row; a phone's keep their size)
+        val cardW = if (LocalWide.current == Wide.compact) 220.dp else (wide - 32.dp - 12.dp * (across - 1)) / across
+        KeepPlace(place, across, 3 + if (toks.isNotEmpty()) 0 else if (recList.isEmpty()) 2 else 4)
+        Page(refresh = { load() }, state = place) {
             item(key = "top") { Column { LibraryRoom(root); FilterField(filter) { filter = it; pageNo = 1 } } }
             if (chans.isEmpty()) {
                 item(key = "none") {
@@ -122,7 +128,7 @@ fun LiveScreen() {
             item(key = "all-h") { Column { H2(if (toks.isEmpty()) "All channels · ${chans.size}" else "Channels · ${list.size}"); Pager(cur, pages, wide) { pageNo = it } } }
             if (rows.isEmpty()) item(key = "nomatch") { Txt("No channels match", q(16, DimText, TextAlign.Center), Modifier.fillMaxWidth().padding(top = 30.dp)) }
             itemsIndexed(rows, key = { _, r -> "c-" + r.first().id }, contentType = { _, _ -> "channels" }) { _, r ->
-                Row(Modifier.padding(horizontal = 16.dp).padding(top = 12.dp), Arrangement.spacedBy(12.dp)) { r.forEach { c -> ChannelCard(c, isFav(c), now, ::toggle, ::open) } }
+                Row(Modifier.padding(horizontal = 16.dp).padding(top = 12.dp), Arrangement.spacedBy(12.dp)) { r.forEach { c -> ChannelCard(c, isFav(c), now, ::toggle, ::open, cardW) } }
             }
         }
     }
@@ -136,7 +142,7 @@ private fun ChannelRow(l: List<Item>, now: Long, isFav: (Item) -> Boolean, toggl
 @Composable
 private fun FilterField(v: String, change: (String) -> Unit) {
     val focus = LocalFocusManager.current
-    BasicTextField(v, change, Modifier.padding(horizontal = 16.dp).padding(top = 10.dp).fillMaxWidth().called("Filter channels"), textStyle = q(16, Pink), singleLine = true, cursorBrush = SolidColor(Pink),
+    BasicTextField(v, change, Modifier.atMost(560.dp).padding(horizontal = 16.dp).padding(top = 10.dp).fillMaxWidth().called("Filter channels"), textStyle = q(16, Pink), singleLine = true, cursorBrush = SolidColor(Pink),
         keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Search), keyboardActions = KeyboardActions { focus.clearFocus() },
         decorationBox = { field ->
             Box(Modifier.background(SurfaceHi, CircleShape).height(42.dp).padding(horizontal = 18.dp), Alignment.CenterStart) { if (v.isEmpty()) Txt("Filter channels (e.g. uk bbc)", q(16, hex(0x6F6262)), lines = 1); field() }
@@ -145,7 +151,7 @@ private fun FilterField(v: String, change: (String) -> Unit) {
 
 /** A channel: its number large on a dark panel with a LIVE tag, then its name, what is on, the times and how far it is. */
 @Composable
-private fun ChannelCard(c: Item, fav: Boolean, now: Long, onFav: (Item) -> Unit, onOpen: (Item) -> Unit) = Box(Modifier.width(220.dp)) {
+private fun ChannelCard(c: Item, fav: Boolean, now: Long, onFav: (Item) -> Unit, onOpen: (Item) -> Unit, width: Dp = 220.dp) = Box(Modifier.width(width)) {
     val p = c.currentProgram
     val s = remember(p) { isoDate(p?.startDate) }; val e = remember(p) { isoDate(p?.endDate) }
     val on = s != null && e != null && e > s

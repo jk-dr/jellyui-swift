@@ -157,7 +157,7 @@ fun split(part: Float = 0.4f, min: Dp = 300.dp, max: Dp = 420.dp): Pair<Dp, Dp> 
 fun Panes(bg: Color = Bg, side: @Composable ColumnScope.() -> Unit, content: @Composable () -> Unit) {
     val two = LocalWide.current == Wide.expanded
     val all = pageWidth(); val (left, gap) = if (two) split() else 0.dp to 0.dp
-    Row(Modifier.fillMaxSize().background(bg)) {
+    Row(if (two) Modifier.fillMaxSize().background(bg) else Modifier.fillMaxSize()) {
         if (two) CompositionLocalProvider(LocalPageWidth provides left) {
             Column(Modifier.width(left).fillMaxHeight().verticalScroll(rememberScrollState()).padding(top = Insets.top + Insets.head, bottom = Insets.foot + 16.dp + if (PlayerModel.current != null) Insets.mini else 0.dp), content = side)
         }

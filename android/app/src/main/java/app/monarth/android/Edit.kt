@@ -499,7 +499,7 @@ private fun FindPicture(id: String, shape: Float, gone: () -> Unit, pick: (Found
                 Txt("Choose a picture", q(20, hex(0xF2F2F2)), Modifier.weight(1f).heavy(0.5f))
                 Box(Modifier.tap { c.close() }.height(42.dp), Alignment.Center) { Txt("Cancel", q(16, MidText)) }
             }
-            LazyVerticalGrid(GridCells.Fixed(if (shape > 1) 2 else 3), Modifier.fillMaxSize().nestedScroll(c.scroll), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 20.dp + Insets.bottom),
+            LazyVerticalGrid(GridCells.Fixed((if (shape > 1) 2 else 3) + if (LocalWide.current == Wide.compact) 0 else 1), Modifier.fillMaxSize().nestedScroll(c.scroll), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 20.dp + Insets.bottom),
                 horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val f = found
                 val tile = Modifier.fillMaxWidth().aspectRatio(shape).clip(RoundedCornerShape(10.dp)).background(hex(0x18181C))

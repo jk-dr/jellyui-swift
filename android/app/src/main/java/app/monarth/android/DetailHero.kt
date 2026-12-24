@@ -57,8 +57,8 @@ private val YT = Regex("(?:v=|youtu\\.be/|embed/)([A-Za-z0-9_-]{11})")
 fun ytId(trailer: String?): String? = trailer?.let { YT.find(it)?.groupValues?.get(1) }
 
 @Composable
-fun DetailHero(poster: String?, title: String, preview: Pair<String, Double>?, trailer: String?, onTap: () -> Unit) =
-    Box(Modifier.padding(top = 12.dp).fillMaxWidth().aspectRatio(16f / 9).clipToBounds(), Alignment.Center) {
+fun DetailHero(poster: String?, title: String, preview: Pair<String, Double>?, trailer: String?, modifier: Modifier = Modifier, onTap: () -> Unit) =
+    Box(Modifier.padding(top = 12.dp).fillMaxWidth().aspectRatio(16f / 9).then(modifier).clipToBounds(), Alignment.Center) {
         // nothing plays under another page, the player, or in a tab in the back
         val seen = !LocalStill.current && Nav.play == null
         // the poster's colours, blurred, while the video loads (and behind a trailer's letterbox)

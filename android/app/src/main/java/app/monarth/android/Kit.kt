@@ -403,8 +403,8 @@ fun <T> SegmentedBar(options: List<Triple<T, String, Int?>>, value: T, modifier:
     }
 
 /** How many posters across: three on a phone, more on a tablet or an unfolded phone. Width of each with 16 at the sides, 12 between. */
-class Grid3(total: Dp, min: Dp = 150.dp) {
-    val n: Int = if (total < 600.dp) 3 else ((total - 32.dp + 12.dp) / (min + 12.dp)).toInt().coerceAtLeast(4)
+class Grid3(total: Dp, min: Dp = 124.dp) {
+    val n: Int = if (total < 576.dp) 3 else ((total - 32.dp + 12.dp) / (min + 12.dp)).toInt().coerceAtLeast(4)
     val width: Dp = (total - 32.dp - 12.dp * (n - 1)) / n
 }
 

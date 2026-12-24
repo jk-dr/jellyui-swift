@@ -338,6 +338,7 @@ fun DownloadsScreen() {
     // (the lists only change when a download starts, ends or fails)
     val lists by remember { derivedStateOf { DownloadLists(VideoDownloads.all) } }
     LaunchedEffect(Unit) { VideoDownloads.sync() }
+    val n = rowsAcross()
     Page(refresh = { VideoDownloads.sync() }) {
         item(key = "top") { Column { LibraryRoom(root); Summary(lists) } }
         if (lists.empty) item(key = "none") {
@@ -349,7 +350,7 @@ fun DownloadsScreen() {
         }
         for ((name, l) in lists.groups) {
             item(key = "h-$name", contentType = "head") { Txt(name, q(20, Pink, shadow = HEAD_SHADOW), Modifier.animateItem().padding(horizontal = 28.dp).padding(top = 28.dp, bottom = 6.dp)) }
-            items(l, key = { it.id }, contentType = { "row" }) { e -> Box(Modifier.animateItem()) { DownloadRow(e) } }
+            items(l.chunked(n), key = { it.first().id }, contentType = { "row" }) { r -> Box(Modifier.animateItem()) { SideBySide(r, n, { it.id }) { DownloadRow(it) } } }
         }
     }
 }

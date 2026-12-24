@@ -655,52 +655,61 @@ fun ListScreen(id: String, kind: ListKind) {
     OnDeleted { m.drop(it) }
     OnItemEdited { e -> m.change(e); if (e.id == m.head?.id) m.load() }
     val head = m.head
-    val width = pageWidth()
+    val width = if (LocalWide.current == Wide.expanded) split().first else pageWidth()
     val artW = if (kind == ListKind.artist) minOf(220.dp, width - 32.dp) else minOf(width * 0.7f, 340.dp)
     val art = RoundedCornerShape(if (kind == ListKind.artist) artW / 2 else 12.dp)
     val favPage = id == "favourites" || head != null && isFavouritesList(head)
     val songs = m.songs
     val keys = remember(songs) { rowKeys(songs) }
 
-    Page(bg = if (favPage) hex(0x170B0F) else Bg) {
+    // the cover, the name and the buttons: over the songs, or in a wide window beside them
+    val two = LocalWide.current == Wide.expanded
+    val top = @Composable { if (head != null) {
+        Column(Modifier.limited(560.dp).padding(horizontal = 16.dp).padding(top = 60.dp)) {
+            if (favPage) {} // the Favourites page has no picture: the title comes first
+            else if (m.mix) MixStrip(songs) { PlayerModel.play(songs, it) }
+            else {
+                val big = Pic.poster(head, 700)
+                // the tile's own copy of the cover stays up until the sharper one is in
+                if (big != null) Pic_(big, Modifier.align(Alignment.CenterHorizontally).size(artW).clip(art), 0.dp, low = Pic.poster(head, 320))
+                else Box(Modifier.align(Alignment.CenterHorizontally).size(artW).background(SurfaceHi, art), Alignment.Center) { Txt(head.title.take(1).uppercase(), q(artW.value * 0.3f, hex(0x5A5A62))) }
+            }
+            ListTitle(head.title)
+            Row(Modifier.padding(top = 12.dp), Arrangement.spacedBy(10.dp)) {
+                PlayWide(songs.isNotEmpty(), Modifier.weight(1f)) { PlayerModel.play(songs, 0) }
+                if (kind == ListKind.artist) {
+                    RoundBtn("Add all to queue", songs.isNotEmpty(), { PlayerModel.addToQueue(songs) }) { Icon("queueAdd", 20, Pink) }
+                    AddToPlaylist(songs.map { it.id })
+                    RoundBtn("Start radio", true, { App.main { Plugin.startRadio(id) } }) { Sym(Icons.Rounded.Refresh, 22, Pink) }
+                } else {
+                    val fav = m.fav ?: head.isFavourite
+                    ListMenu(songs, if (kind == ListKind.album) fav else null, if (kind == ListKind.album && head.type == "MusicAlbum") head.id else null) { m.toggleFav(head, fav) }
+                }
+            }
+        }
+    } }
+    // the same while nothing is in yet: the tile's own cover and name
+    val coming = @Composable {
+        val seed = remember { Nav.seeds[when (kind) { ListKind.album -> Route.Album(id); ListKind.playlist -> Route.Playlist(id); ListKind.artist -> Route.Artist(id) }] }
+        Column(Modifier.limited(560.dp).padding(horizontal = 16.dp).padding(top = 60.dp)) {
+            if (!m.mix) { if (seed?.img != null) Pic_(seed.img, Modifier.align(Alignment.CenterHorizontally).size(artW).clip(art), 0.dp) else if (m.ready) Skeleton(Modifier.align(Alignment.CenterHorizontally).size(artW), if (kind == ListKind.artist) artW / 2 else 12.dp) }
+            if (seed != null) ListTitle(seed.title) else if (m.ready) Skeleton(Modifier.padding(top = 18.dp).size(200.dp, 26.dp), 8.dp)
+            if (m.ready) Row(Modifier.padding(top = 12.dp), Arrangement.spacedBy(10.dp)) { Skeleton(Modifier.weight(1f).height(44.dp), 22.dp); Skeleton(Modifier.size(44.dp), 22.dp) }
+        }
+    }
+    val paper = if (favPage) hex(0x170B0F) else Bg
+
+    Panes(paper, { if (head != null) top() else if (m.loading) coming() }) { Page(bg = paper) {
         if (head == null) item("wait") {
             // nothing in yet: the tile's cover and name in their places when it was opened from one, grey blocks for the rest,
             // then the error box after 5 s or a failure
             if (m.loading || m.error) LoadGate(m.error, { m.load() }) {
-                val seed = remember { Nav.seeds[when (kind) { ListKind.album -> Route.Album(id); ListKind.playlist -> Route.Playlist(id); ListKind.artist -> Route.Artist(id) }] }
                 Column {
-                    Column(Modifier.padding(horizontal = 16.dp).padding(top = 60.dp)) {
-                        if (!m.mix) { if (seed?.img != null) Pic_(seed.img, Modifier.align(Alignment.CenterHorizontally).size(artW).clip(art), 0.dp) else if (m.ready) Skeleton(Modifier.align(Alignment.CenterHorizontally).size(artW), if (kind == ListKind.artist) artW / 2 else 12.dp) }
-                        if (seed != null) ListTitle(seed.title) else if (m.ready) Skeleton(Modifier.padding(top = 18.dp).size(200.dp, 26.dp), 8.dp)
-                        if (m.ready) Row(Modifier.padding(top = 12.dp), Arrangement.spacedBy(10.dp)) { Skeleton(Modifier.weight(1f).height(44.dp), 22.dp); Skeleton(Modifier.size(44.dp), 22.dp) }
-                    }
+                    if (!two) coming()
                     if (m.ready) SongColumnSkeleton(Modifier.padding(top = 24.dp))
                 }
             }
-        } else item("head") {
-            Column(Modifier.padding(horizontal = 16.dp).padding(top = 60.dp)) {
-                if (favPage) {} // the Favourites page has no picture: the title comes first
-                else if (m.mix) MixStrip(songs) { PlayerModel.play(songs, it) }
-                else {
-                    val big = Pic.poster(head, 700)
-                    // the tile's own copy of the cover stays up until the sharper one is in
-                    if (big != null) Pic_(big, Modifier.align(Alignment.CenterHorizontally).size(artW).clip(art), 0.dp, low = Pic.poster(head, 320))
-                    else Box(Modifier.align(Alignment.CenterHorizontally).size(artW).background(SurfaceHi, art), Alignment.Center) { Txt(head.title.take(1).uppercase(), q(artW.value * 0.3f, hex(0x5A5A62))) }
-                }
-                ListTitle(head.title)
-                Row(Modifier.padding(top = 12.dp), Arrangement.spacedBy(10.dp)) {
-                    PlayWide(songs.isNotEmpty(), Modifier.weight(1f)) { PlayerModel.play(songs, 0) }
-                    if (kind == ListKind.artist) {
-                        RoundBtn("Add all to queue", songs.isNotEmpty(), { PlayerModel.addToQueue(songs) }) { Icon("queueAdd", 20, Pink) }
-                        AddToPlaylist(songs.map { it.id })
-                        RoundBtn("Start radio", true, { App.main { Plugin.startRadio(id) } }) { Sym(Icons.Rounded.Refresh, 22, Pink) }
-                    } else {
-                        val fav = m.fav ?: head.isFavourite
-                        ListMenu(songs, if (kind == ListKind.album) fav else null, if (kind == ListKind.album && head.type == "MusicAlbum") head.id else null) { m.toggleFav(head, fav) }
-                    }
-                }
-            }
-        }
+        } else item("head") { if (!two) top() }
         if (kind == ListKind.artist && m.albums.isNotEmpty()) {
             item("albums-head") { HomeHeader("Albums", 30.dp) }
             item("albums") { Box(Modifier.padding(top = 19.dp)) { HRow(musicTileHeight(), pad = 28.dp) { items(m.albums, { it.id }) { MusicTile(it) } } } }
@@ -719,7 +728,7 @@ fun ListScreen(id: String, kind: ListKind) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { Skeleton(Modifier.size(if (i == 0) 160.dp else 120.dp, 14.dp), 5.dp); Skeleton(Modifier.size(if (i == 0) 100.dp else 80.dp, 11.dp), 5.dp) }
             } }
         }
-    }
+    } }
 }
 
 @Composable fun ArtistScreen(id: String) = ListScreen(id, ListKind.artist)
