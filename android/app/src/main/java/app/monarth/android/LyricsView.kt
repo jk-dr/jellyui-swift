@@ -2,8 +2,6 @@ package app.monarth.android
 
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
-import android.os.Build
-import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Shader
@@ -98,7 +96,7 @@ private class Letter(val start: Int, val end: Int, val x: Float, val peak: Doubl
 /** The laid-out words of a line (or its backing vocals). */
 class RowText(private val words: List<LyricWord>?, plain: String, width: Int, val size: Float, gap: Float, face: android.graphics.Typeface?) {
     private val text: String = words?.joinToString("") { it.w } ?: plain
-    private val paint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG).apply {
+    private val paint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
         typeface = face; textSize = size; hinting = Paint.HINTING_OFF
         fontFeatureSettings = "'liga' 0, 'clig' 0" // f and i (or l) stay two letters: joined into one shape they would light and jump as one
     }
@@ -127,7 +125,7 @@ class RowText(private val words: List<LyricWord>?, plain: String, width: Int, va
                 val part = if (s == a && e == b || w.pt != null) w else w.copy(t = w.t + whole * (s - a) / n, e = w.t + whole * (e - a) / n)
                 val dur = maxOf(0.05, part.end - part.t)
                 val sweep = Sweep(part, W, dur) { k -> if (a + k <= s) 0.0 else if (a + k >= e) W else abs(x(a + k) - x0).toDouble() }
-                val letters = if (!isJumpy(part) || 'l' in Tour.without) null else buildList<Letter> {
+                val letters = if (!isJumpy(part)) null else buildList<Letter> {
                     val it = BreakIterator.getCharacterInstance(); it.setText(text.substring(s, e))
                     var p = it.first(); var q = it.next()
                     while (q != BreakIterator.DONE) {
@@ -152,11 +150,11 @@ class RowText(private val words: List<LyricWord>?, plain: String, width: Int, va
         val g = soft.takeIf { softFor == k } ?: run {
             val a1 = lit ushr 24; val a0 = unlit ushr 24
             fun at(u: Float): Int { val m = 1 - u * u * (3 - 2 * u); return ((a0 + (a1 - a0) * m).roundToInt() shl 24) or (lit and 0xFFFFFF) }
-            val n = if ('3' in Tour.without) 2 else if ('5' in Tour.without) 4 else 8
-            (if ('b' in Tour.without) BitmapShader(Bitmap.createBitmap(IntArray(STRIP) { at(it / (STRIP - 1f)) }, STRIP, 1, Bitmap.Config.ARGB_8888), Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).also { if (Build.VERSION.SDK_INT >= 33) it.filterMode = BitmapShader.FILTER_MODE_LINEAR }
-            else LinearGradient(0f, 0f, edge, 0f, IntArray(n + 1) { at(it / n.toFloat()) }, FloatArray(n + 1) { it / n.toFloat() }, Shader.TileMode.CLAMP)).also { soft = it; softFor = k }
+            // from a strip of the shades, not a gradient of many steps: that made a program for the graphics chip so big that some drivers
+            // (the emulator's) died of it. It is also less work
+            BitmapShader(Bitmap.createBitmap(IntArray(STRIP) { at(it / (STRIP - 1f)) }, STRIP, 1, Bitmap.Config.ARGB_8888), Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).also { soft = it; softFor = k }
         }
-        if ('b' in Tour.without) { move.setScale(edge / STRIP, 1f); move.postTranslate(mid - edge / 2, 0f) } else move.setTranslate(mid - edge / 2, 0f); g.setLocalMatrix(move)
+        move.setScale(edge / STRIP, 1f); move.postTranslate(mid - edge / 2, 0f); g.setLocalMatrix(move)
         return g
     }
 
@@ -173,7 +171,7 @@ class RowText(private val words: List<LyricWord>?, plain: String, width: Int, va
             // the middle of the soft edge, from the word's left: crosses the word while it is sung (through its syllables' times)
             val mid = p.sweep.mid(rel, edge.toDouble())
             val x0 = p.left + mid - edge / 2; val x1 = x0 + edge
-            if (x1 <= p.left) fill(p, unlit, null) else if (x0 >= p.right) fill(p, lit, null) else fill(p, lit, if ('g' in Tour.without) null else light(lit, unlit, (p.left + mid).toFloat()))
+            if (x1 <= p.left) fill(p, unlit, null) else if (x0 >= p.right) fill(p, lit, null) else fill(p, lit, light(lit, unlit, (p.left + mid).toFloat()))
             val ls = p.letters
             if (ls != null && rel > -0.45 && rel < dur + 0.45) {
                 val up = jumpHeight(ls.size, dur) * size
@@ -191,7 +189,7 @@ class RowText(private val words: List<LyricWord>?, plain: String, width: Int, va
      *  word) it is drawn where it is asked to be. */
     private inline fun lifted(c: android.graphics.Canvas, p: Piece, f: () -> Unit) {
         val mx = (p.left + p.right) / 2
-        c.save(); if ('t' !in Tour.without) { c.translate(0f, -mx * TILT); c.skew(0f, TILT) }; f(); c.restore()
+        c.save(); c.translate(0f, -mx * TILT); c.skew(0f, TILT); f(); c.restore()
     }
     private companion object { const val TILT = 0.0006f; const val STRIP = 64 }
 }

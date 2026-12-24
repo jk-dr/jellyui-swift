@@ -27,12 +27,9 @@ object Tour {
     /** tests of folding phones, which the emulator is not: "table" or "book", as if half open there */
     var fold: String? = null; private set
 
-    /** leaves parts of the lyrics' drawing out, to find what a graphics driver can't take: t the tilt, g the soft edge, l the letters */
-    var without = ""; private set
-
     fun read(i: Intent) {
         if (!BuildConfig.DEBUG) return
-        plainGlass = i.hasExtra("plain"); without = i.getStringExtra("without") ?: ""; fold = i.getStringExtra("fold")
+        plainGlass = i.hasExtra("plain"); fold = i.getStringExtra("fold")
         route = i.getStringExtra("route"); server = i.getStringExtra("server"); user = i.getStringExtra("user") ?: ""; pass = i.getStringExtra("pass") ?: ""
         songs = i.getStringExtra("songs")?.split(",") ?: emptyList(); more = i.getStringExtra("more"); seek = i.getStringExtra("seek")?.toDoubleOrNull() ?: 0.0; show = i.getStringExtra("show")
     }
