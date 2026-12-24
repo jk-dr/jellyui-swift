@@ -5,6 +5,7 @@
 . "$(dirname "$0")/../full.sh"
 fresh
 full 5 4 9 3 1 2 6 11 12 13 14
+key MEDIA_PAUSE; sleep 1                                 # (a slow phone takes longer over this than the song lasts)
 tap $QUEUE; sleep 2
 shot small
 swipe 1030 1100 1030 150 250; sleep 3

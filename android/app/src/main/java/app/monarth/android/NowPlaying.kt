@@ -338,8 +338,10 @@ private suspend fun PointerInputScope.swipes(st: FullState) = awaitEachGesture {
             past = c.uptimeMillis - d.uptimeMillis
             if (!c.pressed) {
                 var v = vt.calculateVelocity().let { v -> Offset(v.x, v.y) / density }
-                // a busy phone may hear only of the finger's coming and going: a quick swipe is still one, by where it ended
-                if (moves < 2) { val to = (c.position - d.position) / density; if (to.getDistance() > 24) { t = to; v = to * (1000f / max(1L, past)); sw.move(t) } }
+                // a busy phone hears of only a few of the finger's places, too far apart to tell a speed from: a quick swipe is still
+                // one, by where it ended and how long it took
+                val to = (c.position - d.position) / density
+                if (to.getDistance() > 24 && (moves < 4 || (to - t).getDistance() > 24)) { t = to; v = to * (1000f / max(1L, past)); sw.move(t) }
                 if (sw.taken) c.consume(); sw.end(t, v); done = true; break
             }
             moves++

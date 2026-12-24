@@ -20,7 +20,7 @@ fail() { say "FAIL: $*"; shot failed || true; exit 1; }
 fresh() {
   curl -fsS -X POST -d '{"reset":true}' "$SERVER/__set" >/dev/null
   curl -fsS -X POST "$SERVER/__log/clear" >/dev/null
-  adb shell pm clear "$PKG" >/dev/null
+  adb shell pm clear "$PKG" >/dev/null; sleep 3             # (Android, still clearing the old one away, would take a new one with it)
   adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
   adb logcat -c || true
   adb logcat -v threadtime >"$LOG" 2>/dev/null &

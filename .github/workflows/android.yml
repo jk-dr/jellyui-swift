@@ -60,6 +60,8 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env: # (the older graphics driver is quicker, but dies of the full screen player)
+      GPU: ${{ (contains(matrix.group, 'full') || matrix.group == 'extras' || matrix.group == 'release') && 'swangle_indirect' || 'swiftshader_indirect' }}
     strategy:
       fail-fast: false
       matrix: # one simulated phone per group: the tests whose names start with one of these
@@ -124,7 +126,7 @@ jobs:
           path: |
             ~/.android/avd/*
             ~/.android/adb*
-          key: avd-34-google_apis-x86_64-pixel_7-2
+          key: avd-34-google_apis-x86_64-pixel_7-3-${{ env.GPU }} # (a snapshot only loads with the driver it was made with)
       - name: Make the emulator and its snapshot
         if: steps.pick.outputs.tests != '' && steps.avd.outputs.cache-hit != 'true'
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
@@ -138,10 +140,9 @@ jobs:
           disk-size: 6G
           force-avd-creation: false
           disable-animations: false
-          emulator-options: -no-window -gpu swangle_indirect -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-window -gpu ${{ env.GPU }} -noaudio -no-boot-anim -camera-back none
           script: echo "Snapshot made"
 
-      # (the older graphics driver is quicker, but dies of the full screen player)
       - name: Run the tests
         if: steps.pick.outputs.tests != ''
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
@@ -159,7 +160,7 @@ jobs:
           disk-size: 6G
           force-avd-creation: false
           disable-animations: false
-          emulator-options: -no-snapshot-save -no-window -gpu ${{ (contains(matrix.group, 'full') || matrix.group == 'extras' || matrix.group == 'release') && 'swangle_indirect' || 'swiftshader_indirect' }} -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-snapshot-save -no-window -gpu ${{ env.GPU }} -noaudio -no-boot-anim -camera-back none
           script: RELEASE_APK=$(ls apk-release/*.apk 2>/dev/null | head -1) APK=$(ls apk/*.apk | head -1) bash android/ci/run.sh $TESTS
 
       - name: Results in the summary
