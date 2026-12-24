@@ -18,7 +18,7 @@ shot wrong-year
 tap_text "Year"; key MOVE_END; typed "8"
 keyboard_away
 reach "Add to genres"
-tap_text "Add to genres"; typed "Pirates"
+tap_text "Add to genres"; sleep 1; shot genre-box; typed "Pirates"
 keyboard_away
 tap_text "Remove Drama"
 sleep 1
