@@ -102,6 +102,12 @@ class FullGesturesTest {
         Stage().run { val z = FullSwipe(this, small, Zone.all); z.move(Offset(40f, 80f)); assertTrue(up); z.cancel(); assertEquals(false, large); assertFalse(up) }
     }
 
+    @Test fun besideThePlayerOnlyDownCloses() {
+        fun Stage.down(a: Offset, b: Offset? = null) { val s = FullSwipe(this, Offset(200f, 350f), Zone.down); assertFalse(s.rests()); s.move(a); b?.let(s::move); s.end(b ?: a, Offset.Zero) }
+        Stage().run { down(Offset(0f, 40f), Offset(0f, 120f)); assertEquals(true, closed) }
+        Stage().run { down(Offset(0f, -60f), Offset(-20f, -200f)); assertEquals(null, set); assertEquals(0f, qp, 0f); assertEquals(null, large); assertEquals(null, closed) }
+    }
+
     @Test fun queueRows() {
         assertEquals(3, carriedTo(1, 1.6f, 10)); assertEquals(0, carriedTo(1, -5f, 10)); assertEquals(9, carriedTo(8, 5f, 10))
         assertEquals(listOf(0, 0, -1, -1, 0), (0..4).map { if (it == 1) 0 else stepAside(it, 1, 3) }); assertEquals(listOf(0, 1, 1, 0), (0..3).map { if (it == 3) 0 else stepAside(it, 3, 1) })

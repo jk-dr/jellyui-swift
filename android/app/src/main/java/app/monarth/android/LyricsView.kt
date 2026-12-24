@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -226,13 +228,19 @@ const val LYRIC_SIZE = 30
 fun lyricWidth(column: Dp): Dp = column - 36.dp - 28.dp
 /** the empty margin right of the column, where a swipe moves the queue */
 val LYRIC_EDGE = 46.dp
-/** lays a song's lines out ahead of the full screen (off the main thread), `window` wide */
-fun warmLyrics(lines: List<LyricLine>, window: Int, d: Density) { with(d) { LyricRows.of(lines, lyricWidth((window - LYRIC_EDGE.roundToPx()).toDp()).roundToPx(), LYRIC_SIZE.sp.toPx(), density) } }
+/** Where a place in one layout of the lines is in another: the same line, as far down it. `from`, `to`: where each line begins, and the end. */
+fun samePlace(from: IntArray, to: IntArray, y: Float): Float {
+    if (from.size < 2 || from.size != to.size) return y
+    var i = 0; while (i < from.size - 2 && from[i + 1] <= y) i++
+    return to[i] + (y - from[i]) / maxOf(1, from[i + 1] - from[i]) * (to[i + 1] - to[i])
+}
+/** lays a song's lines out ahead of the full screen (off the main thread), for a column this wide */
+fun warmLyrics(lines: List<LyricLine>, column: Int, d: Density) { with(d) { LyricRows.of(lines, lyricWidth(column.toDp()).roundToPx(), LYRIC_SIZE.sp.toPx(), density) } }
 
 // MARK: - A line
 
 /** what a line needs besides its own look, the same for all of them */
-private class RowsHost(val time: SongTime) { var snap: (Int) -> Boolean = { false }; var tap: (Int, Float) -> Unit = { _, _ -> } }
+private class RowsHost(val time: SongTime) { /** on screen, or nearly */ var near: (Int) -> Boolean = { true }; var snap: (Int) -> Boolean = { false }; var tap: (Int, Float) -> Unit = { _, _ -> } }
 
 @Composable
 private fun LyricRow(i: Int, line: LyricLine, row: LyricRows.Row, geo: LyricRows, ink: Ink, look: RowLook, running: Boolean, paused: () -> Float, host: RowsHost) {
@@ -266,10 +274,15 @@ private fun LyricRow(i: Int, line: LyricLine, row: LyricRows.Row, geo: LyricRows
         // redrawn every frame, but only while one of its words is moving (coming in, being filled, settling). In the pauses between
         // words, and after the last one until the next line, nothing changes and nothing is drawn.
         if (running && (words.isNotEmpty() || line.brk)) LaunchedEffect(line, LowPower.on) {
-            val gap = if (LowPower.on) 31_000_000L else 0L; var last = 0L; var moving = false
+            // the dots light and swell over seconds: 30 times a second is as smooth, and the whole screen is drawn half as often
+            val gap = if (LowPower.on || line.brk) 31_000_000L else 0L; var last = 0L; var moving = false
             while (true) {
                 val (m, wait) = if (line.brk) true to 1.0 else stirring(words, host.time.now + Lyr.ahead)
-                if (m || moving) withFrameNanos { n -> if (n - last >= gap) { last = n; frame.intValue++ } }
+                if (m || moving) {
+                    var drew = false
+                    withFrameNanos { n -> if (n - last >= gap) { last = n; frame.intValue++; drew = true } }
+                    if (drew && gap > 0) delay(20)
+                }
                 // looked at again within 0.15 s whatever happens: a seek can land anywhere
                 else delay((wait.coerceIn(0.01, 0.15) * 1000).toLong())
                 moving = m
@@ -288,7 +301,7 @@ private fun LyricRow(i: Int, line: LyricLine, row: LyricRows.Row, geo: LyricRows
         compositingStrategy = CompositingStrategy.ModulateAlpha
         transformOrigin = TransformOrigin(0f, 0.5f)
         if (!line.brk) { val s = 1 + 0.08f * grow.value; scaleX = s; scaleY = s }
-        val b = blur.value * sigma
+        val b = if (host.near(i)) blur.value * sigma else 0f // (each blurred line is a picture of its own: none for those out of sight)
         // (Android's blur is given a radius it turns into a spread; this is the radius for the spread wanted)
         renderEffect = if (b > 0.6f) ((b - 0.5f) / 0.57735f).let { BlurEffect(it, it, TileMode.Decal) } else null
     }.semantics { if (!line.brk) contentDescription = line.text; role = Role.Button; testTag = "lyric-$i"; onClick { host.tap(i, Float.MAX_VALUE); true } }
@@ -303,6 +316,7 @@ private fun LyricRow(i: Int, line: LyricLine, row: LyricRows.Row, geo: LyricRows
             }
         })
 }
+private class Before { var geo: LyricRows? = null; var scroll: ScrollState? = null; var viewH = 0; var top = 0; var up = false }
 private class Look(var look: RowLook) { var levelNow = false; var sizeNow = false; var blurNow = false }
 
 /** Three dots for a long silence: each in turn lights over its third of the break and swells as it does. */
@@ -334,12 +348,20 @@ fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modif
     // the sung line now, before the first frame: the screen opens at it
     remember(lines) { clock.set(lines) }
     fun place(i: Int, a: Float = anchor): Int { val r = i.coerceIn(0, lines.size - 1); return (top + geo.at[r] + geo.rows[r].height * a - viewH * a).roundToInt().coerceIn(0, total - viewH) }
-    val scroll = remember(geo) { ScrollState(if (synced && clock.sidx >= 0) place(clock.sidx) else 0) }
+    var browsing by remember { mutableStateOf(false) } // the person is scrolling the lyrics
+    // the window changed size (unfolded, turned): scrolled by hand, the same words stay where they were
+    val was = remember { Before() }
+    val scroll = remember(geo) {
+        val o = was.geo; val s = was.scroll
+        ScrollState(if (o != null && s != null && o.lines === lines && (browsing || !synced)) Snapshot.withoutReadObservation { samePlace(o.at, geo.at, s.value + was.viewH * 0.4f - was.top) + top - viewH * 0.4f }.roundToInt().coerceIn(0, total - viewH)
+        else if (synced && clock.sidx >= 0) place(clock.sidx) else 0)
+    }
+    SideEffect { was.geo = geo; was.scroll = scroll; was.viewH = viewH; was.top = top }
+    LaunchedEffect(viewH) { if (was.up && synced && !browsing && clock.sidx >= 0) scroll.scrollTo(place(clock.sidx)); was.up = true }
 
     class Hand { var hold = 0.0; var seekedAt = -10.0; val openedAt = now(); var sidx = clock.sidx }
     val hand = remember { Hand() }
     val slide = remember { Slide() }
-    var browsing by remember { mutableStateOf(false) } // the person is scrolling the lyrics
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val restart = remember { mutableIntStateOf(0) }
 
@@ -414,6 +436,7 @@ fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modif
     val ink = LocalInk.current
     // the lines that exist: 8 above the sung one to 12 below (the screen shows about 4 and 6), and any the finger has brought into view
     val near by remember(geo) { derivedStateOf { val y = scroll.value - top; (geo.rowAt(y.toFloat()) - 1).coerceAtLeast(0)..(geo.rowAt((y + viewH).toFloat()) + 1).coerceAtMost(lines.size - 1) } }
+    host.near = { it in near }
     val sidx = clock.sidx
     val range = if (synced) minOf(near.first, maxOf(0, sidx - 8)).coerceAtMost(lines.size - 1)..maxOf(near.last, minOf(lines.size - 1, maxOf(0, sidx) + 12)) else near
 

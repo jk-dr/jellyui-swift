@@ -24,6 +24,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -42,6 +43,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 /** Battery Saver, watched: the backdrop then draws 20 frames a second and the lyrics at most 30. */
@@ -107,7 +109,12 @@ fun BackdropView(cover: String?, playing: Boolean, modifier: Modifier = Modifier
     LaunchedEffect(covered, playing, fading, LowPower.on) {
         if (covered || (!playing && !fading)) { tick.intValue++; return@LaunchedEffect }
         val gap = (if (LowPower.on) 48e6 else 31e6).toLong(); var last = 0L
-        while (true) withFrameNanos { n -> if (n - last >= gap) { last = n; lamp.step(System.nanoTime(), playing); tick.intValue++ } }
+        while (true) {
+            var drew = false
+            withFrameNanos { n -> if (n - last >= gap) { last = n; lamp.step(System.nanoTime(), playing); tick.intValue++; drew = true } }
+            // (between its pictures no frame is asked for, or Android gets ready for all 120 of them)
+            if (drew) delay(gap / 1_000_000 - 11)
+        }
     }
     val seen by animateFloatAsState(if (playing) 1f else 0.2f, tween(900, easing = EaseInOut), label = "lamp")
     val small = Modifier.fillMaxSize().clipToBounds().layout { m, c ->
@@ -144,9 +151,8 @@ private fun Painted(lamp: Lamp, tick: () -> Int) {
         val two = Array(2) { Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) }
         var n = 0; var last = -1
         while (true) {
-            withFrameNanos { }
-            val now = tick(); if (now == last) { delay(30); continue }
-            last = now
+            // (paused, nothing changes and nothing is worked out)
+            last = snapshotFlow { tick() }.first { it != last }
             val b = Lava.blobs(lamp.t, w.toDouble() / h); val c = lamp.colours(System.nanoTime())
             val at = two[n++ % 2]
             withContext(Dispatchers.Default) { Lava.paint(b, c, w, h, px); at.setPixels(px, 0, w, 0, 0, w, h) }
