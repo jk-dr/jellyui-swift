@@ -16,7 +16,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
@@ -293,7 +292,6 @@ private fun LyricRow(i: Int, line: LyricLine, row: LyricRows.Row, geo: LyricRows
         // (Android's blur is given a radius it turns into a spread; this is the radius for the spread wanted)
         renderEffect = if (b > 0.6f) ((b - 0.5f) / 0.57735f).let { BlurEffect(it, it, TileMode.Decal) } else null
     }.semantics { if (!line.brk) contentDescription = line.text; role = Role.Button; testTag = "lyric-$i"; onClick { host.tap(i, Float.MAX_VALUE); true } }
-        .pointerInput(i, geo) { detectTapGestures { p -> host.tap(i, p.y) } }
         .drawBehind {
             frame.intValue
             val t = if (active) host.time.now + Lyr.ahead else if (line.brk) Double.MAX_VALUE else Double.POSITIVE_INFINITY
@@ -317,10 +315,10 @@ private fun DrawScope.dots(l: LyricLine, t: Double, ink: Ink, s: Float) {
 
 // MARK: - The column
 
-/** `song`: whose lines these are. `unseen`: covered (the full queue) or fading out: the words stop being drawn. `anchor`: where the
+/** `song`: whose lines these are. `tappable`: false while they fade out. `unseen`: covered (the full queue) or fading out: the words stop being drawn. `anchor`: where the
  *  sung line rests, down the column (0.4; higher while the small queue covers the lower part). */
 @Composable
-fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modifier, unseen: Boolean = false, topInset: Dp = 40.dp, bottomInset: Dp = 200.dp, anchor: Float = 0.4f) = BoxWithConstraints(modifier) {
+fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modifier, unseen: Boolean = false, tappable: Boolean = true, topInset: Dp = 40.dp, bottomInset: Dp = 200.dp, anchor: Float = 0.4f) = BoxWithConstraints(modifier) {
     if (lines.isEmpty()) return@BoxWithConstraints
     val d = LocalDensity.current
     val geo = with(d) { val w = lyricWidth(maxWidth).roundToPx(); val s = LYRIC_SIZE.sp.toPx(); remember(lines, w, s) { LyricRows.of(lines, maxOf(1, w), s, density) } }
@@ -410,6 +408,7 @@ fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modif
         else topFade.animateTo(to, if (past && !byHand) tween(700, 840, EaseInOut) else tween(250, easing = EaseOut))
     }
 
+    val canTap = rememberUpdatedState(tappable); val shape = rememberUpdatedState(geo); val list = rememberUpdatedState(scroll)
     val dark = animateFloatAsState(if (time.dimmed) 1f else 0f, tween(400, easing = EaseInOut), label = "paused")
     val paused = remember { { dark.value } }
     val ink = LocalInk.current
@@ -419,13 +418,23 @@ fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modif
     val range = if (synced) minOf(near.first, maxOf(0, sidx - 8)).coerceAtMost(lines.size - 1)..maxOf(near.last, minOf(lines.size - 1, maxOf(0, sidx) + 12)) else near
 
     Box(Modifier.fillMaxSize()
-        .pointerInput(Unit) {
+        .pointerInput(top) {
             val slop = 8.dp.toPx()
             awaitEachGesture {
-                val at = awaitFirstDown(false, PointerEventPass.Initial).position
+                val down = awaitFirstDown(false, PointerEventPass.Initial); val at = down.position
+                // a list flung by hand is stopped by a touch, not tapped; one gliding by itself to its next line is (the list keeps
+                // that touch to itself, so the tap is told here)
+                val y = list.value.value + at.y - top
+                var tap = canTap.value && !down.isConsumed && !(browsing && list.value.isScrollInProgress)
                 while (true) {
-                    val c = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.pressed && !it.isConsumed } ?: break
-                    if (abs(c.position.y - at.y) > slop) { hand.hold = now() + 3; browsing = true }
+                    val c = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+                    if (c.isConsumed) break // the whole screen's own swipe
+                    if (!c.pressed) {
+                        val g = shape.value; val i = g.rowAt(y)
+                        if (tap && c.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis && y in 0f..g.at.last().toFloat()) host.tap(i, y - g.at[i])
+                        break
+                    }
+                    if ((c.position - at).getDistance() > slop) { tap = false; if (abs(c.position.y - at.y) > slop) { hand.hold = now() + 3; browsing = true } }
                 }
             }
         }

@@ -56,4 +56,5 @@ dependencies {
     implementation(libs.serialization); implementation(libs.coroutines); implementation(libs.okhttp)
     implementation(libs.coil); implementation(libs.coil.okhttp); implementation(libs.coil.svg); implementation(libs.haze); implementation(libs.haze.glass); implementation(libs.haze.blur)
     implementation(libs.icons)
+    testImplementation(libs.junit)
 }

@@ -51,9 +51,6 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.RepeatOne
-import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SpeakerGroup
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.runtime.Composable
@@ -143,8 +140,6 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
     val sheet = Animatable(1f)
     val level = Animatable(0f)
     override val qp: Float get() = level.value
-    /** the cover's place, 0 small to 1 large: everything that rides or fades with it goes by this */
-    val v = Animatable(0f)
     val drift = Animatable(Offset.Zero, Offset.VectorConverter)
     /** 1 while it is held: a touch larger */
     val lift = Animatable(0f)
@@ -167,6 +162,7 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
     var old by mutableStateOf<Item?>(null)
     /** the new song's cover coming in over the old one's on the way */
     val turn = Animatable(1f)
+    private var turning: kotlinx.coroutines.Job? = null
     /** lyrics turned off with the lyrics button: remembered when the screen is closed and opened again, and from song to song */
     var coverOnly by mutableStateOf(Prefs.bool("player.coverOnly"))
 
@@ -190,8 +186,9 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
         // the cover's colours for the text and the edge fades, known already: the first frame has them
         first?.let { Pic.square(it, 160) }?.let(CoverInk::cached)?.let { lookFrom = it; lookTo = it }
         aim = if (showsLyrics) 0f else 1f
-        scope.launch { v.snapTo(aim) }
     }
+    /** the cover's place, 0 small to 1 large: everything that rides or fades with it goes by this */
+    val v = Animatable(aim)
 
     // the sheet
 
@@ -203,10 +200,10 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
         // (outlives this screen: closing half way must not leave it marked open)
         App.main { withContext(scope.coroutineContext[androidx.compose.runtime.MonotonicFrameClock]!!) { sheet.animateTo(1f, tween(300, easing = CubicBezierEasing(0.4f, 0f, 0.6f, 1f))) }; PlayerModel.showFull = false }
     }
-    override fun dragSheet(y: Float) { if (PlayerModel.covered) PlayerModel.covered = false; scope.launch { sheet.snapTo(y / geo.H) } }
-    override fun endSheet(close: Boolean) { if (close) close() else scope.launch { sheet.animateTo(0f, SHEET) } }
+    override fun dragSheet(y: Float) { if (leaving) return; if (PlayerModel.covered) PlayerModel.covered = false; scope.launch { sheet.snapTo(y / geo.H) } }
+    override fun endSheet(close: Boolean) { if (close) close() else if (!leaving) scope.launch { sheet.animateTo(0f, SHEET) } }
     /** Android's back, as it is drawn in from the edge: the screen gives way a little, and goes when it is let go */
-    suspend fun peek(p: Float) { PlayerModel.covered = false; sheet.snapTo(0.12f * p) }
+    suspend fun peek(p: Float) { if (leaving) return; PlayerModel.covered = false; sheet.snapTo(0.12f * p) }
 
     // the queue
 
@@ -256,7 +253,7 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
         lyricsFor = c.id; offline = false
         // a cover held while its song ends is let go of
         if (carrying) { swipe?.songChanged(); glide(!after) }
-        if (before != after && cur != null) { old = cur; turn.snapTo(0f); scope.launch { turn.animateTo(1f, springy(0.45f, 0.88f, FINE)); delay(250); old = null } }
+        if (before != after && cur != null) { old = cur; turning?.cancel(); turn.snapTo(0f); turning = scope.launch { turn.animateTo(1f, springy(0.45f, 0.88f, FINE)); delay(250); old = null } }
         cur = c
     }
 
@@ -472,7 +469,7 @@ private fun LyricsLayer(st: FullState, early: Boolean, woke: Int, showLyrics: Bo
                 if (a != null && b != null && a.song == b.song) EnterTransition.None togetherWith ExitTransition.None
                 else (if (PlayerModel.smoothChange) fadeIn(tween(220, easing = EaseIn)) else EnterTransition.None) togetherWith fadeOut(tween(220, easing = EaseOut)) using null
             }) { s ->
-                if (s != null) LyricsView(s.lines, s.song, area, unseen = unseen, topInset = (-12).dp, bottomInset = (g.H * 0.4f).dp, anchor = if (risen) 0.25f else 0.4f)
+                if (s != null) LyricsView(s.lines, s.song, area, unseen = unseen, tappable = showLyrics && s.song == st.lyricsFor, topInset = (-12).dp, bottomInset = (g.H * 0.4f).dp, anchor = if (risen) 0.25f else 0.4f)
                 else Box(Modifier.fillMaxSize())
             }
         }
@@ -644,7 +641,7 @@ private fun ModeButton(d: String, on: Boolean, label: String, st: FullState, ena
     }
 }
 
-/** The song's menu, with what only the player has: shuffle, repeat, and where the sound goes. */
+/** The song's menu, with where the sound goes. */
 @Composable
 private fun PlayerMenu(it: Item, ink: () -> Color, on: Boolean) {
     var open by remember { mutableStateOf(false) }
@@ -652,10 +649,7 @@ private fun PlayerMenu(it: Item, ink: () -> Color, on: Boolean) {
     Box {
         Box(Modifier.tap(on, label = "More") { open = true }.size(46.dp), Alignment.Center) { Glyph(22.dp, remember { roundIcon("moreV") }, color = ink) }
         Menu(open, { open = false }) {
-            SongEntries(it) { open = false }
-            MenuItem("Shuffle", Icons.Rounded.Shuffle) { open = false; PlayerModel.toggleShuffle() }
-            val r = PlayerModel.repeatMode
-            MenuItem(if (r == "one") "Repeat: one song" else if (r == "all") "Repeat: all" else "Repeat: off", if (r == "one") Icons.Rounded.RepeatOne else Icons.Rounded.Repeat) { open = false; PlayerModel.cycleRepeat() }
+            SongEntries(it, { open = false }, player = true)
             // Android's own list of speakers, headphones and televisions
             MenuItem("Play on another device", Icons.Rounded.SpeakerGroup) { open = false; runCatching { SystemOutputSwitcherDialogController.showDialog(view.context) } }
         }

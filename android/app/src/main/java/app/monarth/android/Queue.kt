@@ -23,7 +23,13 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
+import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.ClearAll
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RemoveCircleOutline
@@ -101,8 +107,10 @@ private class Carry(val list: LazyListState, val scope: CoroutineScope, val dens
     /** where the finger has it, from its own place (px) */
     var dy by mutableFloatStateOf(0f)
     val row = ROW * density
+    /** the playing song's new place after a row was carried past it: the list stays where it is */
+    var quiet = -1
     fun start(i: Int) { from = i; to = i; dy = 0f }
-    fun by(d: Float, count: Int) { dy += d; to = carriedTo(from, dy / row, count) }
+    fun to(y: Float, count: Int) { if (from < 0) return; dy = y; to = carriedTo(from, dy / row, count) }
     fun end() {
         val a = from; val b = to
         if (a < 0) return
@@ -110,7 +118,7 @@ private class Carry(val list: LazyListState, val scope: CoroutineScope, val dens
             Animatable(dy).animateTo((b - a) * row, tween(160, easing = EaseOut)) { dy = value }
             if (from != a) return@launch
             val i = list.firstVisibleItemIndex; val o = list.firstVisibleItemScrollOffset
-            if (b != a) { PlayerModel.move(a, b); list.requestScrollToItem(i, o) } // (the list would follow the row it had on top)
+            if (b != a) { val was = PlayerModel.index; PlayerModel.move(a, b); if (PlayerModel.index != was) quiet = PlayerModel.index; list.requestScrollToItem(i, o) } // (the list would follow the row it had on top)
             from = -1; to = -1; dy = 0f
         }
     }
@@ -132,7 +140,7 @@ fun QueuePanel(st: FullState, full: Boolean) {
     val keys = remember(queue) { val seen = HashMap<String, Int>(); queue.map { s -> val n = seen[s.id] ?: 0; seen[s.id] = n + 1; "${s.id}#$n" } }
     // the playing song goes to the top at once, with no animation
     val first = remember { intArrayOf(index) }
-    LaunchedEffect(index) { if (first[0] != index) { first[0] = index; carry.drop(); list.scrollToItem(index.coerceAtLeast(0)) } }
+    LaunchedEffect(index) { if (first[0] != index) { first[0] = index; if (carry.quiet == index) { carry.quiet = -1; return@LaunchedEffect }; carry.quiet = -1; carry.drop(); list.scrollToItem(index.coerceAtLeast(0)) } }
     LaunchedEffect(Unit) { snapshotFlow { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) to PlayerModel.queue.size }.collect { (last, n) -> if (n > 0 && last >= n - 6) PlayerModel.moreQueue() } }
 
     val pull = remember { Animatable(0f) }
@@ -172,6 +180,11 @@ fun QueuePanel(st: FullState, full: Boolean) {
                 // from one frame to the next, a small quick scroll was enough to open it.
                 if (!touch.wentDown && s.qp > 0.5f && s.qp < 1.5f && touch.moved > 190 * k && available.y < -2000 * k) s.setQueue(2f, false)
                 return Velocity.Zero
+            }
+            // a list thrown against its end goes a little past it and comes back
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (abs(available.y) > 300 * d.density) scope.launch { pull.animateTo(0f, springy(0.42f, 0.9f), available.y * 0.35f) }
+                return available
             }
         }
     }
@@ -230,11 +243,7 @@ private fun QueueRow(song: Item, i: Int, now: Boolean, played: Boolean, carry: C
     // (set back at once when the row is put down: the queue itself has changed by then)
     val step = animateFloatAsState(aside * ROW, if (carry.from < 0) tween(0) else tween(180), label = "aside")
     Box(Modifier.fillMaxWidth().height(ROW.dp).zIndex(if (carried) 1f else 0f)
-        .graphicsLayer { translationY = if (carry.from == i) carry.dy else if (carry.from < 0) 0f else step.value * density; val s = if (carry.from == i) 1.03f else 1f; scaleX = s; scaleY = s; alpha = if (gone) 0f else 1f }
-        .semantics(mergeDescendants = true) {
-            role = Role.Button; testTag = "queue-row-$i"; onClick("Play from here") { play(); true }
-            customActions = listOf(CustomAccessibilityAction("Remove from queue") { remove(); true }, CustomAccessibilityAction("Song menu") { menu = true; true })
-        }
+        // (outside the moving layer: the finger's place is told from where the row belongs, not from where it is carried)
         .pointerInput(Unit) {
             awaitEachGesture {
                 val down = awaitFirstDown()
@@ -270,15 +279,20 @@ private fun QueueRow(song: Item, i: Int, now: Boolean, played: Boolean, carry: C
                         t = c.position - down.position
                         if (mode == 0 && hypot(t.x, t.y) > slop) {
                             // only a swipe that goes mostly to the right: an up or down drag is left to the list, which scrolls
-                            if (t.x > 0 && t.x > abs(t.y) * 1.3f) mode = 1 else if (t.x < 0 && abs(t.x) > abs(t.y)) return@awaitEachGesture
+                            if (t.x > 0 && t.x > abs(t.y) * 1.3f) mode = 1 else return@awaitEachGesture
                         }
                         if (mode == 1) { c.consume(); scope.launch { dx.snapTo(max(0f, t.x)) } }
                         // held, then moved: its menu goes, and it is carried to another place
                         if (mode == 2) { c.consume(); if (abs(t.y) > 12 * density) { mode = 3; menu = false; carry.start(at.value); h.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate); y = c.position.y } }
-                        else if (mode == 3) { c.consume(); carry.by(c.position.y - y, PlayerModel.queue.size); if (carry.from != at.value) y = c.position.y }
+                        else if (mode == 3) { c.consume(); carry.to(c.position.y - y, PlayerModel.queue.size) }
                     }
                 } finally { if (mode == 1) scope.launch { dx.animateTo(0f, tween(200)) } else if (mode == 3) carry.end() }
             }
+        }
+        .graphicsLayer { translationY = if (carry.from == i) carry.dy else if (carry.from < 0) 0f else step.value * density; val s = if (carry.from == i) 1.03f else 1f; scaleX = s; scaleY = s; alpha = if (gone) 0f else 1f }
+        .semantics(mergeDescendants = true) {
+            role = Role.Button; testTag = "queue-row-$i"; onClick("Play from here") { play(); true }
+            customActions = listOf(CustomAccessibilityAction("Remove from queue") { remove(); true }, CustomAccessibilityAction("Song menu") { menu = true; true })
         }) {
         val wide = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width.toFloat()
         // the red under the row is one colour throughout: it fades in from nothing, full by a quarter of the screen
@@ -296,11 +310,20 @@ private fun QueueRow(song: Item, i: Int, now: Boolean, played: Boolean, carry: C
             MenuItem("Remove from queue", Icons.Rounded.RemoveCircleOutline, danger = true) { menu = false; remove() }
             if (PlayerModel.queue.size > 1) MenuItem("Clear the queue", Icons.Rounded.ClearAll, danger = true) { menu = false; PlayerModel.clearUpcoming() }
             HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
-            SongEntries(song) { menu = false }
+            SongEntries(song, { menu = false })
         }
     }
 }
 
-/** a song's own entries (play next, add to a playlist, go to the album…) */
-// TODO: call SongMenuItems(it, close) from Music.kt once it is there
-@Composable internal fun SongEntries(it: Item, close: () -> Unit) {}
+// TODO: once Music.kt has them, call SongMenuItems(it, close, player) here instead of these
+/** A song's own menu entries; in the player also shuffle and repeat. */
+@Composable
+internal fun SongEntries(it: Item, close: () -> Unit, player: Boolean = false) {
+    MenuItem("Play next", Icons.AutoMirrored.Rounded.PlaylistPlay) { close(); PlayerModel.playNext(it) }
+    MenuItem("Add to queue", Icons.AutoMirrored.Rounded.PlaylistAdd) { close(); PlayerModel.addToQueue(listOf(it)) }
+    it.albumId?.let { a -> MenuItem("Go to album", Icons.Rounded.Album) { close(); PlayerModel.showFull = false; Nav.go(Route.Album(a)) } }
+    if (!player) return
+    MenuItem("Shuffle", Icons.Rounded.Shuffle) { close(); PlayerModel.toggleShuffle() }
+    val r = PlayerModel.repeatMode
+    MenuItem(if (r == "one") "Repeat: one song" else if (r == "all") "Repeat: all" else "Repeat: off", if (r == "one") Icons.Rounded.RepeatOne else Icons.Rounded.Repeat) { close(); PlayerModel.cycleRepeat() }
+}
