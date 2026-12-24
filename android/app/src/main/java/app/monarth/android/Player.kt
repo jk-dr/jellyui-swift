@@ -411,9 +411,9 @@ object PlayerModel {
         endHold()
         waitJob?.cancel()
         stalled = false
+        sampleHeard()
         made?.pause()
         isPlaying = false
-        sampleHeard()
         if (seekTarget == null && opened && !broke) position = now
         saveSoon()
         tell()

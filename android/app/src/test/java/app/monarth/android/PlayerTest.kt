@@ -32,6 +32,7 @@ class PlayClockTest {
         }
     }
     @Test fun takesASeekAtOnce() { val c = PlayClock(); c.read(10.0, 0, true); assertEquals(70.0, c.read(70.0, 16_000_000, true), 1e-9); assertEquals(5.0, c.read(5.0, 32_000_000, true), 1e-9) }
+    @Test fun doesNotRunAheadOfASongJustStarting() { val c = PlayClock(); for (i in 0..12) assertTrue(c.read(3.0, i * 16_000_000L, true) <= 3.05 + 1e-9) }
     @Test fun stopsWithThePlayer() {
         val c = PlayClock(); c.read(10.0, 0, true)
         assertEquals(10.0, c.read(10.0, 1_000_000_000, true), 1e-9) // said to be moving, but its reading is stuck

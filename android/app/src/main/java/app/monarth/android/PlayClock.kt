@@ -25,6 +25,7 @@ class PlayClock {
             val off = raw - place
             place = if (abs(off) > 0.1) raw else maxOf(before, place + off * 0.1)
         } else if (nanos - readAt > 250_000_000) place = raw
+        else place = maxOf(before, minOf(place, raw + 0.05)) // (a song just starting: its reading stands still for a moment)
         return place
     }
 }
