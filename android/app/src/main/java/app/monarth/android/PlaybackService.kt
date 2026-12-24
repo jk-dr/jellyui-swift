@@ -149,7 +149,7 @@ class PlayerFace : SimpleBasePlayer(Looper.getMainLooper()) {
 
         /** A song as other apps and the system see it. */
         fun mediaItem(s: Item): MediaItem = MediaItem.Builder().setMediaId(s.id).setMediaMetadata(
-            MediaMetadata.Builder().setTitle(s.title).setArtist(s.artistLine).setAlbumTitle(s.album ?: "").setArtworkUri(Pic.square(s, 600)?.let(Uri::parse))
+            MediaMetadata.Builder().setTitle(s.title).setArtist(s.artistLine).setAlbumTitle(s.album ?: "").setArtworkUri(CoverProvider.uri(Pic.square(s, 600)))
                 .setUserRating(HeartRating(Favs.isFav(s))).setIsPlayable(true).setIsBrowsable(false).setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC).build(),
         ).build()
     }
@@ -160,7 +160,7 @@ class PlayerFace : SimpleBasePlayer(Looper.getMainLooper()) {
 private object Covers : BitmapLoader {
     override fun supportsMimeType(m: String) = m.startsWith("image/")
     override fun decodeBitmap(d: ByteArray): ListenableFuture<Bitmap> = load { ImageStore.decode(d)?.copy(Bitmap.Config.ARGB_8888, false) }
-    override fun loadBitmap(u: Uri): ListenableFuture<Bitmap> = load { ImageStore.pixels(u.toString()) }
+    override fun loadBitmap(u: Uri): ListenableFuture<Bitmap> = load { ImageStore.pixels(CoverProvider.address(u) ?: u.toString()) }
     private fun load(f: suspend () -> Bitmap?): ListenableFuture<Bitmap> {
         val r = SettableFuture.create<Bitmap>()
         App.io { try { f()?.let { r.set(it) } ?: r.setException(IllegalStateException("no picture")) } catch (e: Throwable) { r.setException(e) } }
@@ -168,8 +168,8 @@ private object Covers : BitmapLoader {
     }
 }
 
-/** Keeps the music playing with the app closed, and gives it its notification and lock-screen controls. A library service with an
- *  empty library, for a car's screen to be filled in later: see `library`. */
+/** Keeps the music playing with the app closed, and gives it its notification and lock-screen controls. What a car's screen lists is
+ *  in `library` (CarLibrary). */
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaLibraryService() {
     private var session: MediaLibrarySession? = null
@@ -208,17 +208,23 @@ class PlaybackService : MediaLibraryService() {
         super.onDestroy()
     }
 
-    private var heart: Boolean? = null
+    private var pressed: List<Any?>? = null
+    private fun buttonsFor(): List<Any?> = listOf(PlayerModel.current?.let { Favs.isFav(it) } ?: false, inCar, if (inCar) PlayerModel.repeatMode else null)
     private fun told() {
         face.refresh()
-        val on = PlayerModel.current?.let { Favs.isFav(it) } ?: false
-        if (heart != on) session?.setMediaButtonPreferences(buttons())
+        if (pressed != buttonsFor()) session?.setMediaButtonPreferences(buttons())
     }
     private fun buttons(): List<CommandButton> {
         val on = PlayerModel.current?.let { Favs.isFav(it) } ?: false
-        heart = on
-        return listOf(CommandButton.Builder(if (on) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED)
-            .setDisplayName(if (on) "Remove from favourites" else "Add to favourites").setSessionCommand(FAVOURITE).build())
+        pressed = buttonsFor()
+        val heart = CommandButton.Builder(if (on) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED)
+            .setDisplayName(if (on) "Remove from favourites" else "Add to favourites").setSessionCommand(FAVOURITE).build()
+        // a car's screen has room for two more (on the phone the heart stays alone)
+        if (!inCar) return listOf(heart)
+        val r = PlayerModel.repeatMode
+        return listOf(heart, CommandButton.Builder(CommandButton.ICON_SHUFFLE_OFF).setDisplayName("Shuffle").setSessionCommand(SHUFFLE).build(),
+            CommandButton.Builder(when (r) { "one" -> CommandButton.ICON_REPEAT_ONE; "all" -> CommandButton.ICON_REPEAT_ALL; else -> CommandButton.ICON_REPEAT_OFF })
+                .setDisplayName(when (r) { "one" -> "Repeat: one song"; "all" -> "Repeat: all"; else -> "Repeat: off" }).setSessionCommand(REPEAT).build())
     }
 
     /** What outside controls may ask for. Override the library calls to give a car or a watch something to browse. */
@@ -272,6 +278,8 @@ class PlaybackService : MediaLibraryService() {
         val face by lazy { PlayerFace() }
         /** set in App.onCreate to give Android Auto a library */
         var library: Library? = null
+        /** a car is connected (set by the library) */
+        var inCar = false; set(v) { if (field != v) { field = v; tell() } }
 
         private var running: PlaybackService? = null
         private var controller: ListenableFuture<MediaController>? = null
@@ -286,7 +294,7 @@ class PlaybackService : MediaLibraryService() {
                 override fun onDisconnected(x: MediaController) { controller = null }
             }).buildAsync().also { f -> f.addListener({ if (runCatching { f.get() }.isFailure && controller === f) controller = null }, c.mainExecutor) }
         }
-        fun tell() { running?.told() }
+        fun tell() { running?.told(); Around.told() }
         /** A film takes over the notification and the headset (null: back to the music). */
         fun show(film: Player?) {
             if (film != null) start()

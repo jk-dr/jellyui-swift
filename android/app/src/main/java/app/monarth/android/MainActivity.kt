@@ -31,8 +31,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onNewIntent(intent: android.content.Intent) { super.onNewIntent(intent); setIntent(intent); opened(intent) }
-    /** from the downloads' notification: their page */
-    private fun opened(i: android.content.Intent) { if (i.action == DownloadNotes.OPEN) { PlayerModel.showFull = false; Nav.root(Lib.downloads) } }
+    /** from the downloads' notification: their page; from the icon's shortcuts, the widget, or a voice ("play …"): see Shortcuts.kt */
+    private fun opened(i: android.content.Intent) { if (i.action == DownloadNotes.OPEN) { PlayerModel.showFull = false; Nav.root(Lib.downloads) } else Shortcut.open(i) }
 }
 
 /** What starts and stops with the sign-in and with the app coming to the front. */
@@ -42,6 +42,6 @@ object AppLife {
         if (!hooked) { hooked = true; Front.onReturn { if (Session.isSignedIn) front() }; Front.onLeave { LiveSocket.stop() }; Net.onBack { ReportOutbox.flush(); ScoreOutbox.flush() } }
         front()
     }
-    private fun front() { App.main { VideoDownloads.sync() }; App.main { LyricsStore.syncSaved() }; PlayerModel.fixFileNames(); LiveSocket.start() }
-    fun signedOut() { PlayerModel.stop(); LiveSocket.stop() }
+    private fun front() { App.main { VideoDownloads.sync() }; App.main { LyricsStore.syncSaved() }; PlayerModel.fixFileNames(); LiveSocket.start(); Around.told() }
+    fun signedOut() { PlayerModel.stop(); LiveSocket.stop(); Around.told() }
 }

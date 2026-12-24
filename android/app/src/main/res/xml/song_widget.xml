@@ -1,0 +1,6 @@
+<!-- it is never updated on a timer (updatePeriodMillis 0): the app does it when the song changes -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="203dp" android:minHeight="51dp" android:targetCellWidth="4" android:targetCellHeight="1"
+    android:minResizeWidth="110dp" android:minResizeHeight="48dp" android:resizeMode="horizontal|vertical"
+    android:updatePeriodMillis="0" android:widgetCategory="home_screen" android:description="@string/widget_about"
+    android:initialLayout="@layout/widget_waiting" android:previewLayout="@layout/widget_preview" />

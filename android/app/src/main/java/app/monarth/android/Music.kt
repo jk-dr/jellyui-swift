@@ -80,10 +80,22 @@ import kotlinx.coroutines.withContext
 private const val FIELDS = "AlbumArtist,RunTimeTicks,CanDelete"
 
 private fun songQuery(q: Map<String, Any?>): Map<String, Any?> = mapOf("userId" to Api.uid, "IncludeItemTypes" to "Audio", "Recursive" to true, "Fields" to FIELDS) + q
-private suspend fun songList(q: Map<String, Any?> = emptyMap()): List<Item> = Api.get<ItemsResult>("/Items", songQuery(q)).items
+suspend fun songList(q: Map<String, Any?> = emptyMap()): List<Item> = Api.get<ItemsResult>("/Items", songQuery(q)).items
 /** what the same songs request answered last time, kept on the phone (null if never asked) */
 private fun savedSongList(q: Map<String, Any?>): List<Item>? = Api.saved<ItemsResult>("/Items", songQuery(q))?.items
-private suspend fun randomList(n: Int): List<Item> = attempt { songList(mapOf("Limit" to n, "SortBy" to "Random")) } ?: emptyList()
+suspend fun randomList(n: Int): List<Item> = attempt { songList(mapOf("Limit" to n, "SortBy" to "Random")) } ?: emptyList()
+
+/** The songs with the highest short-term score, in the server's order (at most 25) */
+suspend fun enjoyedSongs(): List<Item> {
+    val all = attempt { parseJson(Api.request("/JellyUI/ShortScores", mapOf("limit" to 300), quiet = true)) }["items"].list.mapNotNull { it["id"].str }
+    if (all.isEmpty()) return emptyList()
+    // the whole ranking is kept for offline, where it orders the saved songs
+    Prefs.set("shortScoreIds", all.map { Scores.norm(it) })
+    val ids = all.take(40)
+    val by = attempt { Api.items(mapOf("Ids" to ids.joinToString(","), "Fields" to "AlbumArtist,RunTimeTicks", "EnableUserData" to true)) }?.associateBy { Scores.norm(it.id) } ?: return emptyList()
+    return ids.mapNotNull { by[Scores.norm(it)] }.take(25)
+}
+
 
 fun slug(n: String): String = n.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
 
@@ -413,17 +425,6 @@ private class MusicModel {
         ready = true
     }
 
-    /** The songs with the highest short-term score, in the server's order (at most 25) */
-    private suspend fun enjoyed(): List<Item> {
-        val all = attempt { parseJson(Api.request("/JellyUI/ShortScores", mapOf("limit" to 300), quiet = true)) }["items"].list.mapNotNull { it["id"].str }
-        if (all.isEmpty()) return emptyList()
-        // the whole ranking is kept for offline, where it orders the saved songs
-        Prefs.set("shortScoreIds", all.map { Scores.norm(it) })
-        val ids = all.take(40)
-        val by = attempt { Api.items(mapOf("Ids" to ids.joinToString(","), "Fields" to "AlbumArtist,RunTimeTicks", "EnableUserData" to true)) }?.associateBy { Scores.norm(it.id) } ?: return emptyList()
-        return ids.mapNotNull { by[Scores.norm(it)] }.take(25)
-    }
-
     suspend fun loadTop(): Unit = coroutineScope {
         at = System.currentTimeMillis()
         // no connection: the rows come from the songs saved on the phone (the server ranks them when it can be reached)
@@ -438,7 +439,7 @@ private class MusicModel {
         val r = async { Api.recentAlbums() }
         val m = async { Plugin.mixes() }
         val qk = async { randomList(24) }
-        val en = async { enjoyed() }
+        val en = async { enjoyedSongs() }
         val fc = async { attempt { Api.get<ItemsResult>("/Items", mapOf("userId" to Api.uid, "IncludeItemTypes" to "Audio", "Recursive" to true, "Filters" to "IsFavorite", "Limit" to 0)) }?.totalRecordCount }
         val dl = async { attempt { songList(mapOf("SortBy" to "DateCreated", "SortOrder" to "Descending", "Limit" to 25)) } }
         // a page that is just opening from a tile isn't changed under it
@@ -478,7 +479,7 @@ private class MusicModel {
 }
 
 /** a new queue: the tapped song first, then the rest of its row shuffled */
-private fun shuffledFrom(songs: List<Item>, i: Int): List<Item> = listOf(songs[i]) + songs.filterIndexed { k, _ -> k != i }.shuffled()
+fun shuffledFrom(songs: List<Item>, i: Int): List<Item> = listOf(songs[i]) + songs.filterIndexed { k, _ -> k != i }.shuffled()
 
 @Composable
 fun MusicScreen() {

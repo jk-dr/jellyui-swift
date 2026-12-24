@@ -1,0 +1,10 @@
+<resources>
+    <!-- (labels in a shortcut must be resources) -->
+    <string name="shortcut_shuffle">Shuffle</string>
+    <string name="shortcut_shuffle_long">Shuffle my music</string>
+    <string name="shortcut_search">Search</string>
+    <string name="shortcut_search_long">Search Monarth</string>
+    <string name="shortcut_downloads">Downloads</string>
+    <string name="shortcut_downloads_long">Open downloads</string>
+    <string name="widget_about">The song playing, with its controls</string>
+</resources>
