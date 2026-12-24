@@ -525,15 +525,15 @@ fun MusicScreen() {
                 item("pl") { LoadGate(m.topFailed, { m.loadTop() }) { TileRowSkeleton(Modifier.padding(top = 19.dp)) } }
             } else tiles("pl", "Playlists", 22.dp, pls)
             if (m.favAlbums.isNotEmpty()) tiles("fa", "Favourite Albums", 30.dp, m.favAlbums)
-            if (m.quick.isEmpty()) waiting("quick", "Quick Play", "No songs yet.", true) else songs("quick", "Quick Play", m.quick) { PlayerModel.play(shuffledFrom(m.quick, it), 0, QueueMore(QueueSource.Random)) }
+            if (m.quick.isEmpty()) waiting("quick", "Quick Play", "No songs yet.", true) else songs("quick", "Quick Play", m.quick) { PlayerModel.play(shuffledFrom(m.quick, it), 0, QueueMore.randomly(50)) }
             if (m.recent.isEmpty()) waiting("recent", "Recent Albums", "Nothing here yet.", false) else tiles("recent", "Recent Albums", 30.dp, m.recent)
             // the songs played most lately (the server's short-term score)
-            if (m.enjoy.isNotEmpty()) songs("enjoy", "You’ll Enjoy", m.enjoy) { PlayerModel.play(shuffledFrom(m.enjoy, it), 0, QueueMore(QueueSource.Enjoy)) }
+            if (m.enjoy.isNotEmpty()) songs("enjoy", "You’ll Enjoy", m.enjoy) { PlayerModel.play(shuffledFrom(m.enjoy, it), 0, QueueMore.enjoy(m.enjoy)) }
             if (mixes.isNotEmpty()) {
                 item("mixes-head") { HomeHeader("Mixes", 30.dp) }
                 item("mixes") { Box(Modifier.padding(top = 19.dp)) { HRow(150.dp, pad = 28.dp) { items(mixes, { it.first.name }) { (x, covers) -> MixTile(x.name, x.count, covers) } } } }
             }
-            if (m.downloads.isEmpty()) waiting("dl", "Recently downloaded", "Nothing downloaded yet.", true, false) else songs("dl", "Recently downloaded", m.downloads) { PlayerModel.play(m.downloads, it, QueueMore(QueueSource.Downloads)) }
+            if (m.downloads.isEmpty()) waiting("dl", "Recently downloaded", "Nothing downloaded yet.", true, false) else songs("dl", "Recently downloaded", m.downloads) { PlayerModel.play(m.downloads, it, QueueMore.downloads(m.downloads.size)) }
         }
     }
 }

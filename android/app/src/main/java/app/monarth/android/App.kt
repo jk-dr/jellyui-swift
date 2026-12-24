@@ -16,6 +16,10 @@ class App : Application() {
         Front.start()
         Net.start()
         Disk.trim()
+        StreamTee.sweep()
+        Notify.watch(this)
+        Settings.songCache; Session.isSignedIn; SavedMarks.changes; PlayerModel.queue // (their values are made here, before a screen reads them)
+        io { SongCache.enabled; SongCache.savedItems() }
     }
 
     companion object {

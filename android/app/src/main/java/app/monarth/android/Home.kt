@@ -591,7 +591,7 @@ fun OfflineScreen() {
     val films = VideoDownloads.all.filter { it.done }
     var songs by remember { mutableStateOf<List<Item>>(emptyList()) }
     var lists by remember { mutableStateOf<List<Item>>(emptyList()) }
-    LaunchedEffect(Unit) { songs = SongCache.savedItems(); lists = withContext(Dispatchers.IO) { KeptPlaylists.available() } }
+    LaunchedEffect(SavedMarks.changes) { songs = SongCache.savedItems(); lists = withContext(Dispatchers.IO) { KeptPlaylists.available() } }
     val keys = remember(songs) { rowKeys(songs) }
     Page(refresh = { Net.probe(); songs = SongCache.savedItems() }) {
         item("head") {
