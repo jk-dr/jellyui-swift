@@ -217,7 +217,8 @@ fun BookReader(saved: SavedBook, close: () -> Unit) {
                     val backing = (if (isComic) Color.Black else hex(theme.bg)).copy(alpha = 0.94f)
                     fun Modifier.sheet(r: Int): Modifier { val s = RoundedCornerShape(r.dp)
                         // glass at night; on a light page (where glass turns a dull grey) a sheet of the same paper
-                        return if (dark) glass(s, Bg.copy(alpha = 0.5f)) else shadow(6.dp, s).background(hex(theme.bg), s).border(1.dp, ink.copy(alpha = 0.14f), s)
+                        return if (dark && saved.kind == "epub") background(hex(0x1A1A1C).copy(alpha = 0.96f), s).border(1.dp, Color.White.copy(alpha = 0.12f), s) // (over text: nearly solid, or it can't be read)
+                        else if (dark) glass(s, Bg.copy(alpha = 0.5f)) else shadow(6.dp, s).background(hex(theme.bg), s).border(1.dp, ink.copy(alpha = 0.14f), s)
                     }
                     @Composable fun Disc(icon: ImageVector, label: String, sz: Int, on: Boolean = false, action: () -> Unit) =
                         Box(Modifier.tap(label = label, action = action).size(44.dp).sheet(22), Alignment.Center) { Sym(icon, sz, if (on) accent else if (dark) Color.White else ink) }
