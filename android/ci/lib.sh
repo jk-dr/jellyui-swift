@@ -29,11 +29,13 @@ fresh() {
   SINCE=$(date +%s)
 }
 
+# (plain panels in place of glass, which GitHub's phones, without a graphics chip, take seconds to draw. GLASS=1 before a launch: the real glass)
 # launch ROUTE [more `am start` arguments]: starts the app anew, signed in to the pretend server, on that screen
 launch() {
-  local route=$1 out; shift
+  local route=$1 out plain; shift
+  plain=(-e plain 1); [ -z "${GLASS:-}" ] || plain=()
   adb shell am force-stop "$PKG"
-  out=$(timeout 60 adb shell am start -W -n "$PKG/$ACTIVITY" -e route "$route" -e server "$APP_SERVER" -e user demo -e pass demo "$@" 2>&1) || true
+  out=$(timeout 60 adb shell am start -W -n "$PKG/$ACTIVITY" -e route "$route" -e server "$APP_SERVER" -e user demo -e pass demo ${plain[@]+"${plain[@]}"} "$@" 2>&1) || true
   echo "$out" >>"$OUT/launch.txt"
   [[ $out == *"Status: ok"* ]] || fail "the app did not start on $route: $out"
 }

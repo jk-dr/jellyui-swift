@@ -20,8 +20,12 @@ object Tour {
     private var more: String? = null
     private var seek = 0.0
 
+    /** tests on a phone without a graphics chip: plain panels, as the glass takes it seconds to draw */
+    var plainGlass = false; private set
+
     fun read(i: Intent) {
         if (!BuildConfig.DEBUG) return
+        plainGlass = i.hasExtra("plain")
         route = i.getStringExtra("route"); server = i.getStringExtra("server"); user = i.getStringExtra("user") ?: ""; pass = i.getStringExtra("pass") ?: ""
         songs = i.getStringExtra("songs")?.split(",") ?: emptyList(); more = i.getStringExtra("more"); seek = i.getStringExtra("seek")?.toDoubleOrNull() ?: 0.0
     }

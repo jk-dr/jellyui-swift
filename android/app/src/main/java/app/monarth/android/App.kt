@@ -1,6 +1,7 @@
 package app.monarth.android
 
 import android.app.Application
+import android.app.UiModeManager
 import android.content.Context
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -12,6 +13,8 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         ctx = this
+        // always dark, whatever the phone is set to: the glass, the dialogs and the keyboard follow this
+        getSystemService(UiModeManager::class.java).setApplicationNightMode(UiModeManager.MODE_NIGHT_YES)
         DebugLog.start()
         Front.start()
         Net.start()

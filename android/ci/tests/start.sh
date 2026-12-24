@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The app starts, signs in and shows Home.
 . "$(dirname "$0")/../lib.sh"
+GLASS=1
 fresh
 launch home
 wait_request /Users/AuthenticateByName
