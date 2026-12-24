@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- the widget for the tests: a small home screen of its own (see ci/tests/extras-widget.sh) -->
+        <activity android:name=".WidgetActivity" android:exported="true" android:theme="@style/Monarth" />
+    </application>
+</manifest>

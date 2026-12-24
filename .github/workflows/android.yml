@@ -56,7 +56,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: # one simulated phone per group: the tests whose names start with one of these
-        group: [start tabs, player, full, home music, films live, search downloads, video, settings notes edit, photos books]
+        group: [start tabs, player, full, home music, films live, search downloads, video, settings notes edit, photos books, extras]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
