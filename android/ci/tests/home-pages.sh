@@ -30,9 +30,7 @@ shot genre-scrolled
 for _ in 1 2 3 4 5 6 7 8 9; do swipe 540 700 540 2000 150; done
 sleep 2
 shot genre-closed                    # pulled past its top: back on Home
-swipe 540 700 540 1900 300
-swipe 540 700 540 1900 300
-sleep 2
+for _ in 1 2 3 4; do [ -z "$(at_text Pinflix)" ] || break; swipe 540 700 540 1900 300; sleep 2; done
 tap_text Pinflix
 wait_request /JellyUI/Service
 sleep 3

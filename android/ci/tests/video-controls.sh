@@ -46,7 +46,7 @@ tap_text "Forward 30 seconds"; sleep 1; shot skipped
 tap_text Lock; sleep 1; shot locked
 sleep 4; tap 1200 500; sleep 1; tap 1200 930; sleep 1; shot unlocked   # (by its place: it hides again after 3 s, sooner than the screen can be read)
 tap_text More; sleep 1; tap_text Quality; sleep 1; shot quality
-swipe 1600 953 800 953; sleep 1; tap_text "1 Mbps"
+for _ in 1 2 3; do [ -z "$(at_text "1 Mbps")" ] || break; swipe 1600 953 800 953 600; sleep 1; done; tap_text "1 Mbps"
 wait_request master.m3u8; sleep 4; shot quality-lower
 assert_no_crash
 adb shell input swipe 1600 300 1600 950 3000 & sleep 2; shot pulled; wait $!

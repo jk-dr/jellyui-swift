@@ -259,6 +259,13 @@ private fun QueueRow(song: Item, i: Int, now: Boolean, played: Boolean, carry: C
                         if (mode == 0 && c.isConsumed) return@awaitEachGesture
                         if (!c.pressed) {
                             c.consume()
+                            // a busy phone may hear only of the finger's coming and going: where it went and how long it stayed
+                            // still tell a swipe or a hold from a tap
+                            if (mode == 0) {
+                                t = c.position - down.position
+                                if (hypot(t.x, t.y) > slop * 2) { if (t.x > abs(t.y) * 1.3f) mode = 1 else return@awaitEachGesture }
+                                else if (past >= viewConfiguration.longPressTimeoutMillis) { mode = 2; menu = true }
+                            }
                             when (mode) {
                                 0 -> play()
                                 1 -> { val v = vt.calculateVelocity().x / density; val x = max(0f, t.x); val w = size.width.toFloat()

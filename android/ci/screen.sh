@@ -22,6 +22,16 @@ reach() {
   for _ in 1 2 3 4 5 6 7 8; do p=$(at "$1"); if [ -n "$p" ] && [ "${p#* }" -lt 2080 ]; then return 0; fi; swipe 60 1500 60 1000 400; sleep 1; done
   fail "not found by scrolling: $1"
 }
+# into NAME TEXT: scrolls to the box with this name, taps it until it is the one typed in, and types
+into() {
+  local n
+  for n in 1 2 3 4; do
+    reach "$1"; sleep 1; tap_text "$1"; sleep 2
+    adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
+    if adb exec-out cat /sdcard/ui.xml | grep -o '<node [^>]*>' | grep 'focused="true"' | grep -q "\"$1\""; then typed "$2"; return 0; fi
+  done
+  fail "a tap did not go into: $1"
+}
 # puts the keyboard away, if it is up (back alone would close the page when it is not)
 keyboard_away() { if [ "$(adb shell dumpsys input_method | grep -c 'mInputShown=true')" -gt 0 ]; then key BACK; sleep 1; fi; }
 

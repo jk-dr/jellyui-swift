@@ -17,8 +17,7 @@ see "The year needs four digits"
 shot wrong-year
 tap_text "Year"; key MOVE_END; typed "8"
 keyboard_away
-reach "Add to genres"; sleep 2          # (a tap on a list still moving only stops it)
-tap_text "Add to genres"; sleep 2; shot genre-box; typed "Pirates"
+into "Add to genres" "Pirates"; shot genre-box
 keyboard_away
 tap_text "Remove Drama"
 sleep 1
@@ -63,8 +62,7 @@ launch edit-song
 see "Change picture" 25
 tap_text "Title"; key MOVE_END; typed " Live"
 keyboard_away
-reach "Add to artists"; sleep 2
-tap_text "Add to artists"; sleep 2; typed "Guest Pigeon"
+into "Add to artists" "Guest Pigeon"
 keyboard_away
 tap_text "Save"
 server_has "$SONG" 'o["Name"]' "Amber Avenue Live"

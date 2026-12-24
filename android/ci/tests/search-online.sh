@@ -28,9 +28,11 @@ shot looking
 wait_request /Search/Hints
 sleep 3
 shot found-online
+swipe 540 1500 540 900 600; sleep 1      # clear of the tab bar
 tap_text "Look for more Music online"
 sleep 4
 shot songs-online
+swipe 540 900 540 1700 600; sleep 1
 tap_text "A Clock for Winter"
 sleep 5
 shot film
