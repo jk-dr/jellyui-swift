@@ -114,8 +114,11 @@ object PlayerModel {
     private var broke = false
     private val clock = PlayClock()
 
-    private var made: ExoPlayer? = null
-    private val exo: ExoPlayer get() = made ?: build().also { made = it }
+    /** what plays: the phone's own player, or a television's while one is connected (playOn) */
+    private var made: Player? = null
+    private var phone: ExoPlayer? = null
+    private val exo: Player get() = made ?: build().also { made = it; phone = it }
+    private val onTv: Boolean get() = made is TvPlayer
     private fun build(): ExoPlayer = ExoPlayer.Builder(App.ctx).setLooper(Looper.getMainLooper())
         .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true) // calls and other apps
         .setHandleAudioBecomingNoisy(true) // headphones out: the sound must not carry on out of the phone's speaker
@@ -143,6 +146,8 @@ object PlayerModel {
         override fun onPlayWhenReadyChanged(on: Boolean, reason: Int) {
             // another app took the audio for good, or the headphones came out
             if (!on && (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS || reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY)) pause()
+            // paused or played with the television's own remote
+            if (quiet == 0 && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE && on != wantsPlay) { if (on) play() else pause() }
         }
         override fun onPlaybackSuppressionReasonChanged(reason: Int) { interrupted = reason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS }
         override fun onTracksChanged(t: Tracks) {
@@ -403,7 +408,7 @@ object PlayerModel {
     }
 
     /** Starts the player, asking for the phone's audio again if a call had it. */
-    private fun sound() { if (interrupted) { quietly { exo.pause() }; interrupted = false }; exo.play() }
+    private fun sound() { if (onTv && exo.playbackState == Player.STATE_IDLE) exo.prepare(); if (interrupted) { quietly { exo.pause() }; interrupted = false }; exo.play() }
 
     fun pause() {
         wantsPlay = false
@@ -506,7 +511,7 @@ object PlayerModel {
     }
 
     /** the playing song's own file on the phone is what plays (not a stream) */
-    private val onFile: Boolean get() = cur?.file != null
+    private val onFile: Boolean get() = cur?.file != null || onTv // (a television has no use for a file on the phone)
     /** the streaming song was skipped in: its saved copy takes over once it is in, so the lyrics line up */
     private var realign: String? = null
     /** (SongCache) a song was just saved on the phone */
@@ -554,6 +559,8 @@ object PlayerModel {
      *  (`prefetch=1`) so the server doesn't take it as a play. */
     private fun source(it: Item, original: Boolean, ahead: Boolean = false): String? {
         val flag: Any? = if (ahead) 1 else null
+        if (onTv && !original && !isOnline(it)) return Api.keyed("/Audio/${it.id}/universal", mapOf("userId" to Api.uid, "deviceId" to Session.deviceId, "container" to TvLogic.SONGS,
+            "transcodingContainer" to "mp3", "transcodingProtocol" to "http", "audioCodec" to "mp3", "maxStreamingBitrate" to 10_000_000))
         // an online-only song: the plugin serves it on the plain stream; Discover songs not filed yet too
         if (original || isOnline(it)) return Api.keyed("/Audio/${it.id}/stream", mapOf("static" to true, "deviceId" to Session.deviceId, "prefetch" to flag))
         return Api.keyed("/Audio/${it.id}/universal", mapOf(
@@ -565,7 +572,7 @@ object PlayerModel {
     /** A song for the player. A server stream of a song that is a file on the server goes through the app, so its bytes become the
      *  saved copy once all are in; a saved copy, an online song not saved yet, or saving turned off plays as it is. */
     private fun track(it: Item, url: String, file: File? = null, tee: Boolean = true, gate: Boolean = false): Track {
-        val t = if (file == null && tee && SongCache.enabled && !it.isVirtual && !isOnline(it))
+        val t = if (file == null && tee && !onTv && SongCache.enabled && !it.isVirtual && !isOnline(it))
             StreamTee(url, StreamTee.file(), songClient, { SongCache.teeStarted(it.id) }, { f, mime -> SongCache.adopt(it, f, mime) }, { unsure -> SongCache.teeEnded(it.id, unsure) }) else null
         return Track(it, url, file, t, if (gate) Gate() else null).also { x -> tracks += x }
     }
@@ -585,6 +592,32 @@ object PlayerModel {
         }
         val m = MediaItem.Builder().setMediaId(t.key).setUri(t.file?.let { Uri.fromFile(it) } ?: Uri.parse(t.url)).build()
         return ProgressiveMediaSource.Factory(from, ex).setLoadErrorHandlingPolicy(again).createMediaSource(m)
+    }
+
+    /** The song into the player, opened at a place. */
+    private fun put(t: Track, ms: Long) {
+        val p = exo
+        if (p is ExoPlayer) { p.setMediaSource(media(t), ms); return }
+        val w = TvLogic.song(t.it, t.url, Television.picture(Pic.square(t.it, 1000)), isOnline(t.it))
+        p.setMediaItem(MediaItem.Builder().setMediaId(t.key).setUri(t.url).setMimeType(w.type).setTag(w).build(), ms)
+    }
+
+    /** The songs go to a television, from where they are (null: back to the phone, where they wait to be played: nobody is startled by a
+     *  phone that starts by itself). Paused songs only load there once play is pressed: a film may have the television. */
+    fun playOn(tv: Player?) {
+        if (tv === made && tv != null || tv == null && !onTv) return
+        val at = maxOf(0.0, seekTarget ?: if (warming) warmStart else now); val on = wantsPlay && tv != null
+        if (tv == null && wantsPlay) pause()
+        warmJob?.cancel(); warming = false
+        endHold(); waitJob?.cancel(); stalled = false; loading = false
+        empty()
+        if (onTv) made?.removeListener(Events)
+        made = tv?.also { it.addListener(Events) } ?: phone
+        pendingStart = null; seekTarget = null; seekToken++; seekWhenSaved = null; onlineNow = null; realign = null
+        clock.reset()
+        isPlaying = false
+        if (current != null) { if (on) load(at = at) else position = at }
+        tell()
     }
 
     /** Songs the player no longer has (skipped, replaced, stopped): their downloads stop, partial files go. */
@@ -757,7 +790,7 @@ object PlayerModel {
         seekWhenSaved = null
         // `universal` here means the second try: the original file as it is
         triedUniversal = universal
-        val file = if (universal) null else SongCache.cached(it.id)
+        val file = if (universal || onTv) null else SongCache.cached(it.id)
         val url = source(it, original = universal) ?: return
         SongCache.precache(queue, index, discoverIds)
         val t = track(it, url, file, tee = !universal)
@@ -775,7 +808,7 @@ object PlayerModel {
         quietly {
             // (opened part way in: it plays once it is at its place, see ready)
             exo.playWhenReady = false
-            exo.setMediaSource(media(t), (at * 1000).toLong())
+            put(t, (at * 1000).toLong())
             exo.prepare()
             if (autoplay && at <= 0) exo.play()
         }
@@ -947,7 +980,7 @@ object PlayerModel {
      *  otherwise when the connection comes back (Net calls this). */
     fun recover(always: Boolean = false) {
         val it = current ?: return
-        if (!wantsPlay || onFile || warming) return
+        if (!wantsPlay || onFile && !onTv || warming) return
         if (!always && !SongCache.isSaved(it.id)) return
         if (!stalled && !holding && failedInARow == 0 && !broke && cur != null) return
         // long after it gave up, with the app away: music that starts by itself would only startle
@@ -969,8 +1002,9 @@ object PlayerModel {
         triedUniversal = true // already the plain file: a failure goes on to the next song
         quietly {
             exo.pause()
-            if (exo.mediaItemCount == 0) exo.setMediaSource(media(x), (t * 1000).toLong())
-            else { val i = exo.currentMediaItemIndex; exo.addMediaSource(i + 1, media(x)); exo.seekTo(i + 1, (t * 1000).toLong()); exo.removeMediaItems(0, i + 1) }
+            val p = exo
+            if (p !is ExoPlayer || p.mediaItemCount == 0) put(x, (t * 1000).toLong())
+            else { val i = p.currentMediaItemIndex; p.addMediaSource(i + 1, media(x)); p.seekTo(i + 1, (t * 1000).toLong()); p.removeMediaItems(0, i + 1) }
             if (exo.playbackState == Player.STATE_IDLE) exo.prepare()
         }
         cur = x; opened = false; broke = false
@@ -1079,6 +1113,7 @@ object PlayerModel {
         val want = if (repeatMode == "one") null else next?.takeIf { Net.playable(it) && !needsWarm(it) }
         if (prepared != null && prepared?.it?.id == want?.id) return
         dropPrepared()
+        val p = exo as? ExoPlayer ?: return // (a television is given one song at a time)
         if (want == null || cur == null || broke) return
         val file = SongCache.cached(want.id)
         val url = source(want, original = false, ahead = true) ?: return
@@ -1086,7 +1121,7 @@ object PlayerModel {
         // a next song the server doesn't have yet: only its first seconds are fetched ahead, never the whole file, and the request
         // says prefetch=1 so the server doesn't file it into the library until it is really played
         val t = track(want, url, file, tee = !SongCache.isBusy(want.id), gate = file == null && isOnline(want))
-        quietly { exo.addMediaSource(media(t)) }
+        quietly { p.addMediaSource(media(t)) }
         prepared = t
     }
 

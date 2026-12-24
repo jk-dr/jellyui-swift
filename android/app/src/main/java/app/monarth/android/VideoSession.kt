@@ -95,7 +95,8 @@ class VideoSession(private val activity: ComponentActivity, private val stage: V
     private val life = LifecycleEventObserver { _, e ->
         if (e == Lifecycle.Event.ON_START) { seen = true; hold(false) }
         // out of sight (its small window closed, or the phone locked): a film stops, as on iPhone
-        if (e == Lifecycle.Event.ON_STOP) { seen = false; stage.player.pause() }
+        // (on a television it plays on, and its controls stay in the notification)
+        if (e == Lifecycle.Event.ON_STOP) { seen = false; if (!stage.onTv) stage.player.pause() else if (stage.playing) hold(true) }
     }
 
     init {
@@ -120,12 +121,12 @@ class VideoSession(private val activity: ComponentActivity, private val stage: V
     /** Leaving the app with the film playing pops it out by itself. */
     fun pipChanged() {
         if (!can || closed) return
-        val now = listOf(stage.playing, stage.playing && stage.playErr.isEmpty(), stage.aspect, rect, stage.pb.isLive)
+        val now = listOf(stage.playing, stage.playing && stage.playErr.isEmpty() && !stage.onTv, stage.aspect, rect, stage.pb.isLive)
         if (now == told) return
         told = now
         runCatching { activity.setPictureInPictureParams(params(now[1] as Boolean)) }
     }
-    val canPop: Boolean get() = can
+    val canPop: Boolean get() = can && !stage.onTv
     fun pop() { runCatching { activity.enterPictureInPictureMode(params(true)) } }
 
     fun close() {

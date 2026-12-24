@@ -83,8 +83,10 @@ class PlayerFace : SimpleBasePlayer(Looper.getMainLooper()) {
     }
 
     override fun getState(): State {
-        val b = State.Builder().setAvailableCommands(COMMANDS).setAudioAttributes(AUDIO)
+        val b = State.Builder().setAvailableCommands(if (Television.on) COMMANDS.buildUpon().addAll(*TvPlayer.VOLUME).build() else COMMANDS).setAudioAttributes(AUDIO)
             .setRepeatMode(when (PlayerModel.repeatMode) { "one" -> REPEAT_MODE_ONE; "all" -> REPEAT_MODE_ALL; else -> REPEAT_MODE_OFF })
+        // the phone's volume keys move the television's
+        if (Television.on) b.setDeviceInfo(Television.INFO).setDeviceVolume(Television.volume).setIsDeviceMuted(Television.muted)
         if (PlayerModel.current == null) return b.setPlaybackState(STATE_IDLE).build()
         val l = songs()
         val at = maxOf(0.0, PlayerModel.now); val moving = PlayerModel.really
@@ -99,6 +101,10 @@ class PlayerFace : SimpleBasePlayer(Looper.getMainLooper()) {
     private fun done(): ListenableFuture<*> = Futures.immediateVoidFuture()
     override fun handleSetPlayWhenReady(on: Boolean): ListenableFuture<*> { if (on) PlayerModel.play() else PlayerModel.pause(); return done() }
     override fun handlePrepare(): ListenableFuture<*> = done()
+    override fun handleSetDeviceVolume(v: Int, flags: Int): ListenableFuture<*> { Television.volume = v; return done() }
+    override fun handleIncreaseDeviceVolume(flags: Int): ListenableFuture<*> { Television.volume += 1; return done() }
+    override fun handleDecreaseDeviceVolume(flags: Int): ListenableFuture<*> { Television.volume -= 1; return done() }
+    override fun handleSetDeviceMuted(m: Boolean, flags: Int): ListenableFuture<*> { Television.muted = m; return done() }
     /** a headset's stop, or the notification swiped away: paused, and the queue stays in the app */
     override fun handleStop(): ListenableFuture<*> { PlayerModel.pause(); return done() }
     override fun handleSetRepeatMode(m: Int): ListenableFuture<*> { PlayerModel.repeatMode = when (m) { REPEAT_MODE_ONE -> "one"; REPEAT_MODE_ALL -> "all"; else -> "off" }; return done() }

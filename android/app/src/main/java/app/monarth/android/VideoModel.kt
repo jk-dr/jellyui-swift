@@ -84,6 +84,8 @@ class VideoModel(var request: PlayRequest) {
     var maxBitrate by mutableIntStateOf(Settings.videoBitrate)
     /** playing a film or episode saved on the phone (no stream; the place watched is kept on the phone too) */
     var local by mutableStateOf<DLItem?>(null)
+    /** the stream is for a television (Chromecast), which plays less than the phone and takes nothing from the phone's own files */
+    var tv = Television.on
     /** how far this file has had to be converted because it did not play as it is (phoneProfile) */
     var convert = 0
 
@@ -162,7 +164,7 @@ class VideoModel(var request: PlayRequest) {
     private fun stale(id: String): Boolean = request.itemId?.let { it != id } ?: false
 
     private suspend fun startItem(id: String) {
-        VideoDownloads.find(id)?.takeIf { d -> d.file?.let { File(VideoDownloads.dir, it).exists() } == true }?.let { startLocal(it); return }
+        if (!tv) VideoDownloads.find(id)?.takeIf { d -> d.file?.let { File(VideoDownloads.dir, it).exists() } == true }?.let { startLocal(it); return }
         local = null
         var it = Api.item(id)
         if (stale(id)) return
@@ -352,11 +354,11 @@ class VideoModel(var request: PlayRequest) {
 
     private suspend fun playbackInfo(id: String, sub: Int, audio: Int, bitrate: Int, convert: Int): JsonElement? {
         var n = 20
-        val can = withContext(Dispatchers.Default) { VideoPhone.can }
+        val profile = if (tv) TvLogic.profile(bitrate, sub > -1, convert) else phoneProfile(withContext(Dispatchers.Default) { VideoPhone.can }, bitrate, sub > -1, convert)
         val q = mapOf("userId" to Api.uid, "maxStreamingBitrate" to bitrate, "autoOpenLiveStream" to true, "subtitleStreamIndex" to sub.takeIf { it > -1 }, "audioStreamIndex" to audio.takeIf { it > -1 },
             "enableDirectPlay" to if (convert > 0) false else null, "allowVideoStreamCopy" to if (convert > 1) false else null, "allowAudioStreamCopy" to if (convert > 1) false else null)
         while (true) {
-            try { return parseJson(Api.request("/Items/$id/PlaybackInfo", q, "POST", mapOf("DeviceProfile" to phoneProfile(can, bitrate, sub > -1, convert)))) } catch (e: ApiError) {
+            try { return parseJson(Api.request("/Items/$id/PlaybackInfo", q, "POST", mapOf("DeviceProfile" to profile))) } catch (e: ApiError) {
                 if (e.status != 503 || n <= 0 || gone) throw e
                 message = "Opening the stream…"
                 delay(3000)
@@ -368,12 +370,13 @@ class VideoModel(var request: PlayRequest) {
     /** Asks the server how to play `id` and publishes the stream. */
     suspend fun open(id: String, start: Double, sub: Int = subIndex, audio: Int = audioIndex, bitrate: Int = maxBitrate, auto: Boolean = false) {
         // a download has one file: a reopen (reconnect, a subtitle or quality change) starts it again where it was
-        local?.let { if (it.id == id) { openLocal(it, start); return } }
+        if (!tv) local?.let { if (it.id == id) { openLocal(it, start); return } }
+        val convert = if (tv) TvLogic.convert(this.convert, audio) else this.convert
         val pi = playbackInfo(id, sub, audio, bitrate, convert)
         if (gone || stale(id)) return
         val found = MSource.of(pi["MediaSources"].list.firstOrNull()) ?: throw ApiError(0, "No playable file found")
         val session = pi["PlaySessionId"].str
-        val src = sourceFor(found, session, id, bitrate) ?: throw ApiError(0, "This file can’t be played on this device")
+        val src = sourceFor(found, session, id, bitrate, convert) ?: throw ApiError(0, "This file can’t be played on this device")
         // a picture subtitle chosen by default is burnt in from the first request
         if (auto && sub == -1) {
             val b = defaultBurnIndex(found)
@@ -392,9 +395,9 @@ class VideoModel(var request: PlayRequest) {
         DebugLog.log("video", "open ${if (src.second) "converted" else "direct"} audio $audio sub $sub convert $convert at ${start.toInt()}")
     }
 
-    private fun sourceFor(ms: MSource, session: String?, id: String, bitrate: Int): Pair<String, Boolean>? {
+    private fun sourceFor(ms: MSource, session: String?, id: String, bitrate: Int, convert: Int): Pair<String, Boolean>? {
         // an on-demand file is still downloading: play it from the gated stream directly when it is one that opens as it is
-        if (convert == 0 && bitrate >= 120_000_000) onDemandFile(ms.path)?.let { n -> Api.keyed("/OnDemand/Stream/$n")?.let { return it to false } }
+        if (convert == 0 && bitrate >= 120_000_000 && (!tv || ms.directPlay)) onDemandFile(ms.path)?.let { n -> Api.keyed("/OnDemand/Stream/$n")?.let { return it to false } }
         ms.transcodingUrl?.let { t -> Api.keyed(t)?.let { return it to true } }
         if (convert == 0 && (ms.directPlay || ms.directStream))
             Api.keyed("/Videos/$id/stream", mapOf("static" to true, "mediaSourceId" to ms.id, "deviceId" to Session.deviceId, "Tag" to ms.etag, "PlaySessionId" to session, "LiveStreamId" to ms.liveStreamId))?.let { return it to false }

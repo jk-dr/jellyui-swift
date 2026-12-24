@@ -50,6 +50,8 @@
         <receiver android:name=".ResumeReceiver" android:exported="true">
             <intent-filter><action android:name="android.intent.action.MEDIA_BUTTON" /></intent-filter>
         </receiver>
+        <!-- Chromecast -->
+        <meta-data android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME" android:value="app.monarth.android.TvOptions" />
         <!-- a film resumed from the lock screen -->
         <service android:name=".VideoService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
     </application>
