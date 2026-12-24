@@ -51,7 +51,7 @@ suspend fun Api.suggestions(kind: String, limit: Int = 8): List<Item> =
 
 // MARK: - Parts of the browsing pages
 
-private val HEAD_SHADOW = Shadow(Color.Black, Offset(0f, 2f), 10f)
+val HEAD_SHADOW = Shadow(Color.Black, Offset(0f, 2f), 10f)
 
 /** A library's own page has its name and switcher in the top bar: only a little room at the top (more under a back button). */
 @Composable fun LibraryRoom(root: Boolean) = Spacer(Modifier.height(if (root) 6.dp else 10.dp))

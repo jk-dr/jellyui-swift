@@ -38,9 +38,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -208,7 +206,8 @@ object VideoDownloads {
         items[e.id] = e.copy(position = if (watched) 0.0 else maxOf(0.0, position), watched = watched, needsSync = true)
         save() // every 10 s: the place survives the app being closed mid-film
         later?.cancel()
-        later = App.main { delay(3000); sync() }
+        // (while it plays this is called again before the time is up: it is sent once the player has stopped calling)
+        later = App.main { delay(15_000); sync() }
     }
     private var later: kotlinx.coroutines.Job? = null
 
@@ -304,7 +303,7 @@ fun Modifier.progressLine(track: Color, fill: Color, round: Boolean = true, valu
 @Composable
 fun DownloadButton(id: String, size: Dp = 44.dp, item: Item? = null) {
     val e = dlEntry(id).value
-    val ctx = LocalContext.current; val h = LocalHapticFeedback.current
+    val ctx = LocalContext.current
     val s = size.value
     val label = when (e?.state) {
         null -> "Download"; DLState.failed -> "Download failed, try again"; DLState.done -> "Downloaded, remove"
@@ -312,7 +311,7 @@ fun DownloadButton(id: String, size: Dp = 44.dp, item: Item? = null) {
     }
     Column(Modifier.tap(label = label) {
         when (e?.state) {
-            null -> { DownloadWork.askNotices(ctx); h.performHapticFeedback(HapticFeedbackType.ContextClick); if (item != null) VideoDownloads.start(item) else VideoDownloads.start(id) }
+            null -> { DownloadWork.askNotices(ctx); if (item != null) VideoDownloads.start(item) else VideoDownloads.start(id) }
             DLState.failed -> VideoDownloads.retry(id)
             else -> askRemove(e)
         }
@@ -349,7 +348,7 @@ fun DownloadsScreen() {
             }
         }
         for ((name, l) in lists.groups) {
-            item(key = "h-$name", contentType = "head") { Txt(name, q(20, Pink), Modifier.animateItem().padding(horizontal = 28.dp).padding(top = 28.dp, bottom = 6.dp)) }
+            item(key = "h-$name", contentType = "head") { Txt(name, q(20, Pink, shadow = HEAD_SHADOW), Modifier.animateItem().padding(horizontal = 28.dp).padding(top = 28.dp, bottom = 6.dp)) }
             items(l, key = { it.id }, contentType = { "row" }) { e -> Box(Modifier.animateItem()) { DownloadRow(e) } }
         }
     }
