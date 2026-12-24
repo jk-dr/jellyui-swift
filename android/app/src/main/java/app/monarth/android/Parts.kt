@@ -17,6 +17,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
@@ -41,6 +42,14 @@ object KeptPages {
     private const val MOST = 30
     private val map = object : LinkedHashMap<String, Any>(16, 0.75f, true) { override fun removeEldestEntry(e: MutableMap.MutableEntry<String, Any>) = size > MOST }
     @Suppress("UNCHECKED_CAST") fun <T : Any> get(key: String, make: () -> T): T = map.getOrPut("${Session.server}|${Session.userId}|$key") { make() } as T
+}
+/** true the first time a page is shown after it was opened, false when it is only laid out again (the pages over it closed) */
+@Composable
+fun justOpened(): Boolean {
+    var seen by rememberSaveable { mutableStateOf(false) }
+    val first = remember { !seen }
+    LaunchedEffect(Unit) { seen = true }
+    return first
 }
 @Composable fun <T : Any> rememberPage(key: String, make: () -> T): T = remember(key) { KeptPages.get(key, make) }
 

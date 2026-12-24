@@ -113,7 +113,7 @@ private class HomeModel {
         if (got != null) { views = got; Mem.set("views", got) }
         libsFailed = got == null
         hm.await()?.let { Nav.settled(); home = it; Mem.set("home", it) }
-        rs.await()?.let { Nav.settled(); resume = it; Mem.set("resume", it) }
+        rs.await()?.let { Nav.settled(); val l = it.distinctBy { x -> x.id }; resume = l; Mem.set("resume", l) }
         loaded = true
         // each library: a clean cover (its newest title's artwork), and for films, shows and music the changing mix of pictures
         // (kept 10 minutes, then picked again)
@@ -182,7 +182,7 @@ fun HomeScreen() {
     Page(refresh = { m.load(true) }) {
         if (!m.ready) return@Page // a moment, while what was saved is read
         // the streaming services first, with no heading: only the logos
-        val streaming = (h?.services ?: emptyList()).filter { it.kind == "provider" }
+        val streaming = (h?.services ?: emptyList()).filter { it.kind == "provider" }.distinctBy { it.id }
         if (h?.ready == true && streaming.isNotEmpty()) item("services") {
             HomeRow(72.dp, Modifier.padding(top = 10.dp).offline { false }) { items(streaming, { it.id }) { ServiceLogo(it) } }
         } else if (h == null && !m.loaded) item("services-wait") { Box(Modifier.padding(top = 10.dp, bottom = 6.dp)) { HRowSkeleton(72.dp, 72.dp, 28.dp) } }
@@ -202,7 +202,7 @@ fun HomeScreen() {
         }
 
         if (Settings.homeGenres) {
-            val g = h?.genres ?: emptyList()
+            val g = (h?.genres ?: emptyList()).distinctBy { it.id }
             if (h == null && !m.loaded) item("genres-wait") { Column { HomeHeader("Genres"); Box(Modifier.padding(vertical = 6.dp)) { HRowSkeleton(112.dp, 210.dp, 28.dp, 10.dp) } } }
             else if (h?.ready == true && g.isNotEmpty()) {
                 item("genres-head") { HomeHeader("Genres") }
@@ -475,7 +475,8 @@ private class CollectionModel(val id: String, val service: Boolean) {
 @Composable
 fun CollectionScreen(id: String, service: Boolean) {
     val m = rememberPage("${if (service) "service" else "genre"}-$id") { CollectionModel(id, service) }
-    LaunchedEffect(Unit) { if (m.tiles.isEmpty()) m.load() }
+    val new = justOpened()
+    LaunchedEffect(Unit) { if (new) m.mode = "all"; if (new || m.tiles.isEmpty()) m.load() }
     // three posters across on a phone, 28 at the sides and 12 between
     val across = pageWidth() - 56.dp
     val cols = if (across < 544.dp) 3 else ((across + 12.dp) / 162.dp).toInt()

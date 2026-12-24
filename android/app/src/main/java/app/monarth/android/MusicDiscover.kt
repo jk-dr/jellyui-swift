@@ -145,7 +145,7 @@ private class DiscoverModel {
     val said = Said()
     private val paging = HashSet<String>()
 
-    suspend fun readSaved() { if (!ready) { if (sections.isEmpty()) sections = withContext(Dispatchers.IO) { Plugin.savedSections() }?.sections ?: emptyList(); ready = true } }
+    suspend fun readSaved() { if (!ready) { if (sections.isEmpty()) sections = withContext(Dispatchers.IO) { Plugin.savedSections() }?.sections?.distinctBy { it.id } ?: emptyList(); ready = true } }
 
     /** Asks for the rows once; gives the wait before they should be asked for again (null: they are complete). */
     suspend fun ask(refresh: Boolean = false): Long? {
@@ -155,7 +155,7 @@ private class DiscoverModel {
         asked = true
         building = r.building == true
         // a list being rebuilt has no rows yet: the old ones stay up until the new ones come
-        if (r.sections.isNotEmpty()) { val old = sections.associateBy { it.id }; sections = r.sections.distinctBy { it.id }.map { old[it.id]?.refreshed(it) ?: it } }
+        if (r.sections.isNotEmpty()) { val old = sections.associateBy { it.id }; sections = r.sections.distinctBy { it.id }.map { s -> s.copy(songs = s.songs.distinctBy { it.key }, artists = s.artists.distinctBy { it.key }, albums = s.albums.distinctBy { it.key }) }.map { old[it.id]?.refreshed(it) ?: it } }
         // the server sends retryAfter while it is building, looking songs up, or downloading ahead
         return if (building || (r.pending ?: 0) > 0 || r.retryAfter != null) DiscoverCache.wait(r.retryAfter) else null
     }

@@ -442,11 +442,11 @@ private class MusicModel {
         val dl = async { attempt { songList(mapOf("SortBy" to "DateCreated", "SortOrder" to "Descending", "Limit" to 25)) } }
         // a page that is just opening from a tile isn't changed under it
         val gotP = p.await(); Nav.settled()
-        if (gotP != null) { playlists = gotP; Mem.set("m.pl", gotP) }
+        if (gotP != null) { playlists = gotP.distinctBy { it.id }; Mem.set("m.pl", gotP) }
         // the playlists request failing means no connection or a server error (the others hide their failures)
         topFailed = gotP == null
-        fa.await()?.let { favAlbums = it; Mem.set("m.fa", it) }
-        r.await().let { if (it.isNotEmpty() || !topFailed) { recent = it; Mem.set("m.recent", it) } }
+        fa.await()?.let { favAlbums = it.distinctBy { x -> x.id }; Mem.set("m.fa", it) }
+        r.await().let { if (it.isNotEmpty() || !topFailed) { recent = it.distinctBy { x -> x.id }; Mem.set("m.recent", it) } }
         m.await()?.let { mixes = it; Mem.set("m.mixes", it) }
         quick = qk.await()
         dl.await()?.let { downloads = it }
@@ -571,13 +571,16 @@ private class ListModel(val id: String, val kind: ListKind) {
     /** A mix's name, from the mixes list kept on the phone, else from its address. */
     private fun mixName(): String { val want = id.drop(4); return Plugin.savedMixes()?.mixes?.firstOrNull { slug(it.name) == want }?.name ?: want.replace("-", " ") }
 
+    /** opened anew: a mix is dealt again, and a favourite is what the server says */
+    fun renew() { fav = null; if (mix) songs = emptyList() }
+
     suspend fun open() {
         if (!ready) {
             withContext(Dispatchers.IO) {
                 val h = head ?: if (mix) Item(id = id, name = mixName(), type = "Playlist") else Api.savedItem(id)
                 val s = when (kind) { ListKind.album -> savedSongList(albumQ); ListKind.artist -> savedSongList(artistSongsQ + ("local" to 1)); ListKind.playlist -> if (mix || id == "favourites") null else Api.saved<ItemsResult>("/Playlists/$id/Items", Api.playlistQuery())?.items }
                 val a = if (kind == ListKind.artist) Api.saved<ItemsResult>("/Items", artistAlbumsQ)?.items else null
-                withContext(Dispatchers.Main) { head = h; songs = s ?: emptyList(); albums = a ?: emptyList() }
+                withContext(Dispatchers.Main) { head = h; songs = s ?: emptyList(); albums = (a ?: emptyList()).distinctBy { it.id } }
             }
             ready = true
         }
@@ -595,7 +598,7 @@ private class ListModel(val id: String, val kind: ListKind) {
                     kind == ListKind.artist -> {
                         // each part shows as soon as it arrives: the header and albums don't wait for the 200 songs
                         val h = async { Api.item(id) }; val a = async { attempt { Api.get<ItemsResult>("/Items", artistAlbumsQ).items } }; val s = async { songList(artistSongsQ + ("local" to 1)) }
-                        head = h.await(); a.await()?.let { albums = it }; songs = withExtra(s.await())
+                        head = h.await(); a.await()?.let { albums = it.distinctBy { x -> x.id } }; songs = withExtra(s.await())
                     }
                     id == "favourites" -> songs = Api.favouriteSongs()
                     mix -> {
@@ -644,7 +647,8 @@ private class ListModel(val id: String, val kind: ListKind) {
 @Composable
 fun ListScreen(id: String, kind: ListKind) {
     val m = rememberPage("list-$kind-$id") { ListModel(id, kind) }
-    LaunchedEffect(Unit) { PlaylistCache.load(); m.open() }
+    val new = justOpened()
+    LaunchedEffect(Unit) { PlaylistCache.load(); if (new) m.renew(); m.open() }
     var wasOff by remember { mutableStateOf(!Net.online) }
     LaunchedEffect(Net.online) { if (!Net.online) wasOff = true else if (wasOff) { wasOff = false; m.open() } }
     OnDeleted { m.drop(it) }
