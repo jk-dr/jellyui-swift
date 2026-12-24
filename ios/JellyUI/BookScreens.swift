@@ -21,6 +21,19 @@ struct SavedBook: Codable {
     var opened: Date?
 }
 
+/// A bookmark, or a passage highlighted (`start`..<`end`: its characters within the part's text).
+struct BookNote: Codable, Identifiable, Equatable {
+    var id = UUID().uuidString
+    var part: Int
+    var partPlace: Double
+    var place: Double
+    var text: String
+    var start: Int?
+    var end: Int?
+    var added = Date()
+    var isLight: Bool { start != nil }
+}
+
 @MainActor @Observable
 final class BookStore {
     static let shared = BookStore()
@@ -38,7 +51,31 @@ final class BookStore {
         try? r.setResourceValues(v)
         root = r
         if let d = try? Data(contentsOf: r.appendingPathComponent("books.json")), let b = try? JSONDecoder().decode([String: SavedBook].self, from: d) { books = b }
+        if let d = try? Data(contentsOf: r.appendingPathComponent("notes.json")), let n = try? JSONDecoder().decode([String: [BookNote]].self, from: d) { notes = n }
+        if let d = try? Data(contentsOf: r.appendingPathComponent("left.json")), let l = try? JSONDecoder().decode([String: SavedBook].self, from: d) { left = l }
     }
+    /// Bookmarks and highlights, kept on this phone. Removing the book leaves them, for when it is downloaded again.
+    private(set) var notes: [String: [BookNote]] = [:]
+    func add(_ n: BookNote, to id: String) { notes[id, default: []].append(n); notes[id]!.sort { ($0.part, $0.start ?? 0, $0.partPlace) < ($1.part, $1.start ?? 0, $1.partPlace) }; saveNotes() }
+    func drop(_ ids: Set<String>, from id: String) { notes[id]?.removeAll { ids.contains($0.id) }; saveNotes() }
+    private func saveNotes() { if let d = try? JSONEncoder().encode(notes) { try? d.write(to: root.appendingPathComponent("notes.json"), options: .atomic) } }
+
+    /// Downloads without opening it.
+    func download(_ it: Item) {
+        guard !has(it.id), getting[it.id] == nil else { return }
+        fetching[it.id] = it
+        Task {
+            defer { fetching[it.id] = nil }
+            do { _ = try await get(it) } catch {
+                if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
+                Confirm.shared.ask(Notice(title: "Couldn’t download the book", message: (error as? ApiError)?.message ?? (error as? BookError)?.errorDescription ?? "Check the connection and try again."))
+            }
+        }
+    }
+    func stop(_ id: String) { jobs[id]?.cancel() }
+    /// asked for with the Download button and still coming
+    private(set) var fetching: [String: Item] = [:]
+
     private func save() { if let d = try? JSONEncoder().encode(books) { try? d.write(to: root.appendingPathComponent("books.json"), options: .atomic) } }
 
     func dir(_ id: String) -> URL { root.appendingPathComponent(id, isDirectory: true) }
@@ -111,19 +148,27 @@ final class BookStore {
                 } catch { try? fm.removeItem(at: to); throw error }
             }.value
             if b.author == nil, let a = meta.1, !a.isEmpty { b.author = a }
+            if let l = left[id] { b.place = l.place; b.part = l.part; b.partPlace = l.partPlace; b.done = l.done; b.needsSync = l.needsSync; b.opened = l.opened }
             books[id] = b
+            if left[id] == nil { catchUp(it, asked: Date()) } else { left[id] = nil } // read on another device before: from there
             save()
-            return b
+            return books[id] ?? b
         }
         jobs[id] = j
         return try await j.value
     }
 
     func remove(_ id: String) {
-        books[id] = nil; covers[id] = nil
-        try? FileManager.default.removeItem(at: dir(id))
-        save()
+        Task {
+            if books[id]?.needsSync == true { await sync() } // its place goes to the server first
+            if let b = books[id] { left[id] = b } // the exact place, for when it is downloaded again (and for the server, if it couldn't be told)
+            books[id] = nil; covers[id] = nil
+            try? FileManager.default.removeItem(at: dir(id))
+            save()
+        }
     }
+    /// where removed books were left
+    @ObservationIgnored private var left: [String: SavedBook] = [:] { didSet { if let d = try? JSONEncoder().encode(left) { try? d.write(to: root.appendingPathComponent("left.json"), options: .atomic) } } }
 
     // MARK: the place
 
@@ -145,6 +190,14 @@ final class BookStore {
         save()
     }
 
+    /// Opened, where it was left.
+    func landed(_ id: String, part: Int, partPlace: Double, pages: Int?) {
+        guard var b = books[id] else { return }
+        if b.part < 0 { b.part = part; b.partPlace = partPlace }
+        b.pages = pages ?? b.pages; b.opened = Date()
+        books[id] = b
+        save()
+    }
     func moved(_ id: String, place: Double, part: Int, partPlace: Double, pages: Int?) {
         guard var b = books[id] else { return }
         b.place = place; b.part = part; b.partPlace = partPlace; b.pages = pages ?? b.pages; b.opened = Date(); b.needsSync = true
@@ -158,9 +211,10 @@ final class BookStore {
 
     /// Sends the places read since the server last heard.
     func sync() async {
-        for b in books.values where b.needsSync {
+        for b in Array(books.values) + Array(left.values) where b.needsSync {
             let body: [String: Any] = ["PlaybackPositionTicks": b.done ? 0 : Self.ticks(b), "Played": b.done]
             guard (try? await Api.request("/UserItems/\(b.id)/UserData", query: ["userId": Api.uid], method: "POST", body: body, quiet: true)) != nil else { continue }
+            if left[b.id]?.place == b.place { left[b.id]?.needsSync = false }
             if books[b.id]?.place == b.place { books[b.id]?.needsSync = false }
         }
         save()
@@ -242,6 +296,12 @@ struct BooksScreen: View {
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(w), spacing: 16, alignment: .top), count: 3), alignment: .leading, spacing: 20) {
                     ForEach(all) { it in
                         Button { nav.go(.book(it.id)) } label: { tile(it, w) }.buttonStyle(PressStyle()).offline(store.has(it.id))
+                            .contextMenu {
+                                Button("Read", systemImage: "book") { Task { await nav.read(it) } }
+                                if store.has(it.id) { Button("Remove download", systemImage: "trash", role: .destructive) { store.remove(it.id) } }
+                                else if store.getting[it.id] != nil { Button("Stop the download", systemImage: "stop.circle") { store.stop(it.id) } }
+                                else { Button("Download", systemImage: "arrow.down.circle") { store.download(it) } }
+                            }
                     }
                 }
                 .padding(.horizontal, 20)
@@ -257,6 +317,10 @@ struct BooksScreen: View {
         return VStack(alignment: .leading, spacing: 5) {
             BookCover(it: it, w: w)
                 .overlay(alignment: .bottom) { if r.f > 0, !r.done { bar(r.f).padding(6) } }
+                .overlay(alignment: .topLeading) {
+                    if let g = store.getting[it.id], store.fetching[it.id] != nil { Text("\(Int(g * 100))%").font(.q(12)).monospacedDigit().foregroundStyle(.white).padding(.horizontal, 7).padding(.vertical, 3).background(Color.black.opacity(0.65), in: Capsule()).padding(6) }
+                    else if store.has(it.id) { Image(systemName: "arrow.down.circle.fill").font(.system(size: 18)).foregroundStyle(.white, .black.opacity(0.65)).padding(6).accessibilityLabel("Downloaded") }
+                }
                 .overlay(alignment: .topTrailing) { if r.done { Image(systemName: "checkmark.circle.fill").font(.system(size: 18)).foregroundStyle(Color.bg, Color.pink).padding(6) } }
             Text(it.title).font(.q(13)).foregroundStyle(Color(hex: 0xe6e6e6)).lineLimit(2).multilineTextAlignment(.leading)
             if let a = store.books[it.id]?.author ?? it.people?.first(where: { $0.type == "Author" })?.name { Text(a).font(.q(12)).foregroundStyle(Color.dimText).lineLimit(1) }
@@ -305,6 +369,56 @@ struct BooksScreen: View {
     }
 }
 
+// MARK: - The books on the Downloads page
+
+struct BookDownloads: View {
+    @Environment(Nav.self) private var nav
+    private let store = BookStore.shared
+    @State private var sizes: [String: Int64] = [:]
+    @State private var ask: String?
+
+    var body: some View {
+        let kept = store.books.values.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        let coming = store.fetching.values.filter { !store.has($0.id) }.sorted { $0.title < $1.title }
+        if !kept.isEmpty || !coming.isEmpty {
+            Text("Books").font(.q(20)).foregroundStyle(Color.pink).padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 6).frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(coming) { it in
+                HStack(spacing: 12) {
+                    BookCover(it: it, w: 46, radius: 6)
+                    words(it.title, "Downloading \(Int((store.getting[it.id] ?? 0) * 100))%")
+                    Button { store.stop(it.id) } label: { Image(systemName: "stop.circle").font(.system(size: 22)).foregroundStyle(Color.pink).frame(width: 44, height: 44) }.buttonStyle(PressStyle()).accessibilityLabel("Stop the download")
+                }
+                .padding(.horizontal, 28).padding(.vertical, 6)
+            }
+            ForEach(kept, id: \.id) { b in
+                HStack(spacing: 12) {
+                    Button { nav.reading = b } label: {
+                        HStack(spacing: 12) {
+                            BookCover(it: Item(id: b.id, name: b.title, type: "Book"), w: 46, radius: 6)
+                            words(b.title, [b.author, b.done ? "Finished" : b.place > 0 ? "\(Int((b.place * 100).rounded()))% read" : nil, sizes[b.id].map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }].compactMap { $0 }.joined(separator: " · "))
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressStyle())
+                    Button { ask = b.id } label: { Image(systemName: "checkmark.circle.fill").font(.system(size: 22)).foregroundStyle(Color.pink).frame(width: 44, height: 44) }.buttonStyle(PressStyle()).accessibilityLabel("Downloaded, remove")
+                        .confirmationDialog("Remove this book from the phone?", isPresented: Binding(get: { ask == b.id }, set: { if !$0 { ask = nil } }), titleVisibility: .visible) {
+                            Button("Remove download", role: .destructive) { store.remove(b.id) }
+                        } message: { Text("Your place, bookmarks and highlights are kept.") }
+                }
+                .padding(.horizontal, 28).padding(.vertical, 6)
+            }
+            .task(id: store.books.count) { for id in store.books.keys where sizes[id] == nil { let d = store.dir(id); sizes[id] = await Task.detached { Disk.size(d) }.value } }
+        }
+    }
+    private func words(_ a: String, _ b: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(a).font(.q(15)).foregroundStyle(Color(hex: 0xe6e6e6)).lineLimit(2).multilineTextAlignment(.leading)
+            Text(b).font(.q(12)).foregroundStyle(Color.dimText).monospacedDigit().lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 // MARK: - One book
 
 struct BookScreen: View {
@@ -315,6 +429,7 @@ struct BookScreen: View {
     @State private var fav = false
     @State private var done = false
     @State private var whole = false
+    @State private var ask = false
     private let store = BookStore.shared
     init(id: String) { self.id = id; let s = Api.savedItem(id); _it = State(initialValue: s); _fav = State(initialValue: s?.isFavourite ?? false); _done = State(initialValue: s.map { readPart($0).done } ?? false) }
 
@@ -333,9 +448,14 @@ struct BookScreen: View {
                     HStack(spacing: 30) {
                         small(fav ? "heart.fill" : "heart", "Favourite", fav) { fav.toggle(); let on = fav; Task { if await !Api.setFavourite(id, on) { fav = !on } } }
                         small(done ? "checkmark.circle.fill" : "checkmark.circle", done ? "Finished" : "Mark finished", done) { mark(it) }
-                        if kept != nil { small("iphone.slash", "Remove from phone", false) { store.remove(id) } }
+                        if kept != nil { small("arrow.down.circle.fill", "Downloaded", true) { ask = true } }
+                        else if let g = store.getting[id] { small("stop.circle", "\(Int(g * 100))%", true) { store.stop(id) }.accessibilityLabel("Stop the download") }
+                        else { small("arrow.down.circle", "Download", false) { store.download(it) } }
                     }
                     .padding(.top, 20)
+                    .confirmationDialog("Remove this book from the phone?", isPresented: $ask, titleVisibility: .visible) {
+                        Button("Remove download", role: .destructive) { store.remove(id) }
+                    } message: { Text("Your place, bookmarks and highlights are kept.") }
                     if let o = it.overview, !o.isEmpty {
                         Text(o).font(.q(16)).foregroundStyle(Color(hex: 0xd4d4d4)).lineSpacing(4).lineLimit(whole ? nil : 6).frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.top, 26).onTapGesture { withAnimation(.easeOut(duration: 0.2)) { whole.toggle() } }

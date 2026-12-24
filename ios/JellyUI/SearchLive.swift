@@ -3,8 +3,8 @@ import SwiftUI
 // MARK: - Search
 
 private struct SearchResults {
-    var movies: [Item] = [], shows: [Item] = [], artists: [Item] = [], albums: [Item] = [], songs: [Item] = [], playlists: [Item] = []
-    var total: Int { movies.count + shows.count + artists.count + albums.count + songs.count + playlists.count }
+    var movies: [Item] = [], shows: [Item] = [], artists: [Item] = [], albums: [Item] = [], songs: [Item] = [], playlists: [Item] = [], books: [Item] = []
+    var total: Int { movies.count + shows.count + artists.count + albums.count + songs.count + playlists.count + books.count }
 }
 
 private let clockPath = "M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6a7 7 0 1 1 2.05 4.95l-1.41 1.41A9 9 0 1 0 13 3zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z"
@@ -124,7 +124,7 @@ struct SearchScreen: View {
             let music: Set<String> = ["Audio", "MusicAlbum", "MusicArtist", "Playlist"]
             let rec = offline ? recentItems.filter { Local.has($0) } : recentItems
             carousel("Recent music", rec.filter { music.contains($0.type ?? "") }, sub: recentSub, tap: openRecent, clear: { recentItems = []; saveRecent() }, headTop: offline ? 8 : 30)
-            carousel("Recent movies & TV", rec.filter { !music.contains($0.type ?? "") }, sub: recentSub, tap: openRecent, clear: { recentItems = []; saveRecent() }, headTop: 30)
+            carousel(rec.contains { $0.type == "Book" } ? "Recent movies, TV & books" : "Recent movies & TV", rec.filter { !music.contains($0.type ?? "") }, sub: recentSub, tap: openRecent, clear: { recentItems = []; saveRecent() }, headTop: 30)
             if !offline { trending }
         } else {
             resultsTyped
@@ -145,6 +145,7 @@ struct SearchScreen: View {
         let rows: [(key: String, has: Bool)] = [
             ("movies", !res.movies.isEmpty),
             ("shows", !res.shows.isEmpty),
+            ("books", !res.books.isEmpty),
             ("music", !res.songs.isEmpty),
             ("artists", !res.artists.isEmpty), ("albums", !res.albums.isEmpty), ("playlists", !res.playlists.isEmpty),
         ]
@@ -162,6 +163,7 @@ struct SearchScreen: View {
             carousel("Music", res.songs + cur(dMusic).visible, .square, cloud: cloud(dMusic, "music")) { $0.artistLine.isEmpty ? "Song" : $0.artistLine } tap: { it in
                 focused = false; close {}; Scores.shared.markSearched(it.id); pm.playNow(it)
             }
+        case "books": carousel("Books", res.books, .poster) { recentSub($0) } tap: { go(.book($0.id)) }
         case "artists": carousel("Artists", res.artists, .round) { _ in "Artist" } tap: { go(.artist($0.id)) }
         case "albums": carousel("Albums", res.albums, .square) { $0.albumArtist ?? "Album" } tap: { go(.album($0.id)) }
         default: carousel("Playlists", res.playlists, .square) { _ in "Playlist" } tap: { go(.playlist($0.id)) }
@@ -311,7 +313,8 @@ struct SearchScreen: View {
             VStack(alignment: s == .round ? .center : .leading, spacing: 0) {
                 ZStack {
                     Color(hex: 0x18181c)
-                    if let u = s == .poster ? Pic.poster(it, h: 240) : Pic.thumb(it, 170) { Pic_(u, radius: 0) }
+                    if it.type == "Book" { BookCover(it: it, w: z.width, radius: 0) } // its own cover, or the one inside the file
+                    else if let u = s == .poster ? Pic.poster(it, h: 240) : Pic.thumb(it, 170) { Pic_(u, radius: 0) }
                     else { Text(String(it.title.prefix(1))).font(.q(18)).foregroundStyle(Color.pink) }
                 }
                 .frame(width: z.width, height: z.height)
@@ -380,7 +383,7 @@ struct SearchScreen: View {
 
     private static func shapeOf(_ it: Item) -> TileShape {
         switch it.type {
-        case "Movie", "Series": return .poster
+        case "Movie", "Series", "Book": return .poster
         case "MusicArtist": return .round
         default: return .square
         }
@@ -404,6 +407,7 @@ struct SearchScreen: View {
         case "MusicArtist": return "Artist"
         case "MusicAlbum": return it.albumArtist ?? "Album"
         case "Playlist": return "Playlist"
+        case "Book": return Self.author(it) ?? "Book"
         default: return it.artistLine.isEmpty ? "Song" : it.artistLine
         }
     }
@@ -583,8 +587,12 @@ struct SearchScreen: View {
             var q: [String: Any?] = ["q": query, "limit": 80]
             let plain = String(query.filter { !"\u{2019}\u{2018}'`".contains($0) })
             if plain != query { q["alt"] = plain } // "don't" also as "dont", as the web asks
-            let f: Found = try await Api.get("/JellyUI/Find", q)
-            let r = (f.items ?? []).filter { !$0.isVirtual }
+            async let shelf = Self.findBooks(query)
+            let f: Found? = try? await Api.get("/JellyUI/Find", q)
+            let books = await shelf
+            if Task.isCancelled { return }
+            if f == nil, books.isEmpty { _ = try await Api.get("/JellyUI/Find", q) as Found } // says what went wrong
+            let r = (f?.items ?? []).filter { !$0.isVirtual }
             if Task.isCancelled { return }
             func by(_ t: String) -> [Item] { r.filter { $0.type == t } }
             // the server's results, with anything saved here that it left out still in front
@@ -592,7 +600,7 @@ struct SearchScreen: View {
                 let ids = Set(server.map(\.id)); return local.filter { !ids.contains($0.id) } + server
             }
             res = SearchResults(movies: keep(mine.movies, by("Movie")), shows: by("Series"), artists: by("MusicArtist"), albums: by("MusicAlbum"),
-                                songs: keep(mine.songs, by("Audio")), playlists: by("Playlist"))
+                                songs: keep(mine.songs, by("Audio")), playlists: by("Playlist"), books: keep(mine.books, books))
             error = ""; dym = ""
             if res.total == 0 {
                 struct Sug: Decodable { var suggestion: String? }
@@ -611,7 +619,24 @@ struct SearchScreen: View {
         let songs = SongCache.shared.savedItems().filter { $0.type == "Audio" && hit([$0.title, $0.artistLine, $0.album ?? ""].joined(separator: " ")) }
         let films = VideoDownloads.shared.all.filter { $0.state == .done && $0.kind == "Movie" && hit($0.title) }
             .map { d -> Item in var it = Item(id: d.id, type: "Movie"); it.name = d.title; it.productionYear = d.year; return it }
-        return SearchResults(movies: films, songs: Array(songs.prefix(30)))
+        let books = BookStore.shared.books.values.filter { hit([$0.title, $0.author ?? ""].joined(separator: " ")) }.sorted { $0.title < $1.title }.map { Item(id: $0.id, name: $0.title, type: "Book") }
+        return SearchResults(movies: films, songs: Array(songs.prefix(30)), books: books)
+    }
+
+    // MARK: Books
+
+    private static func author(_ it: Item) -> String? { BookStore.shared.books[it.id]?.author ?? it.people?.first { $0.type == "Author" }?.name }
+
+    /// every book on the server, asked for at most every five minutes (the server's own search looks at titles only, and goes online)
+    private static var shelf: (at: Date, all: [Item])?
+    private static func findBooks(_ query: String) async -> [Item] {
+        if shelf.map({ Date().timeIntervalSince($0.at) > 300 }) ?? true,
+           let all = try? await Api.items(["Recursive": true, "IncludeItemTypes": "Book", "SortBy": "SortName", "Limit": 5000, "Fields": "Path,People", "EnableImageTypes": "Primary", "ImageTypeLimit": 1]) { shelf = (Date(), all.filter { $0.type == "Book" }) }
+        let whole = loose(query), words = whole.split(separator: " ").map(String.init)
+        guard !words.isEmpty else { return [] }
+        func rel(_ it: Item) -> Int { let t = loose(it.title); return t == whole ? 3 : t.hasPrefix(whole) ? 2 : t.contains(whole) ? 1 : 0 }
+        let found = (shelf?.all ?? []).filter { it in let t = loose([it.title, author(it) ?? ""].joined(separator: " ")); return words.allSatisfy { t.contains($0) } }
+        return Array(found.enumerated().sorted { (rel($0.element), -$0.offset) > (rel($1.element), -$1.offset) }.map(\.element).prefix(60))
     }
 }
 

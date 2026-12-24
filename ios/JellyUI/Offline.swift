@@ -169,6 +169,7 @@ final class Net {
         case "MusicAlbum": return SongCache.shared.savedItems().contains { $0.albumId.map(Scores.norm) == n }
         case "MusicArtist": return SongCache.shared.savedItems().contains { ($0.artists ?? []).contains(it.title) || $0.albumArtist == it.title }
         case "Audio": return SongCache.shared.isSaved(id)
+        case "Book": return BookStore.shared.has(id)
         default: return false
         }
     }
