@@ -1,5 +1,8 @@
 package app.monarth.android
 
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.os.Build
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -139,7 +142,7 @@ class RowText(private val words: List<LyricWord>?, plain: String, width: Int, va
     }
 
     private val edge = size * 0.9f // the soft edge's width
-    private var soft: LinearGradient? = null
+    private var soft: Shader? = null
     private var softFor = 0L
     private val move = Matrix()
 
@@ -148,10 +151,12 @@ class RowText(private val words: List<LyricWord>?, plain: String, width: Int, va
         val k = (lit.toLong() shl 32) or (unlit.toLong() and 0xFFFFFFFFL)
         val g = soft.takeIf { softFor == k } ?: run {
             val a1 = lit ushr 24; val a0 = unlit ushr 24
-            val cols = IntArray(9) { i -> val u = i / 8f; val m = 1 - u * u * (3 - 2 * u); ((a0 + (a1 - a0) * m).roundToInt() shl 24) or (lit and 0xFFFFFF) }
-            LinearGradient(0f, 0f, edge, 0f, cols, FloatArray(9) { it / 8f }, Shader.TileMode.CLAMP).also { soft = it; softFor = k }
+            fun at(u: Float): Int { val m = 1 - u * u * (3 - 2 * u); return ((a0 + (a1 - a0) * m).roundToInt() shl 24) or (lit and 0xFFFFFF) }
+            val n = if ('3' in Tour.without) 2 else if ('5' in Tour.without) 4 else 8
+            (if ('b' in Tour.without) BitmapShader(Bitmap.createBitmap(IntArray(STRIP) { at(it / (STRIP - 1f)) }, STRIP, 1, Bitmap.Config.ARGB_8888), Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).also { if (Build.VERSION.SDK_INT >= 33) it.filterMode = BitmapShader.FILTER_MODE_LINEAR }
+            else LinearGradient(0f, 0f, edge, 0f, IntArray(n + 1) { at(it / n.toFloat()) }, FloatArray(n + 1) { it / n.toFloat() }, Shader.TileMode.CLAMP)).also { soft = it; softFor = k }
         }
-        move.setTranslate(mid - edge / 2, 0f); g.setLocalMatrix(move)
+        if ('b' in Tour.without) { move.setScale(edge / STRIP, 1f); move.postTranslate(mid - edge / 2, 0f) } else move.setTranslate(mid - edge / 2, 0f); g.setLocalMatrix(move)
         return g
     }
 
@@ -188,7 +193,7 @@ class RowText(private val words: List<LyricWord>?, plain: String, width: Int, va
         val mx = (p.left + p.right) / 2
         c.save(); if ('t' !in Tour.without) { c.translate(0f, -mx * TILT); c.skew(0f, TILT) }; f(); c.restore()
     }
-    private companion object { const val TILT = 0.0006f }
+    private companion object { const val TILT = 0.0006f; const val STRIP = 64 }
 }
 
 /** A song's lines laid out for one width: each one's text, height and place in the column. */
