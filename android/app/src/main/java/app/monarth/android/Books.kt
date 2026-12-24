@@ -1,5 +1,6 @@
 package app.monarth.android
 
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -121,13 +122,15 @@ fun BooksScreen(id: String) {
     }
     LaunchedEffect(Unit) { load() }
 
+    val place = rememberLazyListState()
     BoxWithConstraints {
         val n = if (maxWidth < 600.dp) 3 else ((maxWidth - 24.dp) / 146.dp).toInt()
         val w = (maxWidth - 40.dp - 16.dp * (n - 1)) / n
         val reading = list.map { it to readPart(it) }.filter { it.second.going }.sortedByDescending { BookStore.books[it.first.id]?.opened ?: 0 }.map { it.first }
         val order = BookPrefs.order
         val rows = remember(list, order, n) { (if (order == "added") list.sortedByDescending { it.dateCreated ?: "" } else list).chunked(n) }
-        Page({ load() }) {
+        KeepPlace(place, n, if (reading.isEmpty()) 2 else 4)
+        Page({ load() }, state = place) {
             if (list.isEmpty()) item(key = "empty") {
                 if (!loaded || failed) LoadGate(failed, { load() }) { Row(Modifier.padding(horizontal = 20.dp).padding(top = 2.dp), Arrangement.spacedBy(16.dp)) { repeat(n) { Skeleton(Modifier.size(w, w * 1.5f), 8.dp) } } }
                 else Box(Modifier.padding(top = 18.dp)) { Note("No books here yet") }
@@ -220,7 +223,7 @@ fun BookScreen(id: String) {
         if (it == null) { item(key = "wait") { LoadGate(failed, { load() }) { Box(Modifier.fillMaxWidth().padding(top = 54.dp), Alignment.Center) { Skeleton(Modifier.size(170.dp, 255.dp), 10.dp) } } }; return@Page }
         item(key = "book") {
             val r = readPart(it)
-            Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.limited(620.dp).fillMaxWidth().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 BookCover(it, 170.dp, Modifier.padding(top = 54.dp).shadow(18.dp, RoundedCornerShape(10.dp)), 10.dp)
                 Txt(it.title, q(25, Pink, TextAlign.Center), Modifier.padding(top = 22.dp).heavy(0.7f))
                 (kept?.author ?: it.author)?.let { a -> Txt(a, q(16, MidText, TextAlign.Center), Modifier.padding(top = 6.dp)) }

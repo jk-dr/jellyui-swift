@@ -239,7 +239,7 @@ fun NotificationsLayer() {
             Front.wait() // music keeps the app running in the background: nothing is asked there
         }
     }
-    if (Notes.open) Sheet("Notifications", gone = { Notes.markSeen(); Notes.open = false }) { c ->
+    if (Notes.open) Sheet("Notifications", gone = { Notes.markSeen(); Notes.open = false }, place = SheetPlace.side) { c ->
         val first = remember { Notes.closing }
         LaunchedEffect(Notes.closing) { if (Notes.closing != first) c.close() }
         NotificationsPanel()

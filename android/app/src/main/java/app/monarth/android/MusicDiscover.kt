@@ -361,26 +361,28 @@ private fun DiscoverSongRow(song: DSong, number: Int?, preview: DiscoverPreview,
 private fun DiscoverListPage(picture: String?, round: Boolean, title: String, line: String, songs: List<DSong>, numbered: Boolean, loading: Boolean, failed: Boolean, retry: suspend () -> Unit) {
     val preview = rememberPreview()
     val said = remember { Said() }
-    val width = pageWidth()
+    val two = LocalWide.current == Wide.expanded
+    val width = if (two) split().first else pageWidth()
     val artW = if (round) minOf(220.dp, width - 32.dp) else minOf(width * 0.7f, 340.dp)
     val rows = remember(songs) { songs.distinctBy { it.key } }
     fun play(s: DSong) { preview.stop(); DiscoverCache.play(s, rows, said::say) }
-    Page(refresh = retry) {
-        item("head") {
-            Column(Modifier.padding(horizontal = 16.dp).padding(top = 60.dp)) {
-                Pic_(picture, Modifier.align(Alignment.CenterHorizontally).size(artW).clip(if (round) CircleShape else RoundedCornerShape(12.dp)), 0.dp)
-                ListTitle(title)
-                if (line.isNotEmpty()) Txt(line, q(13, DimText), Modifier.padding(top = 4.dp))
-                PlayWide(rows.any { it.playable }, Modifier.padding(top = 12.dp)) { rows.firstOrNull { it.playable }?.let(::play) }
-                if (said.text.isNotEmpty()) Txt(said.text, q(12, DimText), Modifier.padding(top = 10.dp))
-            }
+    val top = @Composable {
+        Column(Modifier.limited(560.dp).padding(horizontal = 16.dp).padding(top = 60.dp)) {
+            Pic_(picture, Modifier.align(Alignment.CenterHorizontally).size(artW).clip(if (round) CircleShape else RoundedCornerShape(12.dp)), 0.dp)
+            ListTitle(title)
+            if (line.isNotEmpty()) Txt(line, q(13, DimText), Modifier.padding(top = 4.dp))
+            PlayWide(rows.any { it.playable }, Modifier.padding(top = 12.dp)) { rows.firstOrNull { it.playable }?.let(::play) }
+            if (said.text.isNotEmpty()) Txt(said.text, q(12, DimText), Modifier.padding(top = 10.dp))
         }
+    }
+    Panes(side = { top() }) { Page(refresh = retry) {
+        item("head") { if (!two) top() }
         item("gap") { Gap(30.dp) }
         if (rows.isEmpty()) item("wait") {
             if (failed) LoadGate(true, retry) {} else if (loading) SongColumnSkeleton() else Box(Modifier.padding(horizontal = 12.dp)) { Note("No songs found.") }
         } else itemsIndexed(rows, { _, s -> s.key }, { _, _ -> "song" }) { i, s -> DiscoverSongRow(s, if (numbered) i + 1 else null, preview, Modifier.animateItem()) { play(s) } }
         item("end") { Gap(40.dp) }
-    }
+    } }
 }
 
 /** an artist's or album's page: asked again while songs are still being looked up */

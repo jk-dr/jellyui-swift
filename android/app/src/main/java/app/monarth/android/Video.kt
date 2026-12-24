@@ -1,5 +1,6 @@
 package app.monarth.android
 
+import androidx.compose.ui.platform.LocalConfiguration
 import android.content.pm.ActivityInfo
 import android.view.SurfaceView
 import android.view.WindowManager
@@ -153,9 +154,10 @@ private fun Modifier.shownBy(a: State<Float>): Modifier = layout { m, c -> val p
 // MARK: - Sideways while it is open
 
 private object Orient {
-    fun side(a: ComponentActivity, locked: Boolean) { a.requestedOrientation = if (locked) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_SENSOR }
+    /** (a tablet or an unfolded phone stays as it is held) */
+    fun side(a: ComponentActivity, locked: Boolean) { a.requestedOrientation = if (locked && !isPhone(a)) ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED else if (locked) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_SENSOR }
     /** as the app was before: upright on a phone, whichever way it was held on a tablet */
-    fun back(a: ComponentActivity, was: Int) { a.requestedOrientation = if (was == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED && a.resources.configuration.smallestScreenWidthDp < 600) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else was }
+    fun back(a: ComponentActivity, was: Int) { if (was == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED || was == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) upright(a) else a.requestedOrientation = was }
 }
 
 // MARK: - The screen
@@ -187,12 +189,13 @@ fun VideoScreen(request: PlayRequest) {
     LaunchedEffect(pb.clientStarted) { if (pb.clientStarted) { delay(900); prepGone = true } }
     BackHandler { leave() }
     Box(Modifier.fillMaxSize().background(Color.Black).swallow()) {
+        // (half open on a table: over the fold)
+        val high = LocalFold.current?.takeIf { it.table }?.let { Modifier.fillMaxWidth().height(it.top) } ?: Modifier.fillMaxSize()
         if (everReady) Stage(pb, activity, leave)
-        else if (pb.phase == VideoModel.Phase.error) PlayError(pb, leave)
-        else PrepScreen(pb, leave)
+        else Box(high) { if (pb.phase == VideoModel.Phase.error) PlayError(pb, leave) else PrepScreen(pb, leave) }
         // a stream that waited on the server: its checklist stays over the player until the picture starts, ticks "Begin streaming on
         // client", then fades away (the web's)
-        AnimatedVisibility(everReady && pb.hadGate && !prepGone && pb.phase != VideoModel.Phase.error, enter = fadeIn(snap()), exit = fadeOut(tween(350))) { Box(Modifier.swallow()) { PrepScreen(pb, leave) } }
+        AnimatedVisibility(everReady && pb.hadGate && !prepGone && pb.phase != VideoModel.Phase.error, enter = fadeIn(snap()), exit = fadeOut(tween(350))) { Box(Modifier.swallow().then(high)) { PrepScreen(pb, leave) } }
     }
 }
 
@@ -213,7 +216,8 @@ private fun Stage(pb: VideoModel, activity: ComponentActivity, onExit: () -> Uni
     LaunchedEffect(pb.itemId) { st.loadSegments() }
     LaunchedEffect(Net.metered) { if (Net.metered) st.onData() }
     LaunchedEffect(Net.online) { if (Net.online) st.netBack() }
-    LaunchedEffect(st.landscapeLock) { Orient.side(activity, st.landscapeLock) }
+    val phone = LocalConfiguration.current.let { c -> remember(c) { isPhone(activity) } } // (a phone may be unfolded, or shut, under the film)
+    LaunchedEffect(st.landscapeLock, phone) { Orient.side(activity, st.landscapeLock) }
     BackHandler { st.back() }
 
     val pull by animateFloatAsState(st.pull, if (st.slide == VideoStage.Slide.pull) snap() else spring(0.85f, 305f), label = "pull")
@@ -226,9 +230,12 @@ private fun Stage(pb: VideoModel, activity: ComponentActivity, onExit: () -> Uni
             translationY = pull; val s = 1 - minOf(0.12f, d / 2400); scaleX = s; scaleY = s
             shape = RoundedCornerShape(minOf(28f, d / 4).dp); clip = true
         }) {
+            // half open on a table: the film is over the fold, everything to touch or read about it is under it
+            val fold = LocalFold.current?.takeIf { it.table && !st.pip }
+            Box(if (fold != null) Modifier.fillMaxWidth().height(fold.top) else Modifier.fillMaxSize()) {
             Picture(st)
             if (st.pip) { Subs(st, 6.dp, w.value / 850); return@Box }
-            Subs(st, animateDpAsState(if (st.visible && !st.locked) 140.dp else 52.dp, tween(200), label = "subs").value, 1f)
+            if (fold != null) Subs(st, 16.dp, 1f) else Subs(st, animateDpAsState(if (st.visible && !st.locked) 140.dp else 52.dp, tween(200), label = "subs").value, 1f)
             st.flash?.let { f ->
                 Txt(f.text, q(20), Modifier.align(if (f.side < 0) Alignment.CenterStart else if (f.side > 0) Alignment.CenterEnd else Alignment.Center).padding(horizontal = w * 0.14f)
                     .background(Color.Black.copy(alpha = 0.55f), CircleShape).padding(horizontal = 18.dp, vertical = 10.dp).heavy(0.5f), 1)
@@ -237,6 +244,9 @@ private fun Stage(pb: VideoModel, activity: ComponentActivity, onExit: () -> Uni
                 Spinner(Color.White, 34.dp, 3.dp)
                 if (st.swapMsg.isNotEmpty()) Txt(st.swapMsg, q(14, shadow = Shadow(Color.Black, blurRadius = 8f)))
             }
+            }
+            if (st.pip) return@Box
+            Box(if (fold != null) Modifier.padding(top = fold.bottom).fillMaxSize() else Modifier.fillMaxSize()) {
             if (st.playErr.isNotEmpty()) Column(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.7f)).swallow(), Arrangement.spacedBy(16.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
                 Txt(st.playErr, q(15, hex(0xC4C4C4), TextAlign.Center), Modifier.padding(horizontal = 24.dp))
                 Row(Modifier.widthIn(max = 360.dp), Arrangement.spacedBy(8.dp)) {
@@ -244,6 +254,7 @@ private fun Stage(pb: VideoModel, activity: ComponentActivity, onExit: () -> Uni
                     Btn("Back", Modifier.weight(1f)) { st.exit() }
                 }
             } else { Controls(st, w); Over(st, w) }
+            }
         }
     }
 }
@@ -339,7 +350,8 @@ private fun Controls(st: VideoStage, w: Dp) {
     val padL = side(true); val padR = side(false); val wide = w > 500.dp
     val top = with(LocalDensity.current) { WindowInsets.displayCutout.getTop(this).toDp() }
     val calm = st.scrub == null && !st.hint && !st.barOnly // a scrub, or the hint, has the screen to itself
-    val on = st.visible && !st.locked
+    val fold = LocalFold.current
+    val on = (st.visible || fold?.table == true) && !st.locked // (under the fold they cover nothing: they stay)
     val all = animateFloatAsState(if (on) 1f else 0f, tween(if (on) 160 else 260, easing = LinearOutSlowInEasing), label = "controls")
     val rest = animateFloatAsState(if (calm) 1f else 0f, tween(160, easing = LinearOutSlowInEasing), label = "calm")
     val middle = animateFloatAsState(if (calm && !st.buffering && (tray == null || !wide)) 1f else 0f, tween(160, easing = LinearOutSlowInEasing), label = "middle")
@@ -350,7 +362,7 @@ private fun Controls(st: VideoStage, w: Dp) {
             drawRect(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.7f), Color.Transparent), 0f, a), size = Size(size.width, a))
             drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f)), size.height - b, size.height), Offset(0f, size.height - b), Size(size.width, b))
         })
-        Row(Modifier.align(Alignment.Center).shownBy(middle), Arrangement.spacedBy(if (wide) 30.dp else 6.dp), Alignment.CenterVertically) {
+        Row(Modifier.padding(start = if (fold?.book == true) fold.right else 0.dp).align(Alignment.Center).shownBy(middle), Arrangement.spacedBy(if (wide) 30.dp else 6.dp), Alignment.CenterVertically) {
             if (pb.isEpisode) Step(Icons.Rounded.SkipPrevious, "Previous episode", pb.prevId, st)
             if (!pb.isLive) Jump(-Settings.skipBack, st)
             Box(Modifier.tap { st.togglePlay() }.size(84.dp).soft().described(if (st.playing) "Pause" else "Play"), Alignment.Center) {

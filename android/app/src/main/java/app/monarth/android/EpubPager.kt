@@ -56,6 +56,7 @@ fun readerCss(t: ReadTheme, f: ReadFont, top: Int, bottom: Int): String {
         pre,code,pre *,code *{font-family:monospace!important;white-space:pre-wrap!important}
         a,a *{color:${c(t.link)}!important;text-decoration:none}
         img,svg,video{max-width:100%!important;max-height:calc(100vh - ${top + bottom + 110}px)!important;object-fit:contain;break-inside:avoid}
+        @media(min-width:732px){body{padding-left:calc(50vw - 340px)!important;padding-right:calc(50vw - 340px)!important;column-width:680px!important;column-gap:calc(100vw - 680px)!important}}
         h1,h2,h3,h4{break-after:avoid;line-height:1.25;hyphens:none;-webkit-hyphens:none} p{orphans:2;widows:2}
     """.trimIndent()
 }

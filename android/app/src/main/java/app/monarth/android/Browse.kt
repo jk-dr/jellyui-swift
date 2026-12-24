@@ -1,5 +1,6 @@
 package app.monarth.android
 
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -172,15 +173,17 @@ fun LibraryListScreen(movies: Boolean) {
     val root = LocalRootPage.current
     val saved by remember { derivedStateOf { VideoDownloads.items.isNotEmpty() } }
     var resets by remember { mutableIntStateOf(0) }
+    val list = rememberLazyListState()
     BoxWithConstraints {
         val wide = maxWidth
         // three across on a phone, 28 at the sides, 12 between
         val g = remember(wide) { Grid3(wide - 24.dp) }
+        KeepPlace(list, g.n, 7)
         val pages = maxOf(1, (lib.size + PAGE - 1) / PAGE); val cur = minOf(pageNo, pages)
         val rows = remember(lib, cur, g.n) { lib.drop((cur - 1) * PAGE).take(PAGE).map { it.card }.chunked(g.n) }
         val recCards = remember(rec) { rec.map { it.card }.distinctBy { it.id } }; val newCards = remember(recent) { recent.map { it.card }.distinctBy { it.id } }
         androidx.compose.runtime.CompositionLocalProvider(LocalRowsReset provides resets) {
-            Page(refresh = { load(true); resets++ }) {
+            Page(refresh = { load(true); resets++ }, state = list) {
                 // this library's downloads (they are not a library of their own in the switcher)
                 item(key = "top") { Column { LibraryRoom(root); if (saved) DownloadsLink() } }
                 if (lib.isEmpty() && (!loaded || failed)) {

@@ -1,5 +1,6 @@
 package app.monarth.android
 
+import androidx.compose.foundation.lazy.rememberLazyListState
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -314,8 +315,10 @@ fun DetailScreen(id: String, show: Boolean) {
 
     Box(Modifier.fillMaxSize()) {
         val m = st.model
-        Page {
-            if (m != null) content(st, m, ctx, h, ::flash)
+        val n = rowsAcross(); val list = rememberLazyListState()
+        if (m != null) KeepPlace(list, n, if (m.cast.isEmpty()) 6 else 7)
+        Page(state = list) {
+            if (m != null) content(st, m, ctx, h, ::flash, n)
             else if (st.error != null) item(key = "error") { Box(Modifier.padding(horizontal = 12.dp).padding(top = 50.dp)) { Note(st.error ?: "", error = true) } }
             else item(key = "skeleton") { DetailSkeleton(Nav.seeds[st.route]) }
         }
@@ -334,42 +337,21 @@ private val isAdmin: Boolean get() = Prefs.bool("admin")
 
 // MARK: - The page
 
-private fun LazyListScope.content(st: DetailState, m: DModel, ctx: Context, h: HapticFeedback, flash: (ImageVector, String) -> Unit) {
+private fun LazyListScope.content(st: DetailState, m: DModel, ctx: Context, h: HapticFeedback, flash: (ImageVector, String) -> Unit, across: Int) {
     val show = st.show
     // the top: the episode or film being watched (muted, from where it was left), else the trailer, else the poster; edge to edge,
     // square corners. A tap plays from where the person was, or from the start (a show's first episode)
-    item(key = "hero") {
-        DetailHero(m.poster, m.title, st.preview, m.trailer) {
+    item(key = "hero") { Beside({ Head(m, show); Buttons(st, m, h, flash) }) {
+        DetailHero(m.poster, m.title, st.preview, m.trailer, it) {
             if (m.inLib && m.jf != null) (if (show) st.preview?.first ?: (st.first ?: st.next)?.id else m.jf)?.let { Nav.play = PlayRequest(it) }
             else if (!show && m.canPlayNow == true && m.tmdb != null) Nav.play = PlayRequest(tmdb = m.tmdb)
             else if (m.trailer != null) openLink(ctx, m.trailer)
         }
-    }
-    item(key = "head") {
-        Column(Modifier.padding(horizontal = 28.dp)) {
-            Title(m.title)
-            Facts(m, show)
-            if (m.genres.isNotEmpty()) Txt(m.genres.joinToString(" · "), q(13, DimText), Modifier.padding(top = 8.dp))
-            if (!m.director.isNullOrEmpty()) BasicText(buildAnnotatedString { withStyle(SpanStyle(DimText)) { append("${m.dirLabel}: ") }; append(m.director) }, Modifier.padding(top = 8.dp), q(13, MidText))
-            m.tmdb?.let { PendingRequest.byTmdb[it] }?.let { RequestInfo(it) }
-        }
-    }
-    item(key = "buttons") {
-        Column(Modifier.padding(horizontal = 28.dp).padding(top = 20.dp), Arrangement.spacedBy(10.dp)) {
-            // Play, then Download (or Request), each the full width
-            PlayButton(st, m, h, flash)
-            // always there from the start: greyed out ("Cannot Download") when there is nothing to download
-            // (not in the library, a show with no episodes, or offline with no copy yet)
-            if (show) {
-                val nu = st.next ?: st.first
-                if (nu != null) WideDownload(nu.id, "Download " + epCode(nu), item = nu)
-                // the episodes are still loading: the button is in place, and takes taps once it knows which one
-                else WideDownload(null, "Download", blocked = !m.inLib || st.nextLoaded)
-            } else WideDownload(if (m.inLib) m.jf else null, "Download", blocked = !m.inLib, item = st.item)
-        }
-    }
+    } }
+    item(key = "head") { if (LocalWide.current != Wide.expanded) Head(m, show) }
+    item(key = "buttons") { if (LocalWide.current != Wide.expanded) Buttons(st, m, h, flash) }
     item(key = "below") {
-        Column(Modifier.padding(horizontal = 28.dp)) {
+        Column(Modifier.atMost(TEXT + 56.dp).padding(horizontal = 28.dp)) {
             // a film under way: how far, with the time left beside the bar
             if (!show && m.pct > 0) Row(Modifier.fillMaxWidth().padding(top = 14.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                 Box(Modifier.weight(1f).height(6.dp).progressLine(Color.White.copy(alpha = 0.2f), Pink) { (m.pct / 100).toFloat() })
@@ -392,7 +374,45 @@ private fun LazyListScope.content(st: DetailState, m: DModel, ctx: Context, h: H
             HRow(150.dp * fontScale(), pad = 28.dp) { itemsIndexed(m.cast, key = { i, _ -> i }) { _, c -> CastCard(c) } }
         }
     }
-    if (show) seasons(st, m)
+    if (show) seasons(st, m, across)
+}
+
+/** the picture at the top and, beside it in a wide window, what the title is and its buttons */
+@Composable
+private fun Beside(facts: @Composable () -> Unit, picture: @Composable (Modifier) -> Unit) {
+    val two = LocalWide.current == Wide.expanded
+    val (left, gap) = if (two) split(0.54f, 380.dp, 720.dp) else 0.dp to 0.dp
+    Row {
+        Box(if (two) Modifier.width(left).padding(start = 28.dp) else Modifier.weight(1f)) { picture(if (two) Modifier.clip(RoundedCornerShape(16.dp)) else Modifier) }
+        if (two) Column(Modifier.padding(start = gap).weight(1f)) { facts() }
+    }
+}
+
+/** what the title is: its name, year, length, genres, who made it */
+@Composable
+private fun Head(m: DModel, show: Boolean) =
+    Column(Modifier.padding(horizontal = 28.dp)) {
+        Title(m.title)
+        Facts(m, show)
+        if (m.genres.isNotEmpty()) Txt(m.genres.joinToString(" · "), q(13, DimText), Modifier.padding(top = 8.dp))
+        if (!m.director.isNullOrEmpty()) BasicText(buildAnnotatedString { withStyle(SpanStyle(DimText)) { append("${m.dirLabel}: ") }; append(m.director) }, Modifier.padding(top = 8.dp), q(13, MidText))
+        m.tmdb?.let { PendingRequest.byTmdb[it] }?.let { RequestInfo(it) }
+    }
+
+@Composable
+private fun Buttons(st: DetailState, m: DModel, h: HapticFeedback, flash: (ImageVector, String) -> Unit) {
+    Column(Modifier.atMost(536.dp).padding(horizontal = 28.dp).padding(top = 20.dp), Arrangement.spacedBy(10.dp)) {
+        // Play, then Download (or Request), each the full width
+        PlayButton(st, m, h, flash)
+        // always there from the start: greyed out ("Cannot Download") when there is nothing to download
+        // (not in the library, a show with no episodes, or offline with no copy yet)
+        if (st.show) {
+            val nu = st.next ?: st.first
+            if (nu != null) WideDownload(nu.id, "Download " + epCode(nu), item = nu)
+            // the episodes are still loading: the button is in place, and takes taps once it knows which one
+            else WideDownload(null, "Download", blocked = !m.inLib || st.nextLoaded)
+        } else WideDownload(if (m.inLib) m.jf else null, "Download", blocked = !m.inLib, item = st.item)
+    }
 }
 
 @Composable
@@ -558,9 +578,10 @@ fun MoreText(text: String, modifier: Modifier = Modifier, lines: Int = 10) {
 private fun DetailSkeleton(seed: Nav.Seed?) = Column {
     val hero = Modifier.padding(top = 12.dp).fillMaxWidth().aspectRatio(16f / 9)
     // the poster as the page's header will show it: its colours blurred behind, the poster in the middle
-    if (seed?.img != null) Box(hero.clipToBounds()) { SoftPic(seed.img); Pic_(seed.img, Modifier.fillMaxSize().padding(vertical = 14.dp), 6.dp, fit = true) } else Skeleton(hero, 0.dp)
-    Column(Modifier.padding(horizontal = 28.dp)) {
-        if (seed != null) Title(seed.title) else Skeleton(Modifier.padding(top = 18.dp).size(240.dp, 30.dp), 8.dp)
+    Beside({ if (seed != null) Box(Modifier.padding(horizontal = 28.dp)) { Title(seed.title) } }) { if (seed?.img != null) Box(hero.then(it).clipToBounds()) { SoftPic(seed.img); Pic_(seed.img, Modifier.fillMaxSize().padding(vertical = 14.dp), 6.dp, fit = true) } else Skeleton(hero.then(it), 0.dp) }
+    val beside = LocalWide.current == Wide.expanded
+    Column(Modifier.atMost(TEXT + 56.dp).padding(horizontal = 28.dp)) {
+        if (seed != null) { if (!beside) Title(seed.title) } else Skeleton(Modifier.padding(top = 18.dp).size(240.dp, 30.dp), 8.dp)
         Skeleton(Modifier.padding(top = 12.dp).size(200.dp, 14.dp), 5.dp)
         Skeleton(Modifier.padding(top = 10.dp).size(150.dp, 12.dp), 5.dp)
         Skeleton(Modifier.padding(top = 22.dp).fillMaxWidth().height(44.dp), 22.dp)
@@ -595,7 +616,7 @@ private fun InfoRow(icon: ImageVector, k: String, v: String) = Row(Modifier.fill
 
 // MARK: - Seasons and episodes
 
-private fun LazyListScope.seasons(st: DetailState, m: DModel) {
+private fun LazyListScope.seasons(st: DetailState, m: DModel, across: Int) {
     if (st.seasons.isEmpty()) {
         if (st.noSeasons && m.inLib) item(key = "noseasons") { Box(Modifier.padding(horizontal = 12.dp)) { Note("No seasons in the library yet.") } }
         return
@@ -604,7 +625,7 @@ private fun LazyListScope.seasons(st: DetailState, m: DModel) {
     if (st.epsLoading) item(key = "epload") { Column(Modifier.padding(horizontal = 28.dp), Arrangement.spacedBy(12.dp)) { repeat(3) { Skeleton(Modifier.fillMaxWidth().height(84.dp)) } } }
     else if (st.epsError != null) item(key = "eperr") { Box(Modifier.padding(horizontal = 12.dp)) { Note(st.epsError ?: "", error = true) } }
     else if (st.eps.isEmpty()) item(key = "noeps") { Box(Modifier.padding(horizontal = 12.dp)) { Note("No episodes listed.") } }
-    else items(st.eps, key = { "ep-" + it.id }, contentType = { "ep" }) { EpisodeRow(it, m.inLib) }
+    else items(st.eps.chunked(across), key = { "ep-" + it.first().id }, contentType = { "ep" }) { r -> SideBySide(r, across, { it.id }) { EpisodeRow(it, m.inLib) } }
 }
 
 @Composable

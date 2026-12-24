@@ -1,5 +1,7 @@
 package app.monarth.android
 
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -234,7 +236,10 @@ private val TILE_H = 96.dp
 @Composable
 private fun LibraryGrid(libs: List<Item>, covers: Map<String, LibCover>, width: Dp, modifier: Modifier) {
     val measure = rememberTextMeasurer(); val d = LocalDensity.current
-    val rows = remember(libs, width, d) {
+    // a wide window: as many as fit, with no row left holding just one
+    val n = if (LocalWide.current == Wide.compact) 2 else (width / 200.dp).toInt().coerceIn(3, 5).let { if (it < libs.size && libs.size % it == 1) it - 1 else minOf(it, libs.size.coerceAtLeast(2)) }
+    val rows = remember(libs, width, d, n) {
+        if (n > 2) return@remember libs.chunked(n)
         val half = with(d) { ((width - 10.dp) / 2 - 4.dp).toPx() }
         val out = mutableListOf<List<Item>>(); var waiting: Item? = null
         for (v in libs) {
@@ -258,6 +263,7 @@ private fun LibraryGrid(libs: List<Item>, covers: Map<String, LibCover>, width: 
     Column(modifier, Arrangement.spacedBy(10.dp)) {
         for (row in rows) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             for (v in row) LibraryTile(v, covers[v.id], if (tick > 0 && moving.isNotEmpty() && moving[(tick - 1) % moving.size] == v.id) tick else 0, clock, calm, Modifier.weight(1f))
+            if (n > 2) repeat(n - row.size) { Spacer(Modifier.weight(1f)) }
         }
     }
 }
@@ -482,7 +488,7 @@ fun CollectionScreen(id: String, service: Boolean) {
     LaunchedEffect(Unit) { if (new) m.mode = "all"; if (new || m.tiles.isEmpty()) m.load() }
     // three posters across on a phone, 28 at the sides and 12 between
     val across = pageWidth() - 56.dp
-    val cols = if (across < 544.dp) 3 else ((across + 12.dp) / 162.dp).toInt()
+    val cols = if (across < 544.dp) 3 else ((across + 12.dp) / TILE_STEP).toInt()
     val w = (across - 12.dp * (cols - 1)) / cols
     val sel = remember(m.tiles, m.mode) { m.tiles.filter { m.mode == "all" || it.t == m.mode } }
     val rows = remember(sel, cols) { sel.chunked(cols) }
@@ -496,7 +502,9 @@ fun CollectionScreen(id: String, service: Boolean) {
     Box(Modifier.fillMaxSize().background(Bg)) {
         // the genre's colour washes down from the top of the page behind everything
         if (color != null) Box(Modifier.graphicsLayer { alpha = wash }) { PageTint(color) }
-        Page(bg = Color.Transparent) {
+        val list = rememberLazyListState()
+        KeepPlace(list, cols, 4)
+        Page(bg = Color.Transparent, state = list) {
             item("head") {
                 val banner = if (logo == null) Pic.tmdb(m.backdrop, "w780") else null
                 if (banner != null) Box(Modifier.padding(horizontal = 28.dp).padding(top = 44.dp).fillMaxWidth().height(170.dp).clip(RoundedCornerShape(16.dp))) {

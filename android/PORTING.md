@@ -15,6 +15,7 @@ decisions). Where something is Apple's own, use what Android has for it.
 | `Pictures.kt` | `Pic_` and `ImageStore` |
 | `Glass.kt` | `Modifier.glass(shape, tint)`: Liquid Glass. Something that has to be blurred has `Modifier.hazeSource(state)` |
 | `Nav.kt`, `Shell.kt` | routes, `Nav`, tabs, header, `Page { item {} }` (a lazy scrolling page), pages that grow out of a tile (`ZoomBox`) |
+| `Wide.kt` | tablets, unfolded phones, split screens: `LocalWide` (compact, medium, expanded), `LocalFold`, `pageWidth()`, `Modifier.limited`, `Panes`, `KeepPlace`. A phone (compact) must look the same with or without it |
 | `Offline.kt` | `Local`, `KeptPlaylists`, `ReportOutbox` |
 
 Swift singletons (`X.shared`) are Kotlin `object`s; `@Observable` values are Compose snapshot state. `App.main {}` / `App.io {}` run work that outlives a page.

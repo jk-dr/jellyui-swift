@@ -18,16 +18,17 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         window.isNavigationBarContrastEnforced = false
         super.onCreate(savedInstanceState)
+        upright(this)
         Tour.read(intent)
         if (savedInstanceState == null) opened(intent)
-        setContent {
+        setContent { WideRoot(this) {
             Box(Modifier.fillMaxSize().background(Bg)) {
                 val on = Session.isSignedIn
                 LaunchedEffect(on) { if (on) AppLife.signedIn() else AppLife.signedOut() }
                 LaunchedEffect(Unit) { Tour.signIn() }
                 Crossfade(on, label = "app") { if (it) RootView() else LoginView() }
             }
-        }
+        } }
     }
 
     override fun onNewIntent(intent: android.content.Intent) { super.onNewIntent(intent); setIntent(intent); opened(intent) }

@@ -1,5 +1,6 @@
 package app.monarth.android
 
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.CubicBezierEasing
@@ -256,18 +257,21 @@ fun SearchScreen() {
     val editing = focused || q.isNotEmpty()
     BackHandler(Nav.tab == RootTab.search && Nav.path.isEmpty() && editing) { cancel() }
     val list = rememberLazyListState()
+    // a wide window: the results are in rows of as many as fit, three rows of each kind until the rest is asked for
+    val room = if (LocalWide.current == Wide.compact) null else pageWidth() - 36.dp
+    var whole by rememberSaveable(term) { mutableStateOf("") }
     // scrolling the results puts the keyboard away
     LaunchedEffect(list) { snapshotFlow { list.isScrollInProgress }.drop(1).collect { if (it) focus.clearFocus() } }
     // new words: from the top
     LaunchedEffect(term.isEmpty()) { list.scrollToItem(0) }
 
     Column(Modifier.fillMaxSize().background(Bg)) {
-        SearchBox(q, focused, { q = it }, { focused = it }, types, ::cancel) { remember(); focus.clearFocus() }
+        Box(Modifier.limited()) { SearchBox(q, focused, { q = it }, { focused = it }, types, ::cancel) { remember(); focus.clearFocus() } }
         LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(bottom = Insets.foot + 24.dp + if (PlayerModel.current != null) Insets.mini else 0.dp)) {
             // (first, always: the rows can change their order under it without the list moving to follow one of them)
             item(key = "top") { Spacer(Modifier.height(6.dp)) }
             if (term.isEmpty()) {
-                if (!offline) item(key = "doors") { Doors { focus.clearFocus() } }
+                if (!offline) item(key = "doors") { Box(Modifier.atMost(TEXT)) { Doors { focus.clearFocus() } } }
                 // what was opened from a search, in two rows: music, then films and shows (offline, only what is saved here)
                 val rec = if (offline) SearchStore.recent.filter { Local.has(it) } else SearchStore.recent
                 val act = { it: Item, b: ZoomBox -> tapped(it, b, true) }
@@ -288,16 +292,17 @@ fun SearchScreen() {
                 val songs = res.songs.filter { it.id !in SearchStore.gone }
                 val rows = listOf("movies" to res.movies, "shows" to res.shows, "music" to songs, "artists" to res.artists, "albums" to res.albums, "playlists" to res.playlists)
                 val act = { it: Item, b: ZoomBox -> tapped(it, b, false) }
+                fun grid(t: String) = room?.let { Grid(it, t in whole.split('|')) { whole += "|$t" } }
                 fun <T> cur(d: Disc<T>) = if (d.term == term) d else Disc()
                 fun <T> cloud(d: Disc<T>, f: () -> Unit) = if (offline) null else cur(d).let { Cloud(it.busy, it.done, it.shown, f) }
                 val pick = { r: Route, c: Card, b: ZoomBox -> remember(); focus.clearFocus(); Nav.open(r, c.title, c.img, b) }
                 for (key in rows.filter { it.second.isNotEmpty() }.map { it.first } + rows.filter { it.second.isEmpty() }.map { it.first }) when (key) {
-                    "movies" -> carousel("Movies", res.movies, Shape.poster, term, cur(dMovies).visible, cloud(dMovies, tapFilms), pick = pick, sub = { "Movie" + yr(it) }, tap = act)
-                    "shows" -> carousel("TV Shows", res.shows, Shape.poster, term, cur(dShows).visible, cloud(dShows, tapShows), pick = pick, sub = { "Show" + yr(it) }, tap = act)
-                    "music" -> carousel("Music", (songs + cur(dMusic).visible).distinctBy { it.id }, Shape.square, term, cloud = cloud(dMusic, tapMusic), sub = ::songSub, tap = act)
-                    "artists" -> carousel("Artists", res.artists, Shape.round, term, sub = { "Artist" }, tap = act)
-                    "albums" -> carousel("Albums", res.albums, Shape.square, term, sub = { it.albumArtist ?: "Album" }, tap = act)
-                    else -> carousel("Playlists", res.playlists, Shape.square, term, sub = { "Playlist" }, tap = act)
+                    "movies" -> carousel("Movies", res.movies, Shape.poster, term, cur(dMovies).visible, cloud(dMovies, tapFilms), pick = pick, sub = { "Movie" + yr(it) }, grid = grid("Movies"), tap = act)
+                    "shows" -> carousel("TV Shows", res.shows, Shape.poster, term, cur(dShows).visible, cloud(dShows, tapShows), pick = pick, sub = { "Show" + yr(it) }, grid = grid("TV Shows"), tap = act)
+                    "music" -> carousel("Music", (songs + cur(dMusic).visible).distinctBy { it.id }, Shape.square, term, cloud = cloud(dMusic, tapMusic), sub = ::songSub, grid = grid("Music"), tap = act)
+                    "artists" -> carousel("Artists", res.artists, Shape.round, term, sub = { "Artist" }, grid = grid("Artists"), tap = act)
+                    "albums" -> carousel("Albums", res.albums, Shape.square, term, sub = { it.albumArtist ?: "Album" }, grid = grid("Albums"), tap = act)
+                    else -> carousel("Playlists", res.playlists, Shape.square, term, sub = { "Playlist" }, grid = grid("Playlists"), tap = act)
                 }
             }
         }
@@ -368,17 +373,15 @@ private fun localHits(query: String): Results {
 /** One section of results as a row of tiles that scrolls sideways, titled like Home's rows. With no shape given, each tile takes
  *  its own kind's (the recent rows mix films, songs and artists). */
 private fun LazyListScope.carousel(title: String, items: List<Item>, shape: Shape?, term: String, cards: List<Card> = emptyList(), cloud: Cloud? = null, headTop: Dp = 10.dp, recent: Boolean = false,
-                                   pick: (Route, Card, ZoomBox) -> Unit = { _, _, _ -> }, sub: (Item) -> String, tap: (Item, ZoomBox) -> Unit) {
+                                   pick: (Route, Card, ZoomBox) -> Unit = { _, _, _ -> }, sub: (Item) -> String, grid: Grid? = null, tap: (Item, ZoomBox) -> Unit) {
     if (items.isEmpty() && cards.isEmpty() && cloud == null) return
+    if (grid != null && shape != null) return resultGrid(title, items.take(60), shape, term, cards, cloud, headTop, grid, pick, sub, tap)
     item(key = "row-$title", contentType = "row") {
         val shown = remember(items) { items.take(60) }
         val tall = shape == Shape.poster || (shape == null && shown.any { shapeOf(it) == Shape.poster })
         // with the cloud in the row: the results that have every word typed (in their name or artist) first, then the cloud and what it
         // found, then the looser ones. Nothing close puts the cloud first; everything close puts it last
-        val (close, loose) = remember(shown, term, cloud == null) {
-            if (cloud == null) shown to emptyList() else { val words = looseText(term).split(' ').filter { it.isNotEmpty() }
-                shown.partition { val hay = looseText(listOf(it.title, it.artistLine, it.albumArtist ?: "", it.seriesName ?: "").joinToString(" ")); words.all { w -> w in hay } } }
-        }
+        val (close, loose) = remember(shown, term, cloud == null) { if (cloud == null) shown to emptyList() else nearest(shown, term) }
         Column {
             FilmHead(title, headTop)
             Box(Modifier.padding(vertical = 6.dp)) { HRow(high(if (tall) Shape.poster else Shape.square) + 38.dp * fontScale(), 10.dp, 18.dp) {
@@ -395,6 +398,30 @@ private fun LazyListScope.carousel(title: String, items: List<Item>, shape: Shap
             } }
         }
     }
+}
+
+/** the results with every word typed in their name or artist, and the looser ones */
+private fun nearest(l: List<Item>, term: String): Pair<List<Item>, List<Item>> { val words = looseText(term).split(' ').filter { it.isNotEmpty() }
+    return l.partition { val hay = looseText(listOf(it.title, it.artistLine, it.albumArtist ?: "", it.seriesName ?: "").joinToString(" ")); words.all { w -> w in hay } } }
+
+private class Grid(val room: Dp, val whole: Boolean, val all: () -> Unit)
+
+/** One section of results in a wide window: as many tiles to a row as fit, in the order of the sideways row. */
+private fun LazyListScope.resultGrid(title: String, items: List<Item>, shape: Shape, term: String, cards: List<Card>, cloud: Cloud?, headTop: Dp, grid: Grid,
+                                     pick: (Route, Card, ZoomBox) -> Unit, sub: (Item) -> String, tap: (Item, ZoomBox) -> Unit) {
+    val n = ((grid.room + 10.dp) / (wide(shape) + 10.dp)).toInt().coerceAtLeast(3)
+    val (close, loose) = if (cloud == null) items to emptyList() else nearest(items, term)
+    val end = cloud?.let { if (it.busy) List(4) { null } else listOf(it) } ?: emptyList()
+    val every: List<Any?> = close + cards + end + loose
+    // (the cloud is always among the ones shown)
+    val some = if (grid.whole || every.size <= n * 3) every else every.take(n * 3).let { if (cloud == null || close.size + cards.size < it.size) it else it.dropLast(1) + (if (cloud.busy) null else cloud) }
+    item(key = "row-$title", contentType = "grid-head") { FilmHead(title, headTop); Spacer(Modifier.height(6.dp)) }
+    some.chunked(n).forEachIndexed { i, r -> item(key = "row-$title-$i", contentType = "grid") {
+        Row(Modifier.padding(horizontal = 18.dp).padding(bottom = 12.dp), Arrangement.spacedBy(10.dp)) {
+            for (x in r) when (x) { is Item -> androidx.compose.runtime.key(x.id) { ResultTile(x, shape, term, false, sub, tap) }; is Card -> androidx.compose.runtime.key("c-" + x.id) { CardFound(x, term, pick) }; is Cloud -> CloudTile(x, shape, title); else -> CloudWait(shape) }
+        }
+    } }
+    if (some.size < every.size) item(key = "all-$title", contentType = "all") { Box(Modifier.padding(horizontal = 18.dp).tap(action = grid.all).height(44.dp).padding(horizontal = 10.dp), Alignment.Center) { Txt("Show all ${every.size}", q(15, Pink)) } }
 }
 
 @Composable
