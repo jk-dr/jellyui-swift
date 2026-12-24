@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -502,7 +503,9 @@ private fun LyricsLayer(st: FullState, early: Boolean, woke: Int, showLyrics: Bo
         }
     }) {
         val p = plan.pane
-        val area = if (phone) Modifier.fillMaxSize().padding(top = (g.top + 76).dp, bottom = (g.foot + g.bottom).dp, end = LYRIC_EDGE) else Modifier.offset(p.left.dp, p.top.dp).size(p.width.dp, p.height.dp)
+        val area = if (phone) Modifier.fillMaxSize().padding(top = (g.top + 76).dp, bottom = (g.foot + g.bottom).dp, end = LYRIC_EDGE)
+        // (what animates between songs asks its content to fill the window: the pane keeps its own size)
+        else Modifier.fillMaxSize().wrapContentSize(Alignment.TopStart).offset(p.left.dp, p.top.dp).size(p.width.dp, p.height.dp)
         CompositionLocalProvider(LocalInk provides st.look.ink) {
             // the last song's lines stay, still, and fade out as the new ones come up: taken away at once, the column was empty for
             // the moment the new one needed to find its place

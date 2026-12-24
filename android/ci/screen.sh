@@ -15,7 +15,7 @@ for n in re.findall(r"<node [^>]*>", sys.stdin.read()):
 # see PATTERN [SECONDS]: until it is on screen
 see() { for _ in $(seq "${2:-8}"); do [ -z "$(at "$1")" ] || return 0; sleep 1; done; fail "not on screen: $1"; }
 unseen() { sleep 1; [ -z "$(at "$1")" ] || fail "still on screen: $1"; }
-tap_like() { see "$1"; local p; p=$(at "$1"); [ -n "$p" ] || fail "gone from the screen: $1"; tap ${p% *} ${p#* }; }
+tap_like() { see "$1"; local p; for _ in 1 2 3 4; do p=$(at "$1"); [ -n "$p" ] && break; sleep 1; done; [ -n "$p" ] || fail "gone from the screen: $1"; tap ${p% *} ${p#* }; }
 # reach PATTERN: scrolls down until it is on screen, clear of the bottom edge
 reach() {
   local p

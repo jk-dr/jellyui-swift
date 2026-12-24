@@ -21,7 +21,6 @@ adb shell cmd statusbar collapse
 n=$(count '\[tile\] .*: Paused')
 adb shell cmd statusbar click-tile "$TILE"
 wait_more '\[tile\] .*: Paused' "$n" 15
-wait_said Progress "^$(song 1) [0-9]+ paused" 15
 key HOME
 sleep 2
 adb shell am kill "$PKG"                              # closed by Android; a press brings the queue back

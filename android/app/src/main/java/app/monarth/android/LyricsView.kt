@@ -124,7 +124,7 @@ class RowText(private val words: List<LyricWord>?, plain: String, width: Int, va
                 val part = if (s == a && e == b || w.pt != null) w else w.copy(t = w.t + whole * (s - a) / n, e = w.t + whole * (e - a) / n)
                 val dur = maxOf(0.05, part.end - part.t)
                 val sweep = Sweep(part, W, dur) { k -> if (a + k <= s) 0.0 else if (a + k >= e) W else abs(x(a + k) - x0).toDouble() }
-                val letters = if (!isJumpy(part)) null else buildList<Letter> {
+                val letters = if (!isJumpy(part) || 'l' in Tour.without) null else buildList<Letter> {
                     val it = BreakIterator.getCharacterInstance(); it.setText(text.substring(s, e))
                     var p = it.first(); var q = it.next()
                     while (q != BreakIterator.DONE) {
@@ -168,7 +168,7 @@ class RowText(private val words: List<LyricWord>?, plain: String, width: Int, va
             // the middle of the soft edge, from the word's left: crosses the word while it is sung (through its syllables' times)
             val mid = p.sweep.mid(rel, edge.toDouble())
             val x0 = p.left + mid - edge / 2; val x1 = x0 + edge
-            if (x1 <= p.left) fill(p, unlit, null) else if (x0 >= p.right) fill(p, lit, null) else fill(p, lit, light(lit, unlit, (p.left + mid).toFloat()))
+            if (x1 <= p.left) fill(p, unlit, null) else if (x0 >= p.right) fill(p, lit, null) else fill(p, lit, if ('g' in Tour.without) null else light(lit, unlit, (p.left + mid).toFloat()))
             val ls = p.letters
             if (ls != null && rel > -0.45 && rel < dur + 0.45) {
                 val up = jumpHeight(ls.size, dur) * size
@@ -186,7 +186,7 @@ class RowText(private val words: List<LyricWord>?, plain: String, width: Int, va
      *  word) it is drawn where it is asked to be. */
     private inline fun lifted(c: android.graphics.Canvas, p: Piece, f: () -> Unit) {
         val mx = (p.left + p.right) / 2
-        c.save(); c.translate(0f, -mx * TILT); c.skew(0f, TILT); f(); c.restore()
+        c.save(); if ('t' !in Tour.without) { c.translate(0f, -mx * TILT); c.skew(0f, TILT) }; f(); c.restore()
     }
     private companion object { const val TILT = 0.0006f }
 }

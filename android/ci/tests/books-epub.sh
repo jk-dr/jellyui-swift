@@ -41,8 +41,7 @@ was=$(grep -oE 'part [0-9]+/5 page [0-9]+/[0-9]+' "$LOG" | tail -1)
 server_set '{"down": true}'
 n=$(grep -cE 'book.*part ' "$LOG")
 launch books; sleep 9; shot offline-library
-tap_text "The Lighthouse Accountant"; sleep 3; shot offline-book
-tap_text Continue; sleep 6; shot offline-reading
+tap_text "The Lighthouse Accountant"; sleep 8; shot offline-reading   # (its card under Continue reading opens the book itself)
 [ "$(grep -cE 'book.*part ' "$LOG")" -gt "$n" ] || fail "it did not open with no connection"
 say "was at $was, reopened at $(grep -oE 'part [0-9]+/5 page [0-9]+/[0-9]+' "$LOG" | tail -1)"
 assert_no_crash

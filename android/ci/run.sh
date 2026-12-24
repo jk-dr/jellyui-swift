@@ -38,6 +38,9 @@ sleep 15
 for p in com.google.android.apps.nexuslauncher com.google.android.googlequicksearchbox; do adb shell am force-stop $p; done
 adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null
 adb shell input keyevent HOME; sleep 5
+# the first start on a fresh phone is slow enough to garble a swipe: one is done before anything is looked at
+adb shell am start -W -n "$PKG/app.monarth.android.MainActivity" -e plain 1 >/dev/null 2>&1; sleep 15
+adb shell am force-stop "$PKG"; adb shell input keyevent HOME; sleep 3
 
 bad=0
 for n in "${names[@]}"; do

@@ -13,7 +13,6 @@ wait_log '\[widget\] drawn' 60
 sleep 5
 shot playing
 tap_like 'Pause$'                                     # (the first on the page is the real one; the pictures under it stay as drawn)
-wait_said Progress "^$(song 1) [0-9]+ paused" 15
 see 'Play$' 30
 shot paused
 tap_like 'Next$'

@@ -4,7 +4,7 @@
 . "$(dirname "$0")/../video.sh"
 fresh
 launch "kept-$(film 1)"
-wait_log '\[tour\] kept' 60
+wait_log '\[tour\] kept$' 60
 server_set '{"down": true}'
 wait_log '\[video\] playing' 90
 sleep 3; shot saved-film
