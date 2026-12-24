@@ -1,6 +1,505 @@
 package app.monarth.android
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.HeartBroken
+import androidx.compose.material.icons.rounded.HighlightOff
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.QueuePlayNext
+import androidx.compose.material.icons.rounded.Sensors
+import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import java.text.Normalizer
 
-// STUB (owner: films and shows).
-@Composable fun SearchScreen() = Soon("Search")
+// MARK: - Search
+
+/** what the box asks, and the library types each line needs */
+private val HINTS = listOf("What do you want to watch?" to emptyList(), "What do you want to listen to?" to listOf("music"), "What do you want to read?" to listOf("books"),
+    "What do you want to stream?" to listOf("livetv"), "What do you want to reminisce on?" to listOf("homevideos", "photos"))
+private val EASE = CubicBezierEasing(0.22f, 0.61f, 0.36f, 1f)
+private const val CLOUD_D = "M7 18.5h10.5a4 4 0 0 0 .6-7.95A5.5 5.5 0 0 0 7.4 9.1 4.75 4.75 0 0 0 7 18.5z"
+private const val PLUS_D = "M12 10.4v4.4M9.8 12.6h4.4"
+
+private data class Results(val movies: List<Item> = emptyList(), val shows: List<Item> = emptyList(), val artists: List<Item> = emptyList(), val albums: List<Item> = emptyList(), val songs: List<Item> = emptyList(), val playlists: List<Item> = emptyList()) {
+    val total: Int get() = movies.size + shows.size + artists.size + albums.size + songs.size + playlists.size
+}
+
+/** what a cloud tile found past the library for `term`: `pool` was fetched, `shown` of it is in the row */
+private data class Disc<T>(val term: String = "", val pool: List<T> = emptyList(), val shown: Int = 0, val page: Int = 0, val busy: Boolean = false, val done: Boolean = false) {
+    val visible: List<T> get() = pool.take(shown)
+}
+
+@Serializable private data class HintsAnswer(val searchHints: List<Item>? = null)
+@Serializable private data class ShowsAnswer(val items: List<SeerrTile>? = null, val more: Boolean? = null)
+@Serializable private data class SuggestAnswer(val suggestion: String? = null)
+
+/** lower case, without apostrophes or accents, every other mark a space: for comparing what was typed with names */
+fun looseText(t: String): String {
+    val out = StringBuilder()
+    for (ch in Normalizer.normalize(t.lowercase(), Normalizer.Form.NFD)) {
+        if (ch in "'\u2019\u2018`" || Character.getType(ch) == Character.NON_SPACING_MARK.toInt()) continue
+        out.append(if (ch.isLetterOrDigit()) ch else ' ')
+    }
+    return out.split(' ').filter { it.isNotEmpty() }.joinToString(" ")
+}
+
+/** best match first: the exact name, then names starting with it, then names containing it */
+fun rankCards(cards: List<Card>, t: String): List<Card> {
+    val low = t.lowercase()
+    return cards.sortedByDescending { c -> val n = c.title.lowercase(); if (n == low) 3 else if (n.startsWith(low)) 2 else if (low in n) 1 else 0 }
+}
+
+/** The search tab's state: it stays as it was while other tabs and pages are open. */
+object SearchStore {
+    /** what was opened from a search, newest first */
+    var recent by mutableStateOf(Prefs.string("recentSearchItems")?.let { runCatching { json.decodeFromString<List<Item>>(it) }.getOrNull() } ?: emptyList()); private set
+    /** songs deleted from the server: they leave the results and the recent rows at once */
+    var gone by mutableStateOf<Set<String>>(emptySet()); private set
+
+    private fun save(l: List<Item>) { recent = l; Prefs.set("recentSearchItems", json.encodeToString(l)) }
+    fun opened(it: Item) = save((listOf(it) + recent.filter { r -> r.id != it.id }).take(20))
+    fun forget(it: Item) = save(recent.filter { r -> r.id != it.id })
+    fun replace(it: Item) { if (recent.any { r -> r.id == it.id }) save(recent.map { r -> if (r.id == it.id) it else r }) }
+    /** to be called when a song is deleted from the server */
+    fun songDeleted(id: String) { gone = gone + id; if (recent.any { it.id == id }) save(recent.filter { it.id != id }) }
+    fun words(term: String) { if (term.isNotEmpty()) Prefs.set("recentSearches", (listOf(term) + Prefs.strings("recentSearches").filter { !it.equals(term, true) }).take(8)) }
+}
+
+private enum class Shape { poster, square, round }
+private const val K = 0.72f // tiles smaller than Home's; names and row titles keep their size
+private fun wide(s: Shape): Dp = (if (s == Shape.poster) 130 else 140).dp * K
+private fun high(s: Shape): Dp = (if (s == Shape.poster) 195 else 140).dp * K
+private fun shapeOf(it: Item) = when (it.type) { "Movie", "Series" -> Shape.poster; "MusicArtist" -> Shape.round; else -> Shape.square }
+private val MUSIC = setOf("Audio", "MusicAlbum", "MusicArtist", "Playlist")
+private fun yr(it: Item) = it.productionYear?.let { y -> " · $y" } ?: ""
+private fun songSub(it: Item) = it.artistLine.ifEmpty { "Song" }
+private fun recentSub(it: Item) = when (it.type) { "Movie" -> "Movie" + yr(it); "Series" -> "Show" + yr(it); "MusicArtist" -> "Artist"; "MusicAlbum" -> it.albumArtist ?: "Album"; "Playlist" -> "Playlist"; else -> songSub(it) }
+
+@Composable
+fun SearchScreen() {
+    var q by remember { mutableStateOf("") }
+    var res by remember { mutableStateOf(Results()) }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    var dym by remember { mutableStateOf("") }
+    // what the cloud tiles found past the library, per kind
+    var dMovies by remember { mutableStateOf(Disc<Card>()) }
+    var dShows by remember { mutableStateOf(Disc<Card>()) }
+    var dMusic by remember { mutableStateOf(Disc<Item>()) }
+    var types by remember { mutableStateOf<List<String>>(emptyList()) }
+    var home by remember { mutableStateOf(Mem.stale<HomeData>("home") ?: Api.saved<HomeData>("/JellyUI/Home")) }
+    var focused by remember { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
+    val term = q.trim()
+    val now = rememberUpdatedState(term)
+    // with no connection: only what is on this phone (no Discover, no looking online, no trending)
+    val offline = !Net.online
+
+    // One search per change of the box. A slow answer for old words can't be shown for new ones: the run ends when the box changes.
+    LaunchedEffect(term, offline) {
+        if (term.isEmpty()) { res = Results(); loading = false; dym = ""; error = ""; return@LaunchedEffect }
+        // what is saved on this phone shows at once, before the server answers (on slow Wi-Fi that can take a while)
+        val mine = withContext(Dispatchers.Default) { localHits(term) }
+        res = mine; error = ""; dym = ""
+        if (offline) { loading = false; return@LaunchedEffect }
+        loading = true
+        delay(250)
+        try {
+            // the library's own films, shows, artists, albums, songs and playlists, searched on the server with nothing online.
+            // (Jellyfin's own search is what the YouTube / SoundCloud plugin hooks into: it went online on every search)
+            val plain = term.filter { it !in "\u2019\u2018'`" } // "don't" also as "dont"
+            val r = Api.get<ItemsResult>("/JellyUI/Find", mapOf("q" to term, "limit" to 80, "alt" to plain.takeIf { it != term })).items.filter { !it.isVirtual }.distinctBy { it.id }
+            fun by(t: String) = r.filter { it.type == t }
+            // the server's results, with anything saved here that it left out still in front
+            fun keep(local: List<Item>, server: List<Item>): List<Item> { val ids = server.mapTo(HashSet()) { it.id }; return local.filter { it.id !in ids } + server }
+            res = Results(keep(mine.movies, by("Movie")), by("Series"), by("MusicArtist"), by("MusicAlbum"), keep(mine.songs, by("Audio")), by("Playlist"))
+            if (res.total == 0) dym = attempt { Api.get<SuggestAnswer>("/JellyUI/Suggest", mapOf("q" to term), quiet = true) }?.suggestion ?: ""
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { if (res.total == 0) error = if (e is java.io.IOException) "The server can’t be reached" else e.message ?: "Something went wrong" }
+        loading = false
+    }
+    LaunchedEffect(offline) {
+        if (offline) return@LaunchedEffect
+        if (home == null) Plugin.home()?.let { home = it; Mem.set("home", it) }
+        attempt { Api.views() }?.let { v -> types = v.mapNotNull { it.collectionType } }
+    }
+    // a song edited from its menu: its new name and picture
+    LaunchedEffect(Unit) {
+        while (true) {
+            val t = snapshotFlow { Editor.target }.first { it != null } ?: continue
+            snapshotFlow { Editor.target }.first { it == null }
+            if (res.songs.none { it.id == t } && SearchStore.recent.none { it.id == t }) continue
+            val n = Api.freshSong(t) ?: continue
+            res = res.copy(songs = res.songs.map { if (it.id == t) n else it }); SearchStore.replace(n)
+        }
+    }
+
+    fun remember() = SearchStore.words(now.value)
+    fun cancel() { focus.clearFocus(); q = "" }
+
+    /** A tap on a cloud tile: shows 10 more of what was already fetched, or asks the server for the next page. */
+    fun <T> more(get: () -> Disc<T>, set: (Disc<T>) -> Unit, id: (T) -> String, have: Set<String>, fetch: suspend (String, Int) -> Pair<List<T>, Boolean?>) {
+        focus.clearFocus(); remember()
+        val t = now.value
+        val d = get().let { if (it.term == t) it else Disc(term = t) }
+        if (d.busy || d.done) return
+        if (d.pool.size > d.shown) { set(d.copy(shown = minOf(d.pool.size, d.shown + 10))); return }
+        set(d.copy(busy = true))
+        App.main {
+            val (got, more) = fetch(t, d.page)
+            if (get().term != t) return@main // typed again meanwhile
+            // what is new (not in the library's row, not found before) is added
+            val seen = d.pool.mapTo(HashSet(have)) { id(it) }
+            val new = got.filter { seen.add(id(it)) }
+            val pool = d.pool + new; val shown = minOf(pool.size, d.shown + 10)
+            // the server says when there is no more (shows); otherwise a page with nothing new is the end
+            set(Disc(t, pool, shown, d.page + 1, false, if (more != null) !more && shown == pool.size else new.isEmpty()))
+        }
+    }
+    val tapFilms = { more({ dMovies }, { dMovies = it }, { it.id }, res.movies.mapTo(HashSet()) { it.id }, ::fetchMovies) }
+    val tapShows = { more({ dShows }, { dShows = it }, { it.id }, res.shows.mapTo(HashSet()) { it.id }, ::fetchShows) }
+    val tapMusic = { more({ dMusic }, { dMusic = it }, { it.id }, res.songs.mapTo(HashSet()) { it.id }, ::fetchMusic) }
+
+    /** a tile was tapped */
+    fun tapped(it: Item, box: ZoomBox, fromRecent: Boolean) {
+        remember(); focus.clearFocus()
+        if (!fromRecent) SearchStore.opened(it) // the recent row keeps its order
+        if (it.type == "Audio") { Scores.markSearched(it.id); PlayerModel.playNow(it) }
+        else Nav.open(it.route, it.title, Pic.poster(it), box)
+    }
+
+    val editing = focused || q.isNotEmpty()
+    BackHandler(Nav.tab == RootTab.search && Nav.path.isEmpty() && editing) { cancel() }
+    val list = rememberLazyListState()
+    // scrolling the results puts the keyboard away
+    LaunchedEffect(list) { snapshotFlow { list.isScrollInProgress }.drop(1).collect { if (it) focus.clearFocus() } }
+    // new words: from the top
+    LaunchedEffect(term.isEmpty()) { list.scrollToItem(0) }
+
+    Column(Modifier.fillMaxSize().background(Bg)) {
+        SearchBox(q, focused, { q = it }, { focused = it }, types, ::cancel) { remember(); focus.clearFocus() }
+        LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(bottom = Insets.foot + 24.dp + if (PlayerModel.current != null) Insets.mini else 0.dp)) {
+            // (first, always: the rows can change their order under it without the list moving to follow one of them)
+            item(key = "top") { Spacer(Modifier.height(6.dp)) }
+            if (term.isEmpty()) {
+                if (!offline) item(key = "doors") { Doors { focus.clearFocus() } }
+                // what was opened from a search, in two rows: music, then films and shows (offline, only what is saved here)
+                val rec = if (offline) SearchStore.recent.filter { Local.has(it) } else SearchStore.recent
+                val act = { it: Item, b: ZoomBox -> tapped(it, b, true) }
+                carousel("Recent music", rec.filter { it.type in MUSIC }, null, term, headTop = if (offline) 8.dp else 30.dp, recent = true, sub = ::recentSub, tap = act)
+                carousel("Recent movies & TV", rec.filter { it.type !in MUSIC }, null, term, headTop = 30.dp, recent = true, sub = ::recentSub, tap = act)
+                // under an empty search: the trending and popular rows, from Home's data
+                val secs = home?.takeIf { it.ready == true && !offline }?.sections ?: emptyList()
+                secs.forEachIndexed { i, s ->
+                    val cards = s.items.map { it.card }.distinctBy { it.id }
+                    if (cards.isNotEmpty()) item(key = "trend$i", contentType = "trend") { Column { FilmHead(s.title, 32.dp); FilmRow(filmRowHeight()) { items(cards, key = { it.id }, contentType = { "tile" }) { FilmTile(it) { focus.clearFocus() } } } } }
+                }
+            } else {
+                if (loading && res.total == 0) item(key = "wait") { Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) { Spinner(DimText) } }
+                if (error.isNotEmpty()) item(key = "error") { Txt(error, q(15, Danger, TextAlign.Center), Modifier.fillMaxWidth().padding(horizontal = 26.dp, vertical = 12.dp)) }
+                if (!loading && res.total == 0 && error.isEmpty() && dym.isNotEmpty()) item(key = "dym") { DidYouMean(dym) { q = dym } }
+                // one row per kind; the first three end in a cloud tile that looks past the library, 10 at a time. Rows that found something
+                // come first, in their usual order. Only the library's own finds count: a row filled from its cloud tile stays where it was tapped
+                val songs = res.songs.filter { it.id !in SearchStore.gone }
+                val rows = listOf("movies" to res.movies, "shows" to res.shows, "music" to songs, "artists" to res.artists, "albums" to res.albums, "playlists" to res.playlists)
+                val act = { it: Item, b: ZoomBox -> tapped(it, b, false) }
+                fun <T> cur(d: Disc<T>) = if (d.term == term) d else Disc()
+                fun <T> cloud(d: Disc<T>, f: () -> Unit) = if (offline) null else cur(d).let { Cloud(it.busy, it.done, it.shown, f) }
+                val pick = { r: Route, c: Card, b: ZoomBox -> remember(); focus.clearFocus(); Nav.open(r, c.title, c.img, b) }
+                for (key in rows.filter { it.second.isNotEmpty() }.map { it.first } + rows.filter { it.second.isEmpty() }.map { it.first }) when (key) {
+                    "movies" -> carousel("Movies", res.movies, Shape.poster, term, cur(dMovies).visible, cloud(dMovies, tapFilms), pick = pick, sub = { "Movie" + yr(it) }, tap = act)
+                    "shows" -> carousel("TV Shows", res.shows, Shape.poster, term, cur(dShows).visible, cloud(dShows, tapShows), pick = pick, sub = { "Show" + yr(it) }, tap = act)
+                    "music" -> carousel("Music", (songs + cur(dMusic).visible).distinctBy { it.id }, Shape.square, term, cloud = cloud(dMusic, tapMusic), sub = ::songSub, tap = act)
+                    "artists" -> carousel("Artists", res.artists, Shape.round, term, sub = { "Artist" }, tap = act)
+                    "albums" -> carousel("Albums", res.albums, Shape.square, term, sub = { it.albumArtist ?: "Album" }, tap = act)
+                    else -> carousel("Playlists", res.playlists, Shape.square, term, sub = { "Playlist" }, tap = act)
+                }
+            }
+        }
+    }
+}
+
+// MARK: The box
+
+@Composable
+private fun SearchBox(q: String, focused: Boolean, change: (String) -> Unit, onFocus: (Boolean) -> Unit, types: List<String>, cancel: () -> Unit, done: () -> Unit) {
+    val editing = focused || q.isNotEmpty()
+    val open by animateFloatAsState(if (editing) 1f else 0f, tween(300, easing = EASE), label = "cancel")
+    val texts = remember(types) { HINTS.filter { h -> h.second.isEmpty() || h.second.any { it in types } }.map { it.first } }
+    var n by remember { mutableIntStateOf(0) }
+    val quiet = LocalStill.current || editing
+    // the empty box's line changes every 5 s, but never while it is being typed in
+    LaunchedEffect(texts, quiet) { while (!quiet && texts.size > 1) { delay(5000); Front.wait(); n++ } }
+    val want = remember { FocusRequester() }
+    Box(Modifier.padding(horizontal = 16.dp).padding(top = Insets.top + Insets.head + 8.dp, bottom = 4.dp).fillMaxWidth()) {
+        Box(Modifier.padding(end = 78.dp * open).fillMaxWidth().height(48.dp).clip(CircleShape).background(hex(0x1A1A1C)).border(if (focused) 2.dp else 1.dp, if (focused) hex(0xE6E6E6) else hex(0x2A2A2D), CircleShape)
+            .tap(press = false) { want.requestFocus() }) {
+            Svg("M24 14a10 10 0 11-20 0 10 10 0 0120 0z M22 22l7 7", 22.dp, hex(0x3E2222), Modifier.align(Alignment.CenterStart).offset(13.dp), 32f, 2.6f)
+            // the old line rises out of the top while the new one rises in from below; what is typed starts at the left
+            if (q.isEmpty()) AnimatedContent(texts[n % texts.size], Modifier.fillMaxSize().padding(horizontal = 44.dp),
+                { (slideInVertically(tween(500, easing = EASE)) { it / 2 } + fadeIn(tween(500))) togetherWith (slideOutVertically(tween(500, easing = EASE)) { -it / 2 } + fadeOut(tween(500))) }, label = "hint") { t ->
+                Box(Modifier.fillMaxSize(), if (focused) Alignment.CenterStart else Alignment.Center) { Txt(t, q(16, hex(0x8A5A5A)), lines = 1) }
+            }
+            BasicTextField(q, change, Modifier.fillMaxSize().padding(horizontal = 44.dp).focusRequester(want).onFocusChanged { onFocus(it.isFocused) }.called("Search"), textStyle = q(16, if (focused) hex(0xD4D4D4) else hex(0x6F6262)), singleLine = true,
+                cursorBrush = SolidColor(Pink), keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Search), keyboardActions = KeyboardActions { done() },
+                decorationBox = { f -> Box(Modifier.fillMaxSize(), Alignment.CenterStart) { f() } })
+        }
+        if (editing || open > 0f) Box(Modifier.align(Alignment.CenterEnd).graphicsLayer { alpha = open; translationX = (1 - open) * 28.dp.toPx() }.tap(editing, action = cancel).size(70.dp, 48.dp), Alignment.CenterEnd) { Txt("Cancel", q(16, Pink), lines = 1) }
+    }
+}
+
+// MARK: Looking past the library (the cloud tiles)
+
+private class Cloud(val busy: Boolean, val done: Boolean, val shown: Int, val tap: () -> Unit)
+
+/** films that are not in the library (the On-Demand plugin adds them to the server's own search with no length yet) */
+private suspend fun fetchMovies(t: String, page: Int): Pair<List<Card>, Boolean?> {
+    val r = attempt { Api.get<HintsAnswer>("/Search/Hints", mapOf("userId" to Api.uid, "searchTerm" to t, "startIndex" to page * 30, "limit" to 30, "includeItemTypes" to "Movie")) }
+    return rankCards((r?.searchHints ?: emptyList()).filter { (it.runTimeTicks ?: 0L) == 0L }.map { it.card }, t) to null
+}
+/** the shows that are not in the library, 10 a page (the server's pages start at 1) */
+private suspend fun fetchShows(t: String, page: Int): Pair<List<Card>, Boolean?> {
+    val r = attempt { Api.get<ShowsAnswer>("/JellyUI/Shows", mapOf("q" to t, "page" to page + 1), quiet = true) }
+    return rankCards((r?.items ?: emptyList()).map { it.card }, t) to r?.more
+}
+/** songs from YouTube / SoundCloud (the YtSearch plugin answers the server's own search) */
+private suspend fun fetchMusic(t: String, page: Int): Pair<List<Item>, Boolean?> {
+    val r = attempt { Api.get<HintsAnswer>("/Search/Hints", mapOf("userId" to Api.uid, "searchTerm" to t, "startIndex" to page * 30, "limit" to 30, "includeItemTypes" to "Audio")) }
+    return (r?.searchHints ?: emptyList()).filter { it.type == "Audio" } to null
+}
+
+/** Saved songs and downloaded films whose name (or a song's artist or album) holds every word typed. */
+private fun localHits(query: String): Results {
+    val words = looseText(query).split(' ').filter { it.isNotEmpty() }
+    if (words.isEmpty()) return Results()
+    fun hit(text: String): Boolean { val t = looseText(text); return words.all { it in t } }
+    val songs = SongCache.savedItems().filter { it.type == "Audio" && hit("${it.title} ${it.artistLine} ${it.album ?: ""}") }
+    val films = VideoDownloads.all.filter { it.done && it.kind == "Movie" && hit(it.title) }.map { Item(id = it.id, name = it.title, type = "Movie", productionYear = it.year) }
+    return Results(movies = films, songs = songs.take(30).distinctBy { it.id })
+}
+
+// MARK: Rows of tiles
+
+/** One section of results as a row of tiles that scrolls sideways, titled like Home's rows. With no shape given, each tile takes
+ *  its own kind's (the recent rows mix films, songs and artists). */
+private fun LazyListScope.carousel(title: String, items: List<Item>, shape: Shape?, term: String, cards: List<Card> = emptyList(), cloud: Cloud? = null, headTop: Dp = 10.dp, recent: Boolean = false,
+                                   pick: (Route, Card, ZoomBox) -> Unit = { _, _, _ -> }, sub: (Item) -> String, tap: (Item, ZoomBox) -> Unit) {
+    if (items.isEmpty() && cards.isEmpty() && cloud == null) return
+    item(key = "row-$title", contentType = "row") {
+        val shown = remember(items) { items.take(60) }
+        val tall = shape == Shape.poster || (shape == null && shown.any { shapeOf(it) == Shape.poster })
+        // with the cloud in the row: the results that have every word typed (in their name or artist) first, then the cloud and what it
+        // found, then the looser ones. Nothing close puts the cloud first; everything close puts it last
+        val (close, loose) = remember(shown, term, cloud == null) {
+            if (cloud == null) shown to emptyList() else { val words = looseText(term).split(' ').filter { it.isNotEmpty() }
+                shown.partition { val hay = looseText(listOf(it.title, it.artistLine, it.albumArtist ?: "", it.seriesName ?: "").joinToString(" ")); words.all { w -> w in hay } } }
+        }
+        Column {
+            FilmHead(title, headTop)
+            Box(Modifier.padding(vertical = 6.dp)) { HRow(high(if (tall) Shape.poster else Shape.square) + 38.dp * fontScale(), 10.dp, 18.dp) {
+                // (a first item that never changes: tiles put in front of the ones showing don't scroll the row)
+                item(key = "start") { Spacer(Modifier.size(0.dp)) }
+                items(close, key = { it.id }, contentType = { "tile" }) { ResultTile(it, shape, term, recent, sub, tap) }
+                items(cards, key = { "c-" + it.id }, contentType = { "card" }) { CardFound(it, term, pick) }
+                if (cloud != null) {
+                    if (cloud.busy) items(4, key = { "wait$it" }, contentType = { "wait" }) { CloudWait(shape ?: Shape.square) }
+                    // (another key after every page: the row would follow the cloud to the end, past what it just found)
+                    else item(key = "cloud${cloud.shown}", contentType = "cloud") { CloudTile(cloud, shape ?: Shape.square, title) }
+                }
+                items(loose, key = { it.id }, contentType = { "tile" }) { ResultTile(it, shape, term, recent, sub, tap) }
+            } }
+        }
+    }
+}
+
+@Composable
+private fun ResultTile(it: Item, shape: Shape?, term: String, recent: Boolean, sub: (Item) -> String, tap: (Item, ZoomBox) -> Unit) {
+    val s = shape ?: shapeOf(it); val w = wide(s); val h = high(s)
+    val r = if (s == Shape.round) w / 2 else 8.dp
+    val box = remember(it.id) { ZoomBox(r.value) }
+    var menu by remember { mutableStateOf(false) }
+    val song = it.type == "Audio"
+    val hold = if (song || recent) ({ menu = true }) else null
+    val dim = song && !Net.playable(it)
+    Column(Modifier.graphicsLayer { alpha = if (dim) 0.35f else 1f }.tap(long = hold) { tap(it, box) }.width(w), horizontalAlignment = if (s == Shape.round) Alignment.CenterHorizontally else Alignment.Start) {
+        Box(Modifier.size(w, h).zoomBox(box).then(if (song) Modifier.savedEdge(it.id, r) else Modifier).clip(RoundedCornerShape(r)).background(hex(0x18181C)), Alignment.Center) {
+            val u = if (s == Shape.poster) VideoDownloads.entry(it.id)?.poster?.let(VideoDownloads::pic).takeIf { _ -> !Net.online } ?: Pic.poster(it, 240) else Pic.thumb(it, 170)
+            if (u != null) Pic_(u, Modifier.fillMaxSize(), 0.dp) else Txt(it.title.take(1), q(18, Pink))
+        }
+        Mark(it.title, term)
+        Txt(sub(it), q(10.5f, DimText), Modifier.padding(top = 1.dp), 1)
+        if (hold != null) Menu(menu, { menu = false }) {
+            if (song) SearchSongMenu(it) { menu = false }
+            if (recent) MenuItem("Remove from recent", Icons.Rounded.Close, danger = true) { menu = false; SearchStore.forget(it) }
+        }
+    }
+}
+
+/** films and shows found past the library, each with a small cloud */
+@Composable
+private fun CardFound(c: Card, term: String, pick: (Route, Card, ZoomBox) -> Unit) {
+    val w = wide(Shape.poster); val box = remember(c.id) { ZoomBox(8f) }
+    Column(Modifier.tap { pick(c.route, c, box) }.width(w)) {
+        Box(Modifier.size(w, high(Shape.poster)).zoomBox(box).clip(RoundedCornerShape(8.dp)).background(hex(0x18181C)), Alignment.Center) {
+            if (c.img != null) Pic_(c.img, Modifier.fillMaxSize(), 0.dp) else Txt(c.title.take(1), q(18, Pink))
+            Box(Modifier.align(Alignment.TopEnd).padding(4.dp).background(Color.Black.copy(alpha = 0.55f), CircleShape).padding(3.dp)) { Svg(CLOUD_D, 10.dp, Color.White, stroke = 2f) }
+        }
+        Mark(c.title, term)
+        Txt(c.sub, q(10.5f, DimText), Modifier.padding(top = 1.dp), 1)
+    }
+}
+
+/** the cloud at the end (or start) of a row; named like the tiles beside it, so its row lines up with the others */
+@Composable
+private fun CloudTile(c: Cloud, s: Shape, title: String) {
+    val w = wide(s); val h = high(s); val ink = if (c.done) DimText else Pink
+    Column(Modifier.tap(!c.done, action = c.tap).called(if (c.done) "Nothing more" else "Look for more $title online").width(w), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(w, h).background(hex(0x16161A), RoundedCornerShape(8.dp)).drawBehind {
+            val t = 1.5.dp.toPx()
+            drawRoundRect(Color.White.copy(alpha = 0.09f), Offset(t / 2, t / 2), Size(size.width - t, size.height - t), CornerRadius(8.dp.toPx()), Stroke(t, pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()))))
+        }, Alignment.Center) {
+            val z = minOf(w, h) * 0.55f
+            Svg(CLOUD_D, z, ink, stroke = 1.5f)
+            // a plus inside it while there is more to ask for
+            if (!c.done) Svg(PLUS_D, z, ink, stroke = 1.5f) else Txt("Nothing more", q(10, DimText), Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp), 1)
+        }
+        Row(Modifier.padding(top = 5.dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) { Sym(Icons.Rounded.Dns, 13, Pink); Txt("External", q(14, Pink), lines = 1) }
+    }
+}
+/** placeholders the size of the tiles while it looks */
+@Composable
+private fun CloudWait(s: Shape) = Column { val w = wide(s)
+    Skeleton(Modifier.size(w, high(s)), 8.dp); Skeleton(Modifier.padding(top = 8.dp).size(w * 0.75f, 12.dp), 5.dp); Skeleton(Modifier.padding(top = 5.dp).size(w * 0.45f, 9.dp), 4.dp)
+}
+
+/** a name with what was typed picked out in pink */
+@Composable
+private fun Mark(name: String, term: String) {
+    val i = if (term.isEmpty()) -1 else name.indexOf(term, ignoreCase = true)
+    val t = if (i < 0) androidx.compose.ui.text.AnnotatedString(name) else buildAnnotatedString { append(name.take(i)); withStyle(SpanStyle(Pink)) { append(name.substring(i, i + term.length)) }; append(name.drop(i + term.length)) }
+    BasicText(t, Modifier.padding(top = 5.dp), q(14, hex(0xD4D4D4)), maxLines = 1, overflow = TextOverflow.Ellipsis)
+}
+
+/** "Did you mean": the library name closest to what was typed */
+@Composable
+private fun DidYouMean(t: String, tap: () -> Unit) = Row(Modifier.padding(horizontal = 14.dp).tap(action = tap).fillMaxWidth().background(SurfaceHi, RoundedCornerShape(12.dp)).padding(horizontal = 8.dp, vertical = 6.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+    Box(Modifier.size(38.dp).background(Pink, RoundedCornerShape(8.dp)), Alignment.Center) { Txt("?", q(16, Bg)) }
+    Txt("Did you mean “$t”?", q(16, Pink), Modifier.weight(1f), 1)
+}
+
+// MARK: The doors to Discover
+
+@Composable
+private fun Doors(before: () -> Unit) = Column(Modifier.padding(horizontal = 28.dp).padding(bottom = 14.dp)) {
+    Txt("Discover", q(20, Pink), Modifier.padding(top = 8.dp, bottom = 12.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Door("Movies", Icons.Rounded.Movie, 0xE0507A, 0x7A2A5A, Modifier.weight(1f)) { before(); Nav.go(Route.Discover("movie")) }
+        Door("TV", Icons.Rounded.Tv, 0x4F7BE0, 0x2A3A7A, Modifier.weight(1f)) { before(); Nav.go(Route.Discover("tv")) }
+        Door("Music", null, 0x3FB58A, 0x1E5A4A, Modifier.weight(1f)) { before(); Nav.go(Route.Discover("music")) }
+    }
+}
+@Composable
+private fun Door(name: String, icon: ImageVector?, a: Long, b: Long, modifier: Modifier, tap: () -> Unit) = Box(modifier.tap(action = tap).height(92.dp).clip(RoundedCornerShape(14.dp)).background(Brush.linearGradient(listOf(hex(a), hex(b))))) {
+    val c = Color.White.copy(alpha = 0.22f)
+    // music: two joined notes, set in a little from the corner so the whole mark shows
+    Box(Modifier.align(Alignment.BottomEnd).offset(if (icon == null) 0.dp else 14.dp, if (icon == null) 4.dp else 8.dp).graphicsLayer { rotationZ = 18f }) { if (icon != null) Sym(icon, 54, c) else BasicText("\u266B", style = TextStyle(c, 50.sp, FontWeight.SemiBold)) }
+    Txt(name, q(19, Color.White), Modifier.align(Alignment.BottomStart).padding(14.dp), 1)
+}
+
+// TODO(lead): Music.kt's SongMenuItems(it, close) (this one has no playlists and can't delete a song)
+@Composable
+private fun SearchSongMenu(it: Item, close: () -> Unit) {
+    val fav = Favs.isFav(it)
+    MenuItem("Play next", Icons.Rounded.QueuePlayNext) { close(); PlayerModel.playNext(it) }
+    MenuItem("Add to queue", Icons.Rounded.PlaylistAdd) { close(); PlayerModel.addToQueue(listOf(it)) }
+    MenuItem("Start radio", Icons.Rounded.Sensors) { close(); App.main { Plugin.startRadio(it.id) } }
+    MenuItem(if (fav) "Remove from favourites" else "Add to favourites", if (fav) Icons.Rounded.HeartBroken else Icons.Rounded.Favorite) { close(); Favs.toggle(it) }
+    it.albumId?.let { a -> MenuItem("Go to album", Icons.Rounded.Layers) { close(); Nav.go(Route.Album(a)) } }
+    if (SongCache.isSaved(it.id)) MenuItem("Delete my download", Icons.Rounded.HighlightOff, danger = true) { close(); SongCache.drop(it.id) }
+    if (Prefs.bool("admin") && Net.online && !PlayerModel.isOnline(it)) MenuItem("Edit", Icons.Rounded.Edit) { close(); Editor.target = it.id }
+}

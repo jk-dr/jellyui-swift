@@ -50,20 +50,24 @@ swipe() { adb shell input swipe "$1" "$2" "$3" "$4" "${5:-300}"; }             #
 key() { adb shell input keyevent "$1"; }                                       # key BACK, key HOME, key MEDIA_PAUSE
 typed() { adb shell input text "${1// /%s}"; }                                 # typed "two words" (letters and numbers)
 
-# tap_text TEXT: taps the middle of the first thing whose text or description is exactly TEXT.
-# (Android gives no screen contents while something on it never stops moving: use tap X Y there.)
-tap_text() {
-  local at
-  for _ in 1 2 3 4 5; do
-    adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
-    at=$(adb exec-out cat /sdcard/ui.xml 2>/dev/null | python3 -c '
+# at_text TEXT: prints where the middle of the first thing is whose text or description is exactly TEXT (nothing if there is none now)
+at_text() {
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
+  adb exec-out cat /sdcard/ui.xml 2>/dev/null | python3 -c '
 import re, sys, html
 for n in re.findall(r"<node [^>]*>", sys.stdin.read()):
     a = dict(re.findall(r"([\w-]+)=\"([^\"]*)\"", n))
     if sys.argv[1] in (html.unescape(a.get("text", "")), html.unescape(a.get("content-desc", ""))):
         x1, y1, x2, y2 = map(int, re.findall(r"-?\d+", a["bounds"]))
         print((x1 + x2) // 2, (y1 + y2) // 2)
-        break' "$1") || true
+        break' "$1" || true
+}
+# tap_text TEXT: taps it, once it is there.
+# (Android gives no screen contents while something on it never stops moving: use tap X Y there.)
+tap_text() {
+  local at
+  for _ in 1 2 3 4 5; do
+    at=$(at_text "$1")
     # shellcheck disable=SC2086
     if [ -n "$at" ]; then tap $at; return; fi
     sleep 1

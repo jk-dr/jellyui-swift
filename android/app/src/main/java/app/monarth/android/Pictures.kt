@@ -90,6 +90,8 @@ object ImageStore {
     private suspend fun fetch(url: String): Bitmap? {
         cached(url)?.let { return it }
         Disk.read(Disk.pics, url)?.let { d -> decode(d) }?.let { Disk.touch(Disk.pics, url); mem.put(url, it); return it }
+        // a download's own picture, from the phone
+        if (url.startsWith("file:")) return runCatching { decode(java.io.File(android.net.Uri.parse(url).path!!).readBytes()) }.getOrNull()?.also { mem.put(url, it) }
         val u = url.toHttpUrlOrNull() ?: return null
         val r = Request.Builder().url(u)
         // the sign-in token goes only to the person's own server, never to a picture host elsewhere (Deezer, Apple, TMDB)

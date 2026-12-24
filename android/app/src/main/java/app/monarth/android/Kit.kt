@@ -291,7 +291,7 @@ object Confirm {
 fun ConfirmHost() {
     val r = Confirm.pending ?: return
     AlertDialog(onDismissRequest = { Confirm.pending = null }, containerColor = hex(0x1D1D20), shape = RoundedCornerShape(28.dp),
-        title = { Txt(r.title, q(20, Pink)) }, text = { Txt(r.message, q(15, MidText)) },
+        title = { Txt(r.title, q(20, Pink)) }, text = if (r.message.isEmpty()) null else { { Txt(r.message, q(15, MidText)) } },
         dismissButton = if (r.notice) null else { { TextButton({ Confirm.pending = null }) { Txt("Cancel", q(16, MidText)) } } },
         confirmButton = { TextButton({ Confirm.pending = null; if (!r.notice) App.main { r.run() } }) { Txt(r.button, q(16, if (r.notice) Pink else Danger)) } })
 }
