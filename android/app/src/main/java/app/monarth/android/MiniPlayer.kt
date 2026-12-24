@@ -38,7 +38,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
@@ -61,7 +60,7 @@ fun MiniPlayer() {
     val scope = rememberCoroutineScope()
     val h = LocalHapticFeedback.current
     val d = LocalDensity.current
-    val window = LocalWindowInfo.current.containerSize.width
+    val column = with(d) { fullPlan().let { p -> if (p.phone) p.W.dp.roundToPx() - LYRIC_EDGE.roundToPx() else p.pane.width.dp.roundToPx() } } // the lyrics' own, on the full screen
     var menu by remember { mutableStateOf(false) }
     val tint = remember { Animatable(Pic.square(it, 160)?.let(CoverColours::cached)?.let(CoverColours::bar) ?: hex(0x1C1C1F)) }
     LaunchedEffect(it.id) {
@@ -73,7 +72,7 @@ fun MiniPlayer() {
     }
     // everything the full screen draws first (its big cover, the next song's, the queue's thumbnails, the lyrics laid out) is made
     // ready while the bar shows, so the sheet never slides up with an empty square
-    LaunchedEffect(it.id, PlayerModel.queue.size, window) { FullArt.warm(window, d) }
+    LaunchedEffect(it.id, PlayerModel.queue.size, column) { FullArt.warm(column, d) }
     val shape = RoundedCornerShape(20.dp)
     Box(Modifier.padding(horizontal = 12.dp).fillMaxWidth()
         .pointerInput(Unit) {
@@ -149,18 +148,18 @@ object FullArt {
         Unit
     }
 
-    /** the song playing and the next one in full (their lyrics too), the queue's nearby rows as thumbnails */
-    suspend fun warm(window: Int, d: Density) {
+    /** `column`: the lyrics' width (px). The song playing and the next one in full (their lyrics too), the queue's nearby rows as thumbnails */
+    suspend fun warm(column: Int, d: Density) {
         val c = PlayerModel.current ?: return
-        prepare(c); lyrics(c, window, d)
-        PlayerModel.next?.let { n -> prepare(n); if (!PlayerModel.isOnline(n)) lyrics(n, window, d) }
+        prepare(c); lyrics(c, column, d)
+        PlayerModel.next?.let { n -> prepare(n); if (!PlayerModel.isOnline(n)) lyrics(n, column, d) }
         val q = PlayerModel.queue; val i = PlayerModel.index
         val lo = maxOf(0, i - 2); val hi = minOf(q.size, i + 25)
         if (lo < hi) coroutineScope { for (u in q.subList(lo, hi).mapNotNull { Pic.thumb(it, 132) }.distinct()) if (ImageStore.cached(u) == null) launch { ImageStore.load(u) } }
     }
-    private suspend fun lyrics(it: Item, window: Int, d: Density) {
+    private suspend fun lyrics(it: Item, column: Int, d: Density) {
         val l = LyricsStore.load(it) ?: return
-        if (l.isNotEmpty()) withContext(Dispatchers.Default) { runCatching { warmLyrics(l, window, d) } }
+        if (l.isNotEmpty()) withContext(Dispatchers.Default) { runCatching { warmLyrics(l, column, d) } }
     }
 
     private var opening = false

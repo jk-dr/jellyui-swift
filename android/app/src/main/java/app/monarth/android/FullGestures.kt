@@ -19,8 +19,11 @@ fun turnedBack(now: Float, peak: Float, speed: Float): Boolean = speed < -30 || 
 fun coast(v: Float): Float = v / 4
 
 /** The queue's geometry: how far the controls have risen at a level (0 closed, 1 small, 2 full), and where the list sits. */
-class QGeo(val H: Float, val top: Float, val bottom: Float) {
-    val lift = H * 0.27f
+class QGeo(val H: Float, val top: Float, val bottom: Float, /** the height of the controls, and where the lyrics end above them */ val foot: Float = 222f) {
+    // (in a very low window no further than the header)
+    val lift = min(H * 0.27f, H - foot - bottom - top - 66).coerceAtLeast(1f)
+    /** the progress bar's end, over the controls' own bottom */
+    val bar = foot - 91
     val qtop = top + 12
     val range = max(1f, H - qtop - lift - 4 - bottom)
     /** how far the controls have risen at level p */
@@ -37,7 +40,7 @@ class Places(val small: Rect, val large: Rect) {
         fun side(W: Float, room: Float) = max(72f, min(420f, min(W * 0.82f, room - 90)))
         fun of(W: Float, g: QGeo, qp: Float, nameH: Float): Places {
             val L = g.lifted(qp); val up = max(0f, L - g.lift)
-            val room = g.H - (g.top + 64) - (222 + g.bottom + min(L, g.lift))
+            val room = g.H - (g.top + 64) - (g.foot + g.bottom + min(L, g.lift))
             val side = side(W, room); val x = (W - side) / 2; val y = g.top + 64 + (room - nameH - side) / 2 - up
             return Places(Rect(16f, g.top + 14 - up, 60f, g.top + 58 - up), Rect(x, y, x + side, y + side))
         }
@@ -110,6 +113,10 @@ interface FullStage {
     val showsLyrics: Boolean
     val canLyrics: Boolean
     fun places(): Places
+    /** the cover can be dragged between two places */
+    val carries: Boolean get() = true
+    /** a layout with its own rule for where a swipe may begin */
+    fun ownZone(p: Offset): Zone? = null
     /** the queue follows the finger to this level; it springs back to a level */
     fun dragQueue(level: Float)
     fun returnQueue(level: Float)
@@ -123,22 +130,24 @@ interface FullStage {
 }
 
 /** Where a touch may begin a swipe of the screen (rather than scroll the lyrics or the songs). */
-enum class Zone { none, all, /** the cover is not taken from here */ noCover }
+enum class Zone { none, all, /** the cover is not taken from here */ noCover, /** only a swipe down, which closes the screen */ down }
 fun zoneAt(p: Offset, s: FullStage): Zone {
+    s.ownZone(p)?.let { return it }
     val g = s.geo; val L = g.lifted(s.qp); val low = min(L, g.lift); val up = max(0f, L - g.lift)
     if (s.qp >= 1.5f) return if (p.y in g.qtop + g.listY(s.qp)..g.qtop + g.listY(s.qp) + 52) Zone.noCover else Zone.none
     val floor = g.H - L - 4 - g.bottom // the controls end here, and the small queue's list begins
     if (p.y > floor) return Zone.none
-    if (p.y > floor - 222) {
+    if (p.y > floor - g.foot) {
         // the progress bar keeps its own touches
-        val bar = g.H - L - 131 - g.bottom - BAR_FOOT
+        val bar = g.H - L - g.bar - g.bottom - BAR_FOOT
         return if (p.y in bar - 40..bar) Zone.none else Zone.all
     }
     if (!s.showsLyrics) return Zone.all
     if (reach(s.places().small).contains(p)) return Zone.all
     if (p.y < g.top + 64 - up) return if (p.y > g.top + 8 - up) Zone.all else Zone.none
     // the strip down the right edge: the lines stop 92 from it, so the strip takes all of that empty margin
-    return if (p.x > s.W - 88 && p.y < g.H - 222 - g.bottom - low) Zone.all else Zone.none
+    // (and what is beside the column, in a window wider than it)
+    return if ((p.x > s.W - 88 || p.x < 0) && p.y < g.H - g.foot - g.bottom - low) Zone.all else Zone.none
 }
 /** what stands under the progress bar's own 40: its times */
 const val BAR_FOOT = 8f
@@ -161,7 +170,7 @@ class FullSwipe(private val s: FullStage, private val start: Offset, private val
     /** A finger resting on the large cover picks it up: any way it moves now takes the cover along (a quick swipe there still raises
      *  the queue or closes the screen). */
     fun rests(): Boolean {
-        if (mode != Mode.undecided || zone != Zone.all || s.showsLyrics || s.qp >= 1.2f || !s.atRest || !s.places().large.contains(start)) return false
+        if (mode != Mode.undecided || zone != Zone.all || !s.carries || s.showsLyrics || s.qp >= 1.2f || !s.atRest || !s.places().large.contains(start)) return false
         armed = true; s.lift(true)
         return true
     }
@@ -170,7 +179,7 @@ class FullSwipe(private val s: FullStage, private val start: Offset, private val
     fun songChanged() { if (mode == Mode.cover) { mode = Mode.over; s.lift(false) } }
 
     private fun takesCover(t: Offset): Boolean {
-        if (zone != Zone.all || s.qp >= 1.2f || !s.atRest) return false
+        if (zone != Zone.all || !s.carries || s.qp >= 1.2f || !s.atRest) return false
         if (s.showsLyrics) return reach(s.places().small).contains(start) && t.y > -abs(t.x)
         if (!s.places().large.contains(start)) return false
         // anything that leans left; only a clear swipe up (within 14 degrees of straight, or leaning right) is the queue, straight
@@ -178,7 +187,7 @@ class FullSwipe(private val s: FullStage, private val start: Offset, private val
         return armed || (t.x < 0 && (if (t.y < 0) -t.x > 0.25f * -t.y else -t.x > 1.5f * t.y))
     }
     /** a swipe up on the large cover that has not come far enough to tell which way it goes (its first few points are unsteady) */
-    private fun unsure(t: Offset) = zone == Zone.all && !armed && !s.showsLyrics && s.qp < 1.2f && t.y < 0 && t.getDistance() < 16 && s.places().large.contains(start)
+    private fun unsure(t: Offset) = zone == Zone.all && s.carries && !armed && !s.showsLyrics && s.qp < 1.2f && t.y < 0 && t.getDistance() < 16 && s.places().large.contains(start)
 
     private fun carry(t: Offset) {
         val g = grab ?: s.places().let { p -> if (s.showsLyrics) Grab(p.small, p.large, false, start) else Grab(p.large, p.small, true, start) }.also { grab = it; s.lift(true) }
@@ -198,9 +207,10 @@ class FullSwipe(private val s: FullStage, private val start: Offset, private val
         if (mode == Mode.cover) { carry(t); return }
         if (mode == Mode.undecided) {
             if (abs(t.x) > abs(t.y) * 1.5f) return
+            if (zone == Zone.down) { if (t.y <= 0) return; mode = Mode.sheet }
             // over the small queue, only a swipe down from the very top (above the large cover, beside the small one) closes the
             // player; from the cover, the lyrics or lower, it puts the queue away
-            mode = if (t.y > 0 && (base == 0f || (base == 1f && start.y < s.geo.top + 64))) Mode.sheet else if (t.y < 0 && edge) return else Mode.queue
+            else mode = if (t.y > 0 && (base == 0f || (base == 1f && start.y < s.geo.top + 64))) Mode.sheet else if (t.y < 0 && edge) return else Mode.queue
         }
         if (mode == Mode.sheet) { pull = max(pull, t.y); s.dragSheet(max(0f, t.y)) }
         else { val l = s.geo.level(s.geo.lifted(base) - t.y); qPeak = max(qPeak, l); s.dragQueue(l) }

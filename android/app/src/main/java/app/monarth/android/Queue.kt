@@ -122,9 +122,9 @@ private class Carry(val list: LazyListState, val scope: CoroutineScope, val dens
 /** The queue: no title; the songs (the playing one at the top). In the full queue a chevron at the top lowers it and a close button
  *  slides in at the bottom right. Swipe a song to the right to take it out (the red deepens as it goes); hold one for its menu, or
  *  carry it to another place. Pulling the list down at its top lowers the queue; a long, fast swipe up in the small queue opens the
- *  full one. */
+ *  full one. `high`: its height. Beside the player (a wide window) it is only a list: no levels, no chevron. */
 @Composable
-fun QueuePanel(st: FullState, full: Boolean) {
+fun QueuePanel(st: FullState, full: Boolean, high: Float = st.geo.H - st.geo.qtop) {
     val g = st.geo; val d = LocalDensity.current
     val queue = PlayerModel.queue; val index = PlayerModel.index
     val list = rememberLazyListState(index.coerceIn(0, max(0, queue.size - 1)))
@@ -138,17 +138,18 @@ fun QueuePanel(st: FullState, full: Boolean) {
     LaunchedEffect(Unit) { snapshotFlow { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) to PlayerModel.queue.size }.collect { (last, n) -> if (n > 0 && last >= n - 6) PlayerModel.moreQueue() } }
 
     val pull = remember { Animatable(0f) }
-    val height = with(d) { (g.H - g.qtop).dp.toPx() }
+    val height = with(d) { high.dp.toPx() }
+    val levels = st.plan.phone
     val state = rememberUpdatedState(st)
     class Touch { var on = false; var raw = 0f; var moved = 0f; var wentDown = false }
     val touch = remember { Touch() }
-    val conn = remember(height) {
+    val conn = remember(height, levels) {
         object : NestedScrollConnection {
             fun to(v: Float) {
                 touch.raw = v
                 val y = rubber(v, height)
                 // pulled down past its top: down a level
-                if (y > 60 * d.density && touch.on) { touch.on = false; touch.raw = 0f; val s = state.value; s.setQueue(max(0f, s.qp.roundToInt() - 1f), false); scope.launch { pull.animateTo(0f, springy(0.42f, 0.9f)) }; return }
+                if (levels && y > 60 * d.density && touch.on) { touch.on = false; touch.raw = 0f; val s = state.value; s.setQueue(max(0f, s.qp.roundToInt() - 1f), false); scope.launch { pull.animateTo(0f, springy(0.42f, 0.9f)) }; return }
                 scope.launch { pull.snapTo(y) }
             }
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -172,7 +173,7 @@ fun QueuePanel(st: FullState, full: Boolean) {
                 if (!touch.on) return available
                 // a long, hard swipe up (over about three songs, still fast) opens the full queue. Anything less only scrolls: judged
                 // from one frame to the next, a small quick scroll was enough to open it.
-                if (!touch.wentDown && s.qp > 0.5f && s.qp < 1.5f && touch.moved > 190 * k && available.y < -2000 * k) s.setQueue(2f, false)
+                if (levels && !touch.wentDown && s.qp > 0.5f && s.qp < 1.5f && touch.moved > 190 * k && available.y < -2000 * k) s.setQueue(2f, false)
                 return Velocity.Zero
             }
             // a list thrown against its end goes a little past it and comes back
@@ -183,14 +184,17 @@ fun QueuePanel(st: FullState, full: Boolean) {
         }
     }
     val still by remember { derivedStateOf { st.qp < 0.1f } }
+    // (closed, it needs no picture of its own to be faded in)
+    val shut by remember { derivedStateOf { st.qp < 0.01f } }
     CompositionLocalProvider(LocalStill provides still) {
         Box(Modifier.fillMaxSize()) {
             // the small queue hides the 40 kept above the playing song (the song before it showed there, behind the buttons); the full
             // queue fades its top 22 instead. In between, one turns into the other with the level.
-            Box(Modifier.fillMaxSize().graphicsLayer { translationY = -40 * (1 - (st.qp - 1).coerceIn(0f, 1f)) * density; compositingStrategy = CompositingStrategy.Offscreen; clip = true }
+            Box(Modifier.fillMaxSize().graphicsLayer { translationY = -40 * (1 - st.fullness) * density; compositingStrategy = if (shut) CompositingStrategy.Auto else CompositingStrategy.Offscreen; clip = true }
                 .drawWithContent {
                     drawContent()
-                    val k = (st.qp - 1).coerceIn(0f, 1f); val y = 40 * (1 - k) * density
+                    if (shut) return@drawWithContent
+                    val k = st.fullness; val y = 40 * (1 - k) * density
                     drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black), y, y + max(1f, 22 * k * density)), blendMode = BlendMode.DstIn)
                 }
                 .pointerInput(Unit) { awaitEachGesture { awaitFirstDown(false, PointerEventPass.Initial); touch.on = true; touch.raw = 0f; touch.moved = 0f; touch.wentDown = false } }
@@ -198,14 +202,14 @@ fun QueuePanel(st: FullState, full: Boolean) {
                 // room at the end so the playing song can always reach the top, even near the end of the queue: the rows from it down
                 // plus this fill the list below the 40 kept above it. In the small queue the list (always the full queue's height) runs
                 // past the bottom of the screen: that much more room, so the last songs can still be scrolled up into view.
-                val room = max(90 + g.bottom + if (full) 0f else g.range, g.H - g.qtop - 40 - max(0, queue.size - index) * ROW)
+                val room = max((if (levels) 90 + g.bottom else 24f) + if (full || !levels) 0f else g.range, high - 40 - max(0, queue.size - index) * ROW)
                 LazyColumn(Modifier.fillMaxSize().graphicsLayer { translationY = pull.value }, list, PaddingValues(start = 12.dp, end = 12.dp, top = 40.dp), overscrollEffect = null) {
                     items(queue.size, key = { keys[it] }, contentType = { 0 }) { i -> queue.getOrNull(i)?.let { QueueRow(it, i, i == index, i < index, carry) } }
                     item(key = "room", contentType = 1) { Spacer(Modifier.height(room.dp)) }
                 }
             }
             // the chevron at the top of the full queue lowers it to the small one
-            if (full) Box(Modifier.fillMaxWidth().tap(press = false, label = "Lower the queue") { st.setQueue(1f, false) }.height(52.dp), Alignment.TopCenter) {
+            if (full && levels) Box(Modifier.fillMaxWidth().tap(press = false, label = "Lower the queue") { st.setQueue(1f, false) }.height(52.dp), Alignment.TopCenter) {
                 Box(Modifier.padding(top = 12.dp).size(26.dp, 8.dp).drawBehind {
                     val p = Path().apply { moveTo(0f, 0f); lineTo(size.width / 2, size.height); lineTo(size.width, 0f) }
                     drawPath(p, Color.White.copy(alpha = 0.75f), style = Stroke(3.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
@@ -290,7 +294,7 @@ private fun QueueRow(song: Item, i: Int, now: Boolean, played: Boolean, carry: C
         }) {
         val wide = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width.toFloat()
         // the red under the row is one colour throughout: it fades in from nothing, full by a quarter of the screen
-        Box(Modifier.fillMaxSize().graphicsLayer { alpha = (dx.value / (wide * 0.25f)).coerceIn(0f, 1f) }.background(Color(0.86f, 0.16f, 0.18f), RoundedCornerShape(14.dp)).padding(start = 20.dp), Alignment.CenterStart) { Sym(Icons.Rounded.Delete, 20) }
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = (dx.value / (minOf(wide, size.width + 24 * density) * 0.25f)).coerceIn(0f, 1f) }.background(Color(0.86f, 0.16f, 0.18f), RoundedCornerShape(14.dp)).padding(start = 20.dp), Alignment.CenterStart) { Sym(Icons.Rounded.Delete, 20) }
         Row(Modifier.fillMaxSize().graphicsLayer { translationX = dx.value; alpha = if (!Net.playable(song)) 0.3f else if (played) 0.5f else 1f } // offline and not saved: skipped
             .background(if (carried) hex(0x2A2A2E) else if (now) Color.White.copy(alpha = 0.07f) else Color.Transparent, RoundedCornerShape(14.dp)).padding(horizontal = 10.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
             Pic_(Pic.thumb(song, 132), Modifier.size(44.dp).savedEdge(song.id, 7.dp), 7.dp)

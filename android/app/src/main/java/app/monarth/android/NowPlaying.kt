@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -45,6 +46,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -134,7 +136,19 @@ private data class Shown(val song: String?, val lines: List<LyricLine>, val woke
 class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
     override var W by mutableFloatStateOf(0f)
     override var geo by mutableStateOf(QGeo(1f, 0f, 0f))
-    fun fit(w: Float, h: Float, top: Float, bottom: Float) { if (W != w) W = w; if (geo.H != h || geo.top != top || geo.bottom != bottom) geo = QGeo(h, top, bottom) }
+    /** where everything stands in this window */
+    var plan by mutableStateOf(FullPlan(FullKind.phone, 0f, 0f, 0f, 0f, 0f, 0f)); private set
+    fun fit(p: FullPlan) { if (p == plan) return; plan = p; W = p.W; geo = QGeo(p.h, p.top, p.bottom, if (p.phone && p.row) 222 - (KEYS - KEYS_ROW) else 222f) }
+    /** how far the left part is from its place, on its way to the middle */
+    fun moved(): Float = plan.toMiddle * (1 - pane.value)
+    /** the cover's place as it is shown (`v` keeps the phone's own for when the window is a phone's again) */
+    val cover: Float get() = plan.pinned ?: v.value
+    /** 0 the small queue, 1 the full one; beside the player it is always whole */
+    val fullness: Float get() = if (plan.phone) (qp - 1).coerceIn(0f, 1f) else 1f
+    override val carries: Boolean get() = plan.pinned == null
+    override fun ownZone(p: Offset): Zone? = if (plan.phone) null else plan.zone(p, showsLyrics || qp > 0.5f, moved(), nameH.value)
+    /** opens the queue: the small one, or the whole where the small one would have no room */
+    fun openQueue() = setQueue(if (plan.phone && geo.lift < 90) 2f else 1f, false)
 
     /** how far down the sheet is: 1 off the screen, 0 up */
     val sheet = Animatable(1f)
@@ -171,7 +185,7 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
     override val canLyrics: Boolean get() = !Settings.lyricsHidden && (loading || lines.isNotEmpty())
     override val showsLyrics: Boolean get() = on && (loading || lines.isNotEmpty())
     override val atRest: Boolean get() = sheet.value == 0f && !leaving
-    override fun places() = Places.of(W, geo, qp, nameH.value)
+    override fun places() = if (plan.phone) Places.of(W, geo, qp, nameH.value) else plan.stand(nameH.value).art.let { Places(it, it) }
 
     private var lookFrom by mutableStateOf(CoverLook())
     private var lookTo by mutableStateOf(CoverLook())
@@ -189,6 +203,10 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
     }
     /** the cover's place, 0 small to 1 large: everything that rides or fades with it goes by this */
     val v = Animatable(aim)
+    /** something is beside the player (or over the fold): 1, or nothing is: 0 */
+    val pane = Animatable(1 - aim)
+    /** the lyrics, where they don't fade with the cover's way */
+    val words = Animatable(1 - aim)
 
     // the sheet
 
@@ -303,7 +321,7 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
  *  screen's swipes is taken from whatever button or list is under it, so letting go never counts as a tap. */
 private suspend fun PointerInputScope.swipes(st: FullState) = awaitEachGesture {
     val d = awaitFirstDown(false, PointerEventPass.Initial)
-    val at = d.position / density
+    val at = d.position / density - Offset(if (st.plan.phone) st.plan.x else 0f, 0f)
     val zone = zoneAt(at, st)
     if (zone == Zone.none) return@awaitEachGesture
     val sw = FullSwipe(st, at, zone)
@@ -332,7 +350,8 @@ private suspend fun PointerInputScope.swipes(st: FullState) = awaitEachGesture {
 fun NowPlaying() = BoxWithConstraints(Modifier.fillMaxSize()) {
     val scope = rememberCoroutineScope()
     val st = remember { FullState(scope, PlayerModel.current) }
-    st.fit(maxWidth.value, maxHeight.value, Insets.top.value, Insets.bottom.value)
+    st.fit(fullPlan(maxWidth.value, maxHeight.value))
+    val plan = st.plan
     val it = PlayerModel.current
     val g = st.geo
     var early by remember { mutableStateOf(st.lines.isNotEmpty()) } // lines there from the first frame slide up with the sheet
@@ -372,13 +391,17 @@ fun NowPlaying() = BoxWithConstraints(Modifier.fillMaxSize()) {
     DisposableEffect(Unit) { onDispose { PlayerModel.covered = false } }
     // the screen stays on only while lyrics are being sung along to (lines up, playing, not under the full queue); otherwise it
     // locks after the usual time
-    val full by remember { derivedStateOf { st.qp > 1.5f } }
+    val full by remember { derivedStateOf { st.plan.phone && st.qp > 1.5f } }
+    val queued by remember { derivedStateOf { !st.plan.phone && st.qp > 0.5f } } // the queue is beside the player, in the lyrics' place
+    // the left part moves to the middle when nothing is beside it, and back
+    LaunchedEffect(showLyrics || queued) { st.pane.animateTo(if (showLyrics || queued) 1f else 0f, springy(0.45f, 0.88f, FINE)) }
+    LaunchedEffect(showLyrics) { st.words.animateTo(if (showLyrics) 1f else 0f, tween(300, easing = EaseInOut)) }
     val view = LocalView.current
-    val awake = showLyrics && st.lines.isNotEmpty() && PlayerModel.isPlaying && !full
+    val awake = showLyrics && st.lines.isNotEmpty() && PlayerModel.isPlaying && !full && !queued
     DisposableEffect(awake) { view.keepScreenOn = awake; onDispose { view.keepScreenOn = false } }
     val haptic = LocalHapticFeedback.current
     LaunchedEffect(st.held) { if (st.held) haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) }
-    if (BuildConfig.DEBUG) LaunchedEffect(Unit) { while (true) { if (Tour.openQueue) { Tour.openQueue = false; st.setQueue(1f, false) }; delay(200) } }
+    if (BuildConfig.DEBUG) LaunchedEffect(Unit) { while (true) { if (Tour.openQueue) { Tour.openQueue = false; st.openQueue() }; delay(200) } }
 
     // back: the queue first, then the screen
     PredictiveBackHandler(!st.leaving) { p ->
@@ -392,27 +415,41 @@ fun NowPlaying() = BoxWithConstraints(Modifier.fillMaxSize()) {
         // it slides, solid, and is never faded: see-through, the whole screen had to be drawn aside and blended for every frame
         Box(Modifier.fillMaxSize().graphicsLayer { translationY = st.sheet.value * size.height; clip = true }.background(hex(0x0A0A0C))) {
             val glass = rememberGlass()
-            Box(Modifier.fillMaxSize().hazeSource(glass)) {
+            // (what is behind is copied for the glass only while there is glass: the full queue's close button)
+            val near by remember { derivedStateOf { st.plan.phone && st.qp > 1.2f } }
+            var glassy by remember { mutableStateOf(false) }
+            LaunchedEffect(near) { if (!near) delay(400); glassy = near } // (the button slides out first)
+            val behind = if (glassy) Modifier.hazeSource(glass) else Modifier
+            // the phone's layout, in the middle of a wider window; the other layouts place their parts in the whole of it
+            val col = if (plan.kind == FullKind.column) Modifier.offset(x = plan.x.dp).width(plan.W.dp).fillMaxHeight() else Modifier.fillMaxSize()
+            Box(Modifier.fillMaxSize().then(behind)) {
                 BackdropView(cover, PlayerModel.isPlaying, Modifier.fillMaxSize(), smooth = PlayerModel.smoothChange)
                 if (late) GrainView()
             }
-            if (showLyrics || lyricsUp || (st.isCarried && st.canLyrics)) LyricsLayer(st, early, woke, showLyrics)
+            if (showLyrics || lyricsUp || (st.isCarried && st.canLyrics)) Box(col) { LyricsLayer(st, early, woke, showLyrics, queued) }
             EdgeFades(st)
-            if (it != null && showLyrics) Box(Modifier.graphicsLayer { translationY = -max(0f, g.lifted(st.qp) - g.lift).dp.toPx() }.offset(16.dp, g.top.dp + 14.dp).tap(press = false, label = "Close the player") { st.close() }.size(44.dp))
+            // the small cover closes the screen
+            if (it != null && (plan.small || (plan.phone && showLyrics))) Box(col) {
+                val a = if (plan.phone) null else plan.stand(NAME).art
+                Box(Modifier.graphicsLayer { if (a == null) translationY = -max(0f, g.lifted(st.qp) - g.lift).dp.toPx() else translationX = st.moved().dp.toPx() }.offset((a?.left ?: 16f).dp, (a?.top ?: (g.top + 14)).dp).tap(press = false, label = "Close the player") { st.close() }.size(44.dp))
+            }
             val named = if (st.cur == null || st.cur?.id == it?.id) it else st.cur
-            if (named != null) ArtStage(st, named, showLyrics)
+            if (named != null) Box(col) { ArtStage(st, named, plan.pinned?.let { p -> p == 0f } ?: showLyrics) }
             // the fade under the risen controls (the cover's bottom colour), half strength. Always there, at nothing while the queue is
             // closed: put in only once the queue opened, it snapped into view
-            val fade = g.lift + 294 + g.bottom
-            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(fade.dp).graphicsLayer { val q = min(1f, max(0f, st.qp)); alpha = 0.5f * q; translationY = (24 * (1 - q)).dp.toPx() }
+            val fade = g.lift + g.foot + 72 + g.bottom
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(fade.dp).graphicsLayer { val q = if (st.plan.phone) min(1f, max(0f, st.qp)) else 0f; alpha = 0.5f * q; translationY = (24 * (1 - q)).dp.toPx() }
                 .drawBehind { val c = st.look.bottom.color(0.62); drawRect(Brush.verticalGradient(0f to c.copy(alpha = 0f), 150 / fade to c, 1f to c)) })
             // the queue: always as tall as the full queue, moved (never resized) with the finger
-            if (late) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height((g.H - g.qtop).dp).hazeSource(glass)
-                .graphicsLayer { val q = st.qp; alpha = (q * 5).coerceIn(0f, 1f); translationY = if (q < 0.01f) size.height * 2 else g.listY(q).dp.toPx() }) { QueuePanel(st, full) }
-            UpArrow(st)
-            CloseQueue(st, full, glass)
+            // (beside the player it fades in, in the lyrics' place)
+            if (late) Box(col) {
+                val p = plan.pane; val high = if (plan.phone) g.H - g.qtop else p.height
+                Box((if (plan.phone) Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(high.dp) else Modifier.offset(p.left.dp, p.top.dp).size(p.width.dp, high.dp)).then(behind)
+                    .graphicsLayer { val q = st.qp; val on = st.plan.phone; alpha = (if (on) q * 5 else 2 * q - 1).coerceIn(0f, 1f); translationY = if (q < 0.01f) st.geo.H.dp.toPx() * 2 else if (on) g.listY(q).dp.toPx() else (24 * (1 - q.coerceIn(0f, 1f))).dp.toPx() }) { QueuePanel(st, full, high) }
+            }
+            if (plan.phone) Box(col) { UpArrow(st); CloseQueue(st, full, glass) }
             // no fade on the way to the full queue: the controls slide up and are cut off at the status bar's edge
-            Box(Modifier.fillMaxSize().padding(top = g.top.dp).clipToBounds()) { Controls(st, it, !st.loading && st.lines.isEmpty(), full) }
+            Box(if (plan.phone) col.padding(top = g.top.dp).clipToBounds() else Modifier.offset(x = (plan.mid - plan.keysW / 2).dp).width(plan.keysW.dp).fillMaxHeight()) { Controls(st, it, !st.loading && st.lines.isEmpty(), full, showLyrics, queued) }
         }
     }
 }
@@ -422,14 +459,14 @@ fun NowPlaying() = BoxWithConstraints(Modifier.fillMaxSize()) {
 private fun androidx.compose.foundation.layout.BoxScope.UpArrow(st: FullState) {
     val on by remember { derivedStateOf { st.qp < 0.3f } }
     Box(Modifier.align(Alignment.BottomCenter).padding(bottom = max(2f, st.geo.bottom - 21).dp).graphicsLayer { alpha = max(0f, 1 - max(0f, st.qp) * 3) }
-        .tap(on, label = "Show the queue") { st.setQueue(1f, false) }.size(64.dp, 36.dp), Alignment.Center) { Sym(Icons.Rounded.KeyboardArrowUp, 26, st.look.ink.color(0.7)) }
+        .tap(on, label = "Show the queue") { st.openQueue() }.size(64.dp, 36.dp), Alignment.Center) { Sym(Icons.Rounded.KeyboardArrowUp, 26, st.look.ink.color(0.7)) }
 }
 
 /** the full queue's close button: on top of everything, sliding in from the right once the queue is full. It closes the queue
  *  altogether (not back to the small one). */
 @Composable
 private fun androidx.compose.foundation.layout.BoxScope.CloseQueue(st: FullState, full: Boolean, glass: dev.chrisbanes.haze.HazeState) {
-    val far = with(LocalDensity.current) { 140.dp.roundToPx() }
+    val far = with(LocalDensity.current) { (140 + st.plan.x).dp.roundToPx() } // (out of the window, not only of the column)
     AnimatedVisibility(full, Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = (12 + st.geo.bottom * 0.6f).dp),
         enter = slideInHorizontally(tween(300, easing = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1f))) { far }, exit = slideOutHorizontally(tween(200, easing = EaseOut)) { far }) {
         CompositionLocalProvider(LocalGlass provides glass) {
@@ -440,27 +477,30 @@ private fun androidx.compose.foundation.layout.BoxScope.CloseQueue(st: FullState
 
 // MARK: - The lyrics' place
 
-/** The lyrics column: 76 under the status bar, 222 above the bottom; and what stands there while they load, or can't. */
+/** The lyrics column: 76 under the status bar, 222 above the bottom (in a layout with two parts: its pane); and what stands there while they load, or can't. */
 @Composable
-private fun LyricsLayer(st: FullState, early: Boolean, woke: Int, showLyrics: Boolean) {
-    val g = st.geo
-    val risen by remember { derivedStateOf { st.qp > 0.5f } }
-    val unseen by remember { derivedStateOf { st.qp > 1.98f || st.v.value > 0.98f } }
-    val cut by remember { derivedStateOf { st.qp > 0.001f } }
+private fun LyricsLayer(st: FullState, early: Boolean, woke: Int, showLyrics: Boolean, queued: Boolean) {
+    val g = st.geo; val plan = st.plan; val phone = plan.phone
+    val risen by remember { derivedStateOf { st.plan.phone && st.qp > 0.5f } }
+    fun fades() = st.plan.pinned != null // by themselves, not with the cover's way
+    val unseen by remember { derivedStateOf { if (!st.plan.phone && st.qp > 0.98f) true else st.qp > 1.98f || (if (fades()) st.words.value < 0.02f else st.v.value > 0.98f) } }
+    val cut by remember { derivedStateOf { st.plan.phone && st.qp > 0.001f } }
     Box(Modifier.fillMaxSize().graphicsLayer {
         val q = st.qp
-        translationY = -max(0f, g.lifted(q) - g.lift).dp.toPx()
-        alpha = ((if (q > 1) 2 - q else 1f) * max(0f, 1 - 1.3f * max(0f, st.v.value))).coerceIn(0f, 1f)
+        if (phone) translationY = -max(0f, g.lifted(q) - g.lift).dp.toPx()
+        // (beside the player the queue takes their place: they go before it comes)
+        alpha = ((if (!phone) 1 - 2 * q else if (q > 1) 2 - q else 1f) * if (fades()) st.words.value else max(0f, 1 - 1.3f * max(0f, st.v.value))).coerceIn(0f, 1f)
         compositingStrategy = if (cut) CompositingStrategy.Offscreen else CompositingStrategy.Auto
     }.drawWithContent {
         drawContent()
         // the risen controls cover the column's lower part: the lines fade out above them
         if (cut) {
-            val y2 = (g.H - 222 - g.bottom - min(g.lifted(st.qp), g.lift)).dp.toPx(); val y1 = y2 - (0.2f * g.lift * st.qp.coerceIn(0f, 1f)).dp.toPx()
+            val y2 = (g.H - g.foot - g.bottom - min(g.lifted(st.qp), g.lift)).dp.toPx(); val y1 = y2 - (0.2f * g.lift * st.qp.coerceIn(0f, 1f)).dp.toPx()
             drawRect(Brush.verticalGradient(listOf(Color.Black, Color.Transparent), y1, max(y1 + 1, y2)), blendMode = BlendMode.DstIn)
         }
     }) {
-        val area = Modifier.fillMaxSize().padding(top = (g.top + 76).dp, bottom = (222 + g.bottom).dp, end = LYRIC_EDGE)
+        val p = plan.pane
+        val area = if (phone) Modifier.fillMaxSize().padding(top = (g.top + 76).dp, bottom = (g.foot + g.bottom).dp, end = LYRIC_EDGE) else Modifier.offset(p.left.dp, p.top.dp).size(p.width.dp, p.height.dp)
         CompositionLocalProvider(LocalInk provides st.look.ink) {
             // the last song's lines stay, still, and fade out as the new ones come up: taken away at once, the column was empty for
             // the moment the new one needed to find its place
@@ -469,12 +509,12 @@ private fun LyricsLayer(st: FullState, early: Boolean, woke: Int, showLyrics: Bo
                 if (a != null && b != null && a.song == b.song) EnterTransition.None togetherWith ExitTransition.None
                 else (if (PlayerModel.smoothChange) fadeIn(tween(220, easing = EaseIn)) else EnterTransition.None) togetherWith fadeOut(tween(220, easing = EaseOut)) using null
             }) { s ->
-                if (s != null) LyricsView(s.lines, s.song, area, unseen = unseen, tappable = showLyrics && s.song == st.lyricsFor, topInset = (-12).dp, bottomInset = (g.H * 0.4f).dp, anchor = if (risen) 0.25f else 0.4f)
+                if (s != null) LyricsView(s.lines, s.song, area, unseen = unseen, tappable = showLyrics && !queued && s.song == st.lyricsFor, topInset = if (phone) (-12).dp else 32.dp, bottomInset = ((if (phone) g.H else p.height) * 0.4f).dp, anchor = if (risen) 0.25f else 0.4f)
                 else Box(Modifier.fillMaxSize())
             }
         }
         // centred on the screen, not the column; and in what is still seen over the risen controls
-        val middle = area.offset(23.dp).graphicsLayer { translationY = (-min(g.lifted(st.qp), g.lift) / 2).dp.toPx() }
+        val middle = if (phone) area.offset(23.dp).graphicsLayer { translationY = (-min(g.lifted(st.qp), g.lift) / 2).dp.toPx() } else area
         // (only if they take a moment: lyrics that are nearly there don't flash it first)
         AnimatedVisibility(st.loading && st.lines.isEmpty() && showLyrics, middle, enter = fadeIn(tween(200, 300, EaseIn)), exit = fadeOut(tween(150, easing = EaseOut))) {
             Box(Modifier.fillMaxSize(), Alignment.Center) { ShimmerText("Loading lyrics", lato(LYRIC_SIZE), st.look.ink.color()) }
@@ -512,20 +552,22 @@ private fun LateSpinner() {
  *  the same frame. Moved each by itself, the names trailed behind the cover. */
 @Composable
 private fun ArtStage(st: FullState, song: Item, showLyrics: Boolean) {
-    val W = st.W; val g = st.geo
+    val plan = st.plan; val g = st.geo; val pinned = plan.pinned != null
+    // the widths of the two names
+    val wide = if (plan.phone) st.W - 36 else plan.keysW - 32; val narrow = if (plan.phone) st.W - 90 else plan.keysW - 90
     val old = st.old
-    val smallName = if (showLyrics) song else old ?: song
-    val largeName = if (showLyrics) old ?: song else song
+    val smallName = if (showLyrics || pinned) song else old ?: song
+    val largeName = if (showLyrics && !pinned) old ?: song else song
     // laid out at its largest size and scaled down, never resized: under a finger, a new layout for every step dropped frames
-    val side = remember(W, g) { Places.side(W, g.H - (g.top + 64) - (222 + g.bottom)) }
+    val side = remember(plan) { if (plan.phone) Places.side(st.W, g.H - (g.top + 64) - (g.foot + g.bottom)) else plan.stand(NAME).art.width }
     /** left, top and side of the cover now, and its large place's side */
     fun now(): FloatArray {
-        val p = st.places(); val v = st.v.value; val d = st.drift.value
+        val p = st.places(); val v = st.cover; val d = if (plan.phone) st.drift.value else Offset(st.moved(), 0f)
         val s = (p.small.width + (p.large.width - p.small.width) * v) * (1 + 0.04f * st.lift.value)
         return floatArrayOf(p.small.center.x + (p.large.center.x - p.small.center.x) * v + d.x - s / 2, p.small.center.y + (p.large.center.y - p.small.center.y) * v + d.y - s / 2, s, p.large.width)
     }
     // one name hands over to the other around half way (never neither)
-    fun big(): Float { val u = ((st.v.value - 0.3f) / 0.4f).coerceIn(0f, 1f); return u * u * (3 - 2 * u) }
+    fun big(): Float { val u = ((st.cover - 0.3f) / 0.4f).coerceIn(0f, 1f); return u * u * (3 - 2 * u) }
     val d = LocalDensity.current
     val scope = rememberCoroutineScope()
     val measured = remember { booleanArrayOf(false) }
@@ -533,13 +575,13 @@ private fun ArtStage(st: FullState, song: Item, showLyrics: Boolean) {
         val ink = st.look.ink.color()
         val shadow = with(d) { Shadow(Color.Black.copy(alpha = 0.75f), Offset(0f, 1.dp.toPx()), 4.dp.toPx()) }
         val hush = if (showLyrics) Modifier.clearSemantics() else Modifier
-        Column(hush.width((W - 36).dp).graphicsLayer { val n = now(); val k = max(0.01f, n[2] / max(1f, n[3])); transformOrigin = TransformOrigin(0.5f, 0f); scaleX = k; scaleY = k; alpha = big(); translationX = (n[0] + n[2] / 2 - (W - 36) / 2).dp.toPx(); translationY = (n[1] + n[2]).dp.toPx() }
+        Column(hush.width(wide.dp).graphicsLayer { val n = now(); val k = max(0.01f, n[2] / max(1f, n[3])); transformOrigin = TransformOrigin(0.5f, 0f); scaleX = k; scaleY = k; alpha = big(); translationX = (n[0] + n[2] / 2 - wide / 2).dp.toPx(); translationY = (if (plan.kind == FullKind.table) plan.stand(st.nameH.value).name else n[1] + n[2]).dp.toPx() }
             .onSizeChanged { s -> val h = s.height / d.density; if (st.nameH.targetValue != h) scope.launch { if (measured[0]) st.nameH.animateTo(h, tween(250, easing = EaseOut)) else { measured[0] = true; st.nameH.snapTo(h) } } }) {
             Title(largeName.title, q(26, ink, shadow = shadow), Modifier.padding(top = 24.dp), center = true, bold = 1f, hidden = showLyrics)
             Title(largeName.artistLine, q(17, ink, shadow = shadow), Modifier.padding(top = 6.dp), center = true, hidden = showLyrics)
-            if (st.loading) Box(Modifier.fillMaxWidth(), Alignment.Center) { LateSpinner() }
+            if (st.loading && !pinned) Box(Modifier.fillMaxWidth(), Alignment.Center) { LateSpinner() }
         }
-        Column((if (showLyrics) Modifier else Modifier.clearSemantics()).width((W - 90).dp).heightIn(min = 44.dp).graphicsLayer { val n = now(); alpha = 1 - big(); translationX = (n[0] + n[2] + 14).dp.toPx(); translationY = n[1].dp.toPx() }, Arrangement.Center) {
+        Column((if (showLyrics) Modifier else Modifier.clearSemantics()).width(narrow.dp).heightIn(min = 44.dp).graphicsLayer { val n = now(); alpha = 1 - big(); translationX = (n[0] + n[2] + 14).dp.toPx(); translationY = n[1].dp.toPx() }, Arrangement.Center) {
             Title(smallName.title, q(15, ink), bold = 0.7f, hidden = !showLyrics)
             Title(smallName.artistLine, q(12, ink), hidden = !showLyrics)
         }
@@ -548,7 +590,9 @@ private fun ArtStage(st: FullState, song: Item, showLyrics: Boolean) {
         Box(Modifier.size(side.dp).graphicsLayer {
             val n = now(); val k = max(0.01f, n[2] / side)
             transformOrigin = TransformOrigin(0f, 0f); scaleX = k; scaleY = k; translationX = n[0].dp.toPx(); translationY = n[1].dp.toPx()
-            shape = RoundedCornerShape(CornerSizePx((8 + 4 * st.v.value.coerceIn(0f, 1f)).dp.toPx() / k)); clip = true
+            shape = RoundedCornerShape(CornerSizePx((8 + 4 * st.cover.coerceIn(0f, 1f)).dp.toPx() / k)); clip = true
+            // over a fold the lyrics or the queue take the cover's place
+            if (plan.kind == FullKind.table) alpha = (1 - 1.5f * st.pane.value).coerceIn(0f, 1f)
         }) {
             if (old != null) Pic_(Pic.square(old, 700), Modifier.fillMaxSize(), 0.dp, low = Pic.square(old, 160))
             Pic_(Pic.square(song, 700), Modifier.fillMaxSize().graphicsLayer { alpha = if (st.old == null) 1f else st.turn.value.coerceIn(0f, 1f) }, 0.dp, low = Pic.square(song, 160))
@@ -586,39 +630,49 @@ private fun EdgeFades(st: FullState) {
 // MARK: - Controls
 
 @Composable
-private fun Controls(st: FullState, it: Item?, noLyrics: Boolean, full: Boolean) {
-    val g = st.geo
+private fun Controls(st: FullState, it: Item?, noLyrics: Boolean, full: Boolean, showLyrics: Boolean, queued: Boolean) {
+    val g = st.geo; val plan = st.plan; val phone = plan.phone
     val ink = { st.look.ink.color() }
-    Box(Modifier.fillMaxSize().graphicsLayer { translationY = -g.lifted(st.qp).dp.toPx() }) {
-        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = (18 + g.bottom).dp), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
-            Box(Modifier.fillMaxWidth(), Alignment.Center) {
-                // the three sit centred over the four below
-                Row(Modifier.width(228.dp)) {
-                    val on = PlayerModel.isPlaying || PlayerModel.loading || PlayerModel.stalled
-                    Cell { Fs("skipPrev", "Previous", ink, !full) { PlayerModel.previous() } }
-                    Cell { Box(Modifier.tap(!full, label = if (on) "Pause" else "Play") { PlayerModel.toggle() }.size(54.dp).drawBehind { drawCircle(ink()) }, Alignment.Center) { Glyph(24.dp, remember(on) { roundIcon(if (on) "pause" else "play") }) { st.look.bottom.color() } } }
-                    Cell { Fs("skipNext", "Next", ink, !full) { PlayerModel.nextSong() } }
+    val foot = if (phone) g.bottom else 0f
+    // (beside the lyrics or the queue they stand where the plan has them: 18 is their own room at the bottom)
+    Box(Modifier.fillMaxSize().graphicsLayer { if (phone) translationY = -g.lifted(st.qp).dp.toPx() else { translationY = (plan.stand(st.nameH.value).keys - (plan.h - 18)).dp.toPx(); translationX = st.moved().dp.toPx() } }) {
+        val play = @Composable { size: Dp ->
+            val on = PlayerModel.isPlaying || PlayerModel.loading || PlayerModel.stalled
+            Box(Modifier.tap(!full, label = if (on) "Pause" else "Play") { PlayerModel.toggle() }.size(size).drawBehind { drawCircle(ink()) }, Alignment.Center) { Glyph(24.dp, remember(on) { roundIcon(if (on) "pause" else "play") }) { st.look.bottom.color() } }
+        }
+        val shuffle = @Composable { ModeButton(SHUFFLE_ROUND_D, PlayerModel.shuffleOn, "Shuffle", st, !full) { PlayerModel.toggleShuffle() } }
+        val repeat = @Composable {
+            val r = PlayerModel.repeatMode
+            ModeButton(if (r == "one") LOOP_ONE_D else LOOP_D, r != "off", when (r) { "off" -> "Repeat off"; "all" -> "Repeat all"; else -> "Repeat one" }, st, !full) { PlayerModel.cycleRepeat() }
+        }
+        // shows or hides the lyrics (with the queue in their place: puts them back there)
+        val lyrics = @Composable { Box(Modifier.graphicsLayer { alpha = if (noLyrics) 0.3f else 1f }.tap(!noLyrics && !full, label = "Lyrics") { if (queued) { st.setQueue(0f, false); if (!showLyrics) st.toggleLyrics() } else st.toggleLyrics() }.size(46.dp), Alignment.Center) { Glyph(24.dp, bubble, color = ink) } }
+        // opens the small queue (a swipe up from there opens the full one); closes the queue when it is open
+        val queue = @Composable {
+            val open by remember { derivedStateOf { st.qp > 0.5f } }
+            Fs("queueAdd", if (open) "Close queue" else "Open queue", ink, !full) { if (st.qp > 0.5f) st.setQueue(0f, false) else st.openQueue() }
+        }
+        val heart = @Composable {
+            val fav = it?.let { i -> Favs.isFav(i) } ?: false
+            Box(Modifier.tap(!full, label = if (fav) "Remove from favourites" else "Add to favourites") { it?.let { i -> Favs.toggle(i) } }.size(46.dp), Alignment.Center) { Glyph(22.dp, if (fav) heartOn else heartOff, color = ink) }
+        }
+        val prev = @Composable { Fs("skipPrev", "Previous", ink, !full) { PlayerModel.previous() } }
+        val next = @Composable { Fs("skipNext", "Next", ink, !full) { PlayerModel.nextSong() } }
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = (18 + foot).dp), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
+            // a window with little height: all of them in one row
+            if (plan.row) Row(Modifier.widthIn(max = 520.dp).fillMaxWidth().height(54.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                for (b in listOf(shuffle, prev, { play(44.dp) }, next, repeat, lyrics, queue, heart, { if (it != null) PlayerMenu(it, ink, !full) })) Box(Modifier.weight(1f), Alignment.Center) { b() }
+            } else {
+                Box(Modifier.fillMaxWidth(), Alignment.Center) {
+                    // the three sit centred over the four below
+                    Row(Modifier.width(228.dp)) { Cell { prev() }; Cell { play(54.dp) }; Cell { next() } }
+                    // shuffle at the screen's left edge, repeat (off / all / one) at its right
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) { shuffle(); Spacer(Modifier.weight(1f)); repeat() }
                 }
-                // shuffle at the screen's left edge, repeat (off / all / one) at its right
-                Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
-                    ModeButton(SHUFFLE_ROUND_D, PlayerModel.shuffleOn, "Shuffle", st, !full) { PlayerModel.toggleShuffle() }
-                    Spacer(Modifier.weight(1f))
-                    val r = PlayerModel.repeatMode
-                    ModeButton(if (r == "one") LOOP_ONE_D else LOOP_D, r != "off", when (r) { "off" -> "Repeat off"; "all" -> "Repeat all"; else -> "Repeat one" }, st, !full) { PlayerModel.cycleRepeat() }
-                }
-            }
-            Row(Modifier.width(304.dp)) {
-                // shows or hides the lyrics
-                Cell { Box(Modifier.graphicsLayer { alpha = if (noLyrics) 0.3f else 1f }.tap(!noLyrics && !full, label = "Lyrics") { st.toggleLyrics() }.size(46.dp), Alignment.Center) { Glyph(24.dp, bubble, color = ink) } }
-                // opens the small queue (a swipe up from there opens the full one); closes the queue when it is open
-                val open by remember { derivedStateOf { st.qp > 0.5f } }
-                Cell { Fs("queueAdd", if (open) "Close queue" else "Open queue", ink, !full) { st.setQueue(if (st.qp > 0.5f) 0f else 1f, false) } }
-                val fav = it?.let { i -> Favs.isFav(i) } ?: false
-                Cell { Box(Modifier.tap(!full, label = if (fav) "Remove from favourites" else "Add to favourites") { it?.let { i -> Favs.toggle(i) } }.size(46.dp), Alignment.Center) { Glyph(22.dp, if (fav) heartOn else heartOff, color = ink) } }
-                if (it != null) Cell { PlayerMenu(it, ink, !full) }
+                Row(Modifier.width(304.dp)) { Cell { lyrics() }; Cell { queue() }; Cell { heart() }; if (it != null) Cell { PlayerMenu(it, ink, !full) } }
             }
         }
-        PlayBar(PlayerModel.duration, { st.look.ink }, Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp).padding(bottom = (131 + g.bottom).dp))
+        PlayBar(PlayerModel.duration, { st.look.ink }, Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp).padding(bottom = ((if (plan.row) 75 else 131) + foot).dp))
     }
 }
 private val bubble = listOf(Bit(BUBBLE_D, 1.8f), Bit(WORDS_D, 1.8f))
