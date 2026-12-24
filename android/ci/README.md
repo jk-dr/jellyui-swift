@@ -22,7 +22,8 @@ assert_no_crash
 ```
 
 It passes if it reaches the end. The helpers are explained in `lib.sh`: `fresh launch shot tap tap_text hold swipe key typed
-wait_log wait_request requests server_set assert_no_crash fail`. Coordinates are for a 1080 x 2400 screen.
+wait_log wait_request requests server_set assert_no_crash fail`. `screen.sh` has more, for reading the screen and the
+server's library: `see unseen tap_like reach keyboard_away item server_has`. Coordinates are for a 1080 x 2400 screen.
 
 The server's switches (`server_set`) are listed at the top of `mock/server.py`: slow or cut songs, no connection, chosen errors,
 signed out and so on. `curl 127.0.0.1:8770/__log?path=/Sessions` shows what the app sent; `/__push` sends a live message.

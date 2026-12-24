@@ -12,6 +12,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,7 +47,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Photo
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Undo
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -68,6 +69,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -76,6 +79,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -386,7 +390,7 @@ private fun Picture(m: EditModel, photos: () -> Unit, online: () -> Unit) = Colu
         Menu(open, { open = false }) {
             MenuItem("Choose from your photos", Icons.Rounded.PhotoLibrary) { open = false; photos() }
             MenuItem("Find one online", Icons.Rounded.Search) { open = false; online() }
-            if (m.pictureChanged) MenuItem("Keep the old one", Icons.Rounded.Undo) { open = false; m.newPhoto = null; m.newRemote = null }
+            if (m.pictureChanged) MenuItem("Keep the old one", Icons.AutoMirrored.Rounded.Undo) { open = false; m.newPhoto = null; m.newRemote = null }
         }
     }
 }
@@ -405,9 +409,13 @@ private fun Input(value: String, set: (String) -> Unit, name: String, style: Tex
 
 private val STATUS = listOf("" to "Not set", "Continuing" to "Continuing", "Ended" to "Ended", "Unreleased" to "Unreleased")
 
+/** a tap anywhere on a row with a text box goes to the box (which is what has the row's name for a screen reader) */
+private fun Modifier.tapTo(f: FocusRequester) = pointerInput(f) { detectTapGestures { f.requestFocus() } }
+
 @Composable
 private fun FieldRow(m: EditModel, f: EditField) {
     val name = f.label(m.type)
+    val focus = remember { FocusRequester() }
     val row = Modifier.fillMaxWidth().height(54.dp).padding(horizontal = 16.dp)
     when (f) {
         EditField.artists, EditField.albumArtists, EditField.genres, EditField.studios -> NameList(name, m.lists[f] ?: emptyList(), { m.lists[f] = it }, m.typed[f] ?: "") { m.typed[f] = it }
@@ -423,15 +431,15 @@ private fun FieldRow(m: EditModel, f: EditField) {
         EditField.title, EditField.overview, EditField.tagline, EditField.original, EditField.sort, EditField.album -> {
             // words: the label over the text, which grows as it needs to
             val long = f == EditField.overview
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp), Arrangement.spacedBy(5.dp)) {
-                Txt(name, q(13, DimText))
-                Input(m.text[f] ?: "", { m.text[f] = if (long) it else it.replace('\n', ' ') }, name, q(16, INK).copy(lineHeight = 21.sp), Modifier.fillMaxWidth(), lines = if (long) 3..14 else 1..4,
+            Column(Modifier.fillMaxWidth().tapTo(focus).padding(horizontal = 16.dp, vertical = 11.dp), Arrangement.spacedBy(5.dp)) {
+                Txt(name, q(13, DimText), Modifier.clearAndSetSemantics {})
+                Input(m.text[f] ?: "", { m.text[f] = if (long) it else it.replace('\n', ' ') }, name, q(16, INK).copy(lineHeight = 21.sp), Modifier.fillMaxWidth().focusRequester(focus), lines = if (long) 3..14 else 1..4,
                     keys = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = if (long) ImeAction.Default else ImeAction.Done))
             }
         }
-        else -> Row(row, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-            Label(name)
-            Input(m.text[f] ?: "", { m.text[f] = it }, name, q(16, Pink, TextAlign.End), Modifier.weight(1f), keys = KeyboardOptions(if (f == EditField.rating) KeyboardCapitalization.Characters else KeyboardCapitalization.None, false,
+        else -> Row(Modifier.tapTo(focus).then(row), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+            Label(name, Modifier.clearAndSetSemantics {})
+            Input(m.text[f] ?: "", { m.text[f] = it }, name, q(16, Pink, TextAlign.End), Modifier.weight(1f).focusRequester(focus), keys = KeyboardOptions(if (f == EditField.rating) KeyboardCapitalization.Characters else KeyboardCapitalization.None, false,
                 if (f == EditField.score) KeyboardType.Decimal else if (f == EditField.rating) KeyboardType.Text else KeyboardType.Number, ImeAction.Done))
         }
     }

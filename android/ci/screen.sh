@@ -1,0 +1,35 @@
+# More helpers, for tests that read the screen and the server's library:  . "$(dirname "$0")/../screen.sh"  (after lib.sh)
+
+# at PATTERN: the middle of the first thing on screen whose text or description matches it from its start (nothing if none does)
+at() {
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
+  adb exec-out cat /sdcard/ui.xml 2>/dev/null | python3 -c '
+import re, sys, html
+for n in re.findall(r"<node [^>]*>", sys.stdin.read()):
+    a = dict(re.findall(r"([\w-]+)=\"([^\"]*)\"", n))
+    if any(re.match(sys.argv[1], html.unescape(a.get(k, ""))) for k in ("text", "content-desc") if a.get(k)):
+        x1, y1, x2, y2 = map(int, re.findall(r"-?\d+", a["bounds"]))
+        print((x1 + x2) // 2, (y1 + y2) // 2)
+        break' "$1" || true
+}
+# see PATTERN [SECONDS]: until it is on screen
+see() { for _ in $(seq "${2:-8}"); do [ -z "$(at "$1")" ] || return 0; sleep 1; done; fail "not on screen: $1"; }
+unseen() { sleep 1; [ -z "$(at "$1")" ] || fail "still on screen: $1"; }
+tap_like() { see "$1"; local p; p=$(at "$1"); [ -n "$p" ] || fail "gone from the screen: $1"; tap ${p% *} ${p#* }; }
+# reach PATTERN: scrolls down until it is on screen, clear of the bottom edge
+reach() {
+  local p
+  for _ in 1 2 3 4 5 6 7 8; do p=$(at "$1"); if [ -n "$p" ] && [ "${p#* }" -lt 2080 ]; then return 0; fi; swipe 60 1500 60 1000 400; sleep 1; done
+  fail "not found by scrolling: $1"
+}
+# puts the keyboard away, if it is up (back alone would close the page when it is not)
+keyboard_away() { if [ "$(adb shell dumpsys input_method | grep -c 'mInputShown=true')" -gt 0 ]; then key BACK; sleep 1; fi; }
+
+# item ID EXPRESSION: something of an item as the server has it now, e.g. item f1… 'o["Name"]'
+item() { curl -fsS -H 'X-Emby-Token: pretend-token-demo' "$SERVER/Items/$1" | python3 -c 'import json, sys; o = json.load(sys.stdin); print(eval(sys.argv[1]))' "$2"; }
+# server_has ID EXPRESSION VALUE: until the server has that value
+server_has() {
+  local got
+  for _ in $(seq 15); do got=$(item "$1" "$2"); [ "$got" != "$3" ] || return 0; sleep 1; done
+  fail "the server has $2 = $got, not $3"
+}
