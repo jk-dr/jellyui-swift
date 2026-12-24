@@ -280,7 +280,7 @@ fun Modifier.wrapWide(): Modifier = layout { m, c -> val p = m.measure(c.copy(mi
 
 // MARK: - Confirm (one dialog for the whole app)
 
-open class ConfirmRequest(val title: String, val message: String, val button: String = "OK", val notice: Boolean = false, val run: suspend () -> Unit = {})
+open class ConfirmRequest(val title: String, val message: String, val button: String = "OK", val notice: Boolean = false, val cancel: String = "Cancel", val run: suspend () -> Unit = {})
 class Notice(title: String, message: String) : ConfirmRequest(title, message, notice = true)
 object Confirm {
     var pending by mutableStateOf<ConfirmRequest?>(null)
@@ -291,8 +291,8 @@ object Confirm {
 fun ConfirmHost() {
     val r = Confirm.pending ?: return
     AlertDialog(onDismissRequest = { Confirm.pending = null }, containerColor = hex(0x1D1D20), shape = RoundedCornerShape(28.dp),
-        title = { Txt(r.title, q(20, Pink)) }, text = { Txt(r.message, q(15, MidText)) },
-        dismissButton = if (r.notice) null else { { TextButton({ Confirm.pending = null }) { Txt("Cancel", q(16, MidText)) } } },
+        title = { Txt(r.title, q(20, Pink)) }, text = if (r.message.isEmpty()) null else { { Txt(r.message, q(15, MidText)) } },
+        dismissButton = if (r.notice) null else { { TextButton({ Confirm.pending = null }) { Txt(r.cancel, q(16, MidText)) } } },
         confirmButton = { TextButton({ Confirm.pending = null; if (!r.notice) App.main { r.run() } }) { Txt(r.button, q(16, if (r.notice) Pink else Danger)) } })
 }
 

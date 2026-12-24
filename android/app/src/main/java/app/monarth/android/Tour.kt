@@ -52,6 +52,8 @@ object Tour {
                 if (r != "mini") { delay(1000); PlayerModel.showFull = true }
                 if (r == "queue") { delay(1500); openQueue = true }
             }
+            "notifications" -> Notes.show()
+            "edit-movie", "edit-show", "edit-episode", "edit-song", "edit-album" -> first(mapOf("movie" to "Movie", "show" to "Series", "episode" to "Episode", "song" to "Audio", "album" to "MusicAlbum").getValue(r.drop(5)))?.let { Editor.open(it.id) }
             else -> if (r.startsWith("settings-")) { Nav.tab = RootTab.settings; SettingsPage.entries.firstOrNull { it.name == r.drop(9) }?.let { Nav.go(Route.SettingsPage(it)) } }
         }
     }
