@@ -108,6 +108,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -543,6 +544,8 @@ private suspend fun signOut() {
     withContext(Dispatchers.IO) { Disk.answers.listFiles { f -> f.name.startsWith("mem-") }?.forEach { it.delete() } }
     Mem.clear()
     Session.signOut()
+    delay(400) // (once this has faded away) the next person starts at Home, not on this page
+    Nav.paths.values.forEach { it.clear() }; Nav.tab = RootTab.home
 }
 
 /** The code another device shows, typed here to sign it in. */
