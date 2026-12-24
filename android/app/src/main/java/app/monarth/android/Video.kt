@@ -151,7 +151,13 @@ fun Modifier.described(text: String): Modifier = semantics { contentDescription 
 /** a touch between its buttons stays with it, and does not reach what is under it */
 fun Modifier.swallow(): Modifier = pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false).consume() } }
 /** seen as much as `a` says, and not there at all (nothing to touch) once it is gone */
-private fun Modifier.shownBy(a: State<Float>): Modifier = layout { m, c -> val p = m.measure(c); layout(p.width, p.height) { if (a.value > 0.01f) p.placeWithLayer(0, 0) { alpha = a.value } } }
+@Composable private fun Modifier.shownBy(a: State<Float>): Modifier {
+    // (whether it is there is read as it is composed, not as it is placed: a part that came back while what holds it was away
+    // stayed away, and the title and the bar were missing after the first film's hints)
+    val there by remember(a) { derivedStateOf { a.value > 0.01f } }
+    return layoutIf(there).graphicsLayer { alpha = a.value }
+}
+private fun Modifier.layoutIf(there: Boolean) = layout { m, c -> val p = m.measure(c); layout(p.width, p.height) { if (there) p.place(0, 0) } }
 
 // MARK: - Sideways while it is open
 

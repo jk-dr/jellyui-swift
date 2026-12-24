@@ -451,7 +451,8 @@ fun Page(refresh: (suspend () -> Unit)? = null, bg: Color = Bg, state: LazyListS
         object : NestedScrollConnection {
             var raw = 0f; var closed = false
             fun to(v: Float) {
-                val was = pull.value
+                // (from the finger, not from where the page is drawn: that is a moment behind, and a quick pull was over before it)
+                val was = raw * 0.55f
                 raw = v.coerceAtLeast(0f)
                 val now = raw * 0.55f // heavier than the finger, like the end of any list
                 scope.launch { pull.snapTo(now) }
@@ -470,7 +471,7 @@ fun Page(refresh: (suspend () -> Unit)? = null, bg: Color = Bg, state: LazyListS
             override suspend fun onPreFling(available: Velocity): Velocity {
                 if (raw <= 0f) return Velocity.Zero
                 val f = again.value
-                if (close.value == null && f != null && !refreshing && pull.value >= line) {
+                if (close.value == null && f != null && !refreshing && raw * 0.55f >= line) {
                     h.performHapticFeedback(HapticFeedbackType.Confirm)
                     refreshing = true
                     // its own job, so a redraw of the page can't cancel the reload half way

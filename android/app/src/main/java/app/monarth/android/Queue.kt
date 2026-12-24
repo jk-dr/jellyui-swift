@@ -261,7 +261,7 @@ private fun QueueRow(song: Item, i: Int, now: Boolean, played: Boolean, carry: C
                             c.consume()
                             when (mode) {
                                 0 -> play()
-                                1 -> { val v = vt.calculateVelocity().x / density; val x = dx.value; val w = size.width.toFloat()
+                                1 -> { val v = vt.calculateVelocity().x / density; val x = max(0f, t.x); val w = size.width.toFloat()
                                     mode = 4
                                     scope.launch {
                                         if (x > w * 0.35f || (x > 20 * density && v > 900)) {

@@ -7,7 +7,7 @@ fresh
 full 5 4 9 3 1 2 6 11 12 13 14
 tap $QUEUE; sleep 2
 shot small
-swipe 1030 900 1030 300 250; sleep 2
+swipe 1030 1100 1030 150 250; sleep 3
 shot full
 swipe 200 490 900 490 400; sleep 2                       # song 9 out
 shot one-removed

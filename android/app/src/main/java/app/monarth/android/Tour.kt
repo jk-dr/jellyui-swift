@@ -60,7 +60,7 @@ object Tour {
             "album" -> first("MusicAlbum")?.let { Nav.go(Route.Album(it.id)) }
             "artist" -> first("MusicArtist")?.let { Nav.go(Route.Artist(it.id)) }
             "playlist" -> first("Playlist")?.let { Nav.go(Route.Playlist(it.id)) }
-            "genre" -> attempt { Api.get<ItemsResult>("/Genres", mapOf("userId" to Api.uid, "Limit" to 1)) }?.items?.firstOrNull()?.let { Nav.go(Route.Genre(it.id)) }
+            "genre" -> attempt { Api.get<ItemsResult>("/Genres", mapOf("userId" to Api.uid, "Limit" to 1)) }?.items?.firstOrNull()?.let { Nav.go(Route.Genre(it.name ?: "")) }
             "photos", "books" -> attempt { Api.views() }?.firstOrNull { it.collectionType == if (r == "books") "books" else "homevideos" }?.let { Nav.other(it.id) }
             "book" -> first("Book")?.let { Nav.go(Route.Book(it.id)) }
             "play" -> {

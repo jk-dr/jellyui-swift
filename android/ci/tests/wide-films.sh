@@ -13,4 +13,5 @@ for r in home movies movie show; do
 done
 sideways
 for r in live downloads genre; do launch $r; sleep 8; shot $r-sideways; done
+[ -z "$(at_text "An error has occurred")" ] || fail "the genre did not load"
 assert_no_crash

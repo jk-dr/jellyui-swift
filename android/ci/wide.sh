@@ -12,8 +12,19 @@ size() { adb shell wm size "$1"; adb shell wm density "$2"; sleep "${3:-4}"; }
 tablet() { size 1600x2560 320; }       # 800 x 1280 dp
 unfolded() { size 1840x2208 420; }     # 701 x 841 dp
 folded() { adb shell wm size reset; adb shell wm density reset; sleep 4; }
-upright() { adb shell settings put system user_rotation 0; sleep 4; }
-sideways() { adb shell settings put system user_rotation 1; sleep 4; }
+upright() { turn 0; }
+sideways() { turn 1; }
+# (a fresh phone may take the first turn back: asked again until its screen is that way round)
+turn() {
+  local n
+  for n in 1 2 3; do
+    adb shell cmd window user-rotation lock "$1" >/dev/null 2>&1 || true
+    adb shell settings put system accelerometer_rotation 0; adb shell settings put system user_rotation "$1"; sleep 4
+    adb shell dumpsys window displays | grep -q "mCurrentRotation=ROTATION_$(( $1 * 90 ))" && return 0
+  done
+  adb shell dumpsys window displays | grep -m3 -i "rotation" || true
+  fail "the screen did not turn ($1)"
+}
 
 # nodes PYTHON: runs it for every thing on screen: t (its words), k (its class), x1 y1 x2 y2, W H (the screen)
 nodes() {

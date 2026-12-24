@@ -112,7 +112,7 @@ jobs:
           path: |
             ~/.android/avd/*
             ~/.android/adb*
-          key: avd-34-google_apis-x86_64-pixel_7-1
+          key: avd-34-google_apis-x86_64-pixel_7-2
       - name: Make the emulator and its snapshot
         if: steps.pick.outputs.tests != '' && steps.avd.outputs.cache-hit != 'true'
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
@@ -126,7 +126,7 @@ jobs:
           disk-size: 6G
           force-avd-creation: false
           disable-animations: false
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-window -gpu swangle_indirect -noaudio -no-boot-anim -camera-back none
           script: echo "Snapshot made"
 
       - name: Run the tests
@@ -146,7 +146,7 @@ jobs:
           disk-size: 6G
           force-avd-creation: false
           disable-animations: false
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-snapshot-save -no-window -gpu swangle_indirect -noaudio -no-boot-anim -camera-back none
           script: APK=$(ls apk/*.apk | head -1) bash android/ci/run.sh $TESTS
 
       - name: Results in the summary
