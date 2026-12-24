@@ -33,7 +33,7 @@ fresh() {
 launch() {
   local route=$1 out; shift
   adb shell am force-stop "$PKG"
-  out=$(adb shell am start -W -n "$PKG/$ACTIVITY" -e route "$route" -e server "$APP_SERVER" -e user demo -e pass demo "$@" 2>&1) || true
+  out=$(timeout 60 adb shell am start -W -n "$PKG/$ACTIVITY" -e route "$route" -e server "$APP_SERVER" -e user demo -e pass demo "$@" 2>&1) || true
   echo "$out" >>"$OUT/launch.txt"
   [[ $out == *"Status: ok"* ]] || fail "the app did not start on $route: $out"
 }
