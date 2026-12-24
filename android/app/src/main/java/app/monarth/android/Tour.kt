@@ -1,7 +1,11 @@
 package app.monarth.android
 
 import android.content.Intent
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import okhttp3.Request
+import java.io.File
 
 /** Debug builds only: signs in and opens one screen from launch extras (route, server, user, pass), for the GitHub tests. */
 object Tour {
@@ -64,7 +68,24 @@ object Tour {
             }
             "notifications" -> Notes.show()
             "edit-movie", "edit-show", "edit-episode", "edit-song", "edit-album" -> first(mapOf("movie" to "Movie", "show" to "Series", "episode" to "Episode", "song" to "Audio", "album" to "MusicAlbum").getValue(r.drop(5)))?.let { Editor.open(it.id) }
-            else -> if (r.startsWith("settings-")) { Nav.tab = RootTab.settings; SettingsPage.entries.firstOrNull { it.name == r.drop(9) }?.let { Nav.go(Route.SettingsPage(it)) } }
+            else -> if (r.startsWith("play-")) Nav.play = PlayRequest(r.drop(5)) // an item's id
+            else if (r.startsWith("tmdb-")) Nav.play = PlayRequest(tmdb = r.drop(5))
+            else if (r.startsWith("kept-")) keptVideo(r.drop(5))
+            else if (r.startsWith("settings-")) { Nav.tab = RootTab.settings; SettingsPage.entries.firstOrNull { it.name == r.drop(9) }?.let { Nav.go(Route.SettingsPage(it)) } }
         }
+    }
+
+    /** puts a film or episode (and its subtitles) in the downloads as if it had been saved, then plays it once the server is gone */
+    private suspend fun keptVideo(id: String) {
+        val it = attempt { Api.item(id) } ?: return
+        val dir = VideoDownloads.dir
+        suspend fun save(path: String, name: String) = withContext(Dispatchers.IO) { attempt { Api.client.newCall(Request.Builder().url(Api.keyed(path)!!).build()).await().use { r -> File(dir, name).outputStream().use { o -> r.body.byteStream().copyTo(o) } } } }
+        save("/Videos/$id/stream?static=true", "$id.mp4")
+        save("/Videos/$id/$id/Subtitles/3/0/Stream.vtt", "$id.3.vtt")
+        VideoDownloads.items[id] = DLItem(id, it.type ?: "Movie", it.title, it.seriesId, it.seriesName, it.parentIndexNumber, it.indexNumber, runtime = it.seconds, file = "$id.mp4", state = DLState.done, progress = 1.0,
+            position = 30.0, needsSync = true, subs = listOf(DLSub(3, "eng", "English", "$id.3.vtt", isDefault = true)))
+        DebugLog.log("tour", "kept")
+        while (Net.online) delay(500)
+        Nav.play = PlayRequest(id)
     }
 }

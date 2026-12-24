@@ -172,6 +172,7 @@ class Library:
         f(3)["MediaSources"][0]["DefaultSubtitleStreamIndex"] = 6
         f(4)["MediaSources"][0] = self.source(f(4)["Id"], f(4)["Name"], streams=False)
         f(4).update(Trickplay=None, Chapters=[])
+        f(39)["_file"] = "missing.mp4"  # said to play as it is, but does not: only the converted stream works
         for k, pos in ((1, 60), (5, 100), (9, 20)):
             f(k)["_ud"].update(PlaybackPositionTicks=pos * SEC, LastPlayedDate=iso(NOW - timedelta(hours=k)), PlayCount=1)
         for k in (6, 7, 12):
