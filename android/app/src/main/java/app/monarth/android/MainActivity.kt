@@ -19,6 +19,7 @@ class MainActivity : ComponentActivity() {
         window.isNavigationBarContrastEnforced = false
         super.onCreate(savedInstanceState)
         Tour.read(intent)
+        if (savedInstanceState == null) opened(intent)
         setContent {
             Box(Modifier.fillMaxSize().background(Bg)) {
                 val on = Session.isSignedIn
@@ -29,7 +30,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onNewIntent(intent: android.content.Intent) { super.onNewIntent(intent); setIntent(intent) }
+    override fun onNewIntent(intent: android.content.Intent) { super.onNewIntent(intent); setIntent(intent); opened(intent) }
+    /** from the downloads' notification: their page */
+    private fun opened(i: android.content.Intent) { if (i.action == DownloadNotes.OPEN) { PlayerModel.showFull = false; Nav.root(Lib.downloads) } }
 }
 
 /** What starts and stops with the sign-in and with the app coming to the front. */

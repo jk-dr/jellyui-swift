@@ -217,6 +217,7 @@ fun DeleteSong(it: Item) = ConfirmRequest("Delete “${it.title}”?", "This del
         SongCache.drop(it.id)
         PlayerModel.removeEverywhere(it.id)
         Mem.clear() // pages kept in memory would show it again
+        SearchStore.songDeleted(it.id)
         LibraryChanges.deleted.tryEmit(it.id) // the lists on screen drop it now
     } catch (e: Exception) {
         if (e is kotlinx.coroutines.CancellationException) throw e
