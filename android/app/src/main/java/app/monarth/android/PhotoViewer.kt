@@ -186,7 +186,7 @@ fun PhotoViewer(show: PhotoShow, close: () -> Unit) {
         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER
         onDispose { if (was != null) activity.requestedOrientation = was }
     }
-    LaunchedEffect(index) { info = null; if (index > list.size - 20) App.main { show.feed.more() } }
+    LaunchedEffect(index) { DebugLog.log("photos", "at ${index + 1} of ${list.size}"); info = null; if (index > list.size - 20) App.main { show.feed.more() } }
     LaunchedEffect(slide, index, Settings.slideDelay, Nav.play == null) {
         if (!slide || Nav.play != null) return@LaunchedEffect
         delay(Settings.slideDelay.coerceIn(2, 60) * 1000L); Front.wait()
@@ -266,7 +266,7 @@ private fun source(list: List<Item>) = PagerSource(list.size, low = { i -> list.
         photoFull(it0, 2000)?.let { ImageStore.load(it) } ?: cachedThumb(it0) ?: listOf(360, 540, 240, 720).firstNotNullOfOrNull { s -> photoThumb(it0, s)?.let { ImageStore.load(it) } }
     } },
     fine = { i -> list.getOrNull(i)?.let { photoFull(it, 4400) }?.let { pictureFile(it) }?.let { FineFile.open(it) } },
-    video = { i -> list.getOrNull(i)?.let { isVideoItem(it) } ?: false })
+    video = { i -> list.getOrNull(i)?.let { isVideoItem(it) } ?: false }, name = { i -> list.getOrNull(i)?.title ?: "" })
 
 private fun day(it: Item?): String = serverTime(it?.premiereDate ?: it?.dateCreated)?.let { DateTimeFormatter.ofLocalizedDate(FormatStyle.LONG).withZone(ZoneId.systemDefault()).format(it) } ?: it?.title ?: ""
 

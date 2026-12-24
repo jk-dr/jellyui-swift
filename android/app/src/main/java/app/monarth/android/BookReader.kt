@@ -169,6 +169,7 @@ fun BookReader(saved: SavedBook, close: () -> Unit) {
                 comic = c
             }
         }
+        DebugLog.log("book", "open ${saved.kind} at ${page + 1}/$pages")
         delay(1600)
         opened = true
         if (panel == null) chrome = false
@@ -190,11 +191,11 @@ fun BookReader(saved: SavedBook, close: () -> Unit) {
                 if (p != null) key(p) { AndroidView({ p.host }, Modifier.fillMaxSize()) }
                 else if (d != null) {
                     val w = room.maxWidth; val h = room.maxHeight
-                    key(w, h) { PhotoPager(remember(d) { PagerSource(d.count, { null }, { i -> d.page(i, (w * 1.25f).toInt(), (h * 1.25f).toInt()) }, { i -> d.fine(i) }) }, page, { to(it) },
+                    key(w, h) { PhotoPager(remember(d) { PagerSource(d.count, { null }, { i -> d.page(i, (w * 1.25f).toInt(), (h * 1.25f).toInt()) }, { i -> d.fine(i) }, name = { "Page ${it + 1}" }) }, page, { to(it) },
                         Modifier.padding(top = Insets.top, bottom = Insets.bottom), onTap = { tapped() }) }
                 } else if (comic.isNotEmpty()) {
                     val c = comic
-                    PhotoPager(remember(c) { PagerSource(c.size, { null }, { i -> withContext(Dispatchers.IO) { decodeSmall(c[i], 2600) } }, { i -> FineFile.open(c[i]) }) }, page, { to(it) },
+                    PhotoPager(remember(c) { PagerSource(c.size, { null }, { i -> withContext(Dispatchers.IO) { decodeSmall(c[i], 2600) } }, { i -> FineFile.open(c[i]) }, name = { "Page ${it + 1}" }) }, page, { to(it) },
                         onTap = { x -> if (x < 0.22f) to(page - 1) else if (x > 0.78f) to(page + 1) else tapped() })
                 }
             }
@@ -241,8 +242,8 @@ fun BookReader(saved: SavedBook, close: () -> Unit) {
                             if (p != null && p.book.marks.isNotEmpty()) Box(Modifier.tap(label = "Contents") { panel = ReadPanel.contents }.size(40.dp, 54.dp), Alignment.Center) { Sym(Icons.AutoMirrored.Rounded.FormatListBulleted, 24, light) }
                             ReadSlider(drag ?: place().toFloat(), accent, light.copy(alpha = 0.22f), Modifier.weight(1f), { drag = it }) {
                                 val f = drag
-                                if (f != null) { if (p != null) p.go(minOf(f.toDouble(), 0.9999)) else to((f * maxOf(0, pages - 1)).roundToInt()) }
                                 drag = null
+                                if (f != null) { if (p != null) p.go(minOf(f.toDouble(), 0.9999)) else to((f * maxOf(0, pages - 1)).roundToInt()) }
                             }
                             Txt(if (p != null) "${((drag?.toDouble() ?: place()) * 100).roundToInt()}%" else "${(drag?.let { (it * maxOf(0, pages - 1)).roundToInt() } ?: page) + 1}/$pages", q(14, light, TextAlign.End), Modifier.widthIn(min = 44.dp), 1)
                         }

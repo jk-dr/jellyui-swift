@@ -78,6 +78,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -156,7 +158,8 @@ fun Modifier.tap(enabled: Boolean = true, long: (() -> Unit)? = null, press: Boo
     val src = remember { MutableInteractionSource() }
     val down by src.collectIsPressedAsState()
     val h = LocalHapticFeedback.current
-    graphicsLayer { alpha = if (press && down) 0.75f else 1f; compositingStrategy = CompositingStrategy.ModulateAlpha }
+    // (an icon has no words of its own: the label is also what a screen reader calls it)
+    (if (label != null) semantics { contentDescription = label } else this).graphicsLayer { alpha = if (press && down) 0.75f else 1f; compositingStrategy = CompositingStrategy.ModulateAlpha }
         .combinedClickable(src, null, enabled, label, Role.Button, onLongClick = long?.let { f -> { h.performHapticFeedback(HapticFeedbackType.LongPress); f() } }, onClick = action)
 }
 

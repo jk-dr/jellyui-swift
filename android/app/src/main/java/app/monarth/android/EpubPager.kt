@@ -165,6 +165,7 @@ class EpubPager(private val ctx: Context, val book: Epub) {
         while (host.width == 0) delay(16)
         val used = css
         s.js("""(function(){var d=document,h=d.head||d.documentElement,ns='http://www.w3.org/1999/xhtml',x=d.getElementById('jx');if(x)x.remove();
+            if(!d.getElementById('jv')){d.querySelectorAll('meta[name=viewport]').forEach(function(y){y.remove()});var m=d.createElementNS(ns,'meta');m.id='jv';m.setAttribute('name','viewport');m.setAttribute('content','width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no');h.appendChild(m)}
             var s=d.getElementById('js');if(!s){s=d.createElementNS(ns,'style');s.id='js';h.appendChild(s)}s.textContent=${quoted(css)};return 1})()""")
         // the new width takes effect a moment after the page is told of it
         var wide = 0.0; var step = 0.0; var k = dp.toDouble()
@@ -186,7 +187,9 @@ class EpubPager(private val ctx: Context, val book: Epub) {
         // the last page keeps its right margin: something at the far side of it makes the part that wide
         s.js("(function(){var d=document,x=d.createElementNS('http://www.w3.org/1999/xhtml','div');x.id='jx';x.setAttribute('style','position:absolute;top:0;width:1px;height:1px;left:${n * step - 1}px');d.documentElement.appendChild(x);return 1})()")
         stand(s)
-        if (mine == run) ready = true
+        if (mine != run) return
+        ready = true
+        DebugLog.log("book", "part ${part + 1}/${book.parts.size} page ${page + 1}/$pages")
     }
     private fun quoted(s: String) = kotlinx.serialization.json.JsonPrimitive(s).toString().replace("</", "<\\/")
 

@@ -19,6 +19,7 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -52,6 +53,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
@@ -87,6 +91,8 @@ class PagerSource(
     /** sharper, once it is zoomed into */
     val fine: suspend (Int) -> Fine? = { null },
     val video: (Int) -> Boolean = { false },
+    /** for screen readers */
+    val name: (Int) -> String = { "" },
 )
 
 private const val MOST = 9_000_000L // pixels decoded at a time
@@ -213,8 +219,10 @@ fun PhotoPager(src: PagerSource, index: Int, onIndex: (Int) -> Unit, modifier: M
     val st = rememberPagerState(index) { now.count }
     val told by rememberUpdatedState(onIndex)
     val want by rememberUpdatedState(index)
-    LaunchedEffect(index) { if (index != st.currentPage || st.isScrollInProgress) st.animateScrollToPage(index) }
-    LaunchedEffect(st) { snapshotFlow { st.settledPage }.collect { if (it != want) told(it) } }
+    // only a page the finger went to is told of (one passed on the way to `index` isn't)
+    val byHand = remember { booleanArrayOf(false) }
+    LaunchedEffect(index) { if (index != st.currentPage) { byHand[0] = false; st.animateScrollToPage(index) } }
+    LaunchedEffect(st) { launch { st.interactionSource.interactions.collect { if (it is DragInteraction.Start) byHand[0] = true } }; snapshotFlow { st.settledPage }.collect { if (it != want && byHand[0]) told(it) } }
     // only the ones either side are kept in memory (the library has tens of thousands)
     HorizontalPager(st, modifier.fillMaxSize(), pageSpacing = 16.dp, beyondViewportPageCount = 1) { i ->
         ZoomPage(i, now, pages, st.settledPage == i, onTap, onPull) { onPlay(i) }
@@ -253,7 +261,7 @@ private fun ZoomPage(i: Int, src: PagerSource, pages: PagerPages, here: Boolean,
             }
         } finally { fine?.close() }
     }
-    Box(Modifier.fillMaxSize().clipToBounds().onSizeChanged { z.resized(it.toSize()) }.pointerInput(Unit) { touches(z, scope, { tap(it) }, { pull }) }.drawBehind {
+    Box(Modifier.fillMaxSize().clipToBounds().onSizeChanged { z.resized(it.toSize()) }.semantics { contentDescription = src.name(i); onClick { tap(0.5f); true } }.pointerInput(Unit) { touches(z, scope, { tap(it) }, { pull }) }.drawBehind {
         val b = z.bmp ?: return@drawBehind
         val r = z.rect
         drawIntoCanvas { c ->
