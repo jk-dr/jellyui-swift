@@ -132,8 +132,9 @@ final class BookStore {
     static func ticks(_ b: SavedBook) -> Int64 { b.kind == "epub" ? Int64(b.place * 1e7) : Int64(Double(b.part) * 1e4) }
 
     /// Another device may have read further: its place is taken unless this phone has one the server hasn't heard of.
-    func catchUp(_ it: Item) {
-        guard var b = books[it.id], !b.needsSync, let ud = it.userData else { return }
+    /// `it` must be the server's answer from now, asked for at `asked`: one saved earlier, or from before the last page turned here, has an old place.
+    func catchUp(_ it: Item, asked: Date) {
+        guard var b = books[it.id], !b.needsSync, (b.opened ?? .distantPast) < asked, let ud = it.userData else { return }
         let t = ud.playbackPositionTicks ?? 0
         b.done = ud.played ?? false
         if b.kind == "epub" {
@@ -290,8 +291,9 @@ struct BooksScreen: View {
         if list.isEmpty, let r: ItemsResult = Api.saved("/Items", query().merging(["userId": Api.uid]) { a, _ in a }) { list = r.items; loaded = true }
         failed = false
         await store.sync()
-        let got = try? await Api.items(query())
-        if let got { list = got; got.forEach { store.catchUp($0) } }
+        let asked = Date()
+        let got = try? await Api.items(query(), live: true) // (with no connection the saved list above stays)
+        if let got { list = got; got.forEach { store.catchUp($0, asked: asked) } }
         failed = got == nil && list.isEmpty
         loaded = true
         // the server has no cover for some: a few are fetched on Wi-Fi, for the cover inside them (and they then open at once)
@@ -314,7 +316,7 @@ struct BookScreen: View {
     @State private var done = false
     @State private var whole = false
     private let store = BookStore.shared
-    init(id: String) { self.id = id; let s = Api.savedItem(id); _it = State(initialValue: s); _fav = State(initialValue: s?.isFavourite ?? false); _done = State(initialValue: s?.userData?.played ?? false) }
+    init(id: String) { self.id = id; let s = Api.savedItem(id); _it = State(initialValue: s); _fav = State(initialValue: s?.isFavourite ?? false); _done = State(initialValue: s.map { readPart($0).done } ?? false) }
 
     var body: some View {
         Page {
@@ -364,7 +366,8 @@ struct BookScreen: View {
     private func load() async {
         failed = false
         await store.sync()
-        if let got = try? await Api.item(id) { it = got; fav = got.isFavourite; store.catchUp(got); done = got.userData?.played ?? false } else if it == nil { failed = true }
+        let asked = Date()
+        if let got = try? await Api.item(id, live: true) { it = got; fav = got.isFavourite; store.catchUp(got, asked: asked); done = readPart(got).done } else if it == nil { failed = true }
     }
 }
 

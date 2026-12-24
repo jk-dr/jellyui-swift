@@ -361,7 +361,7 @@ final class VideoDownloads {
     /// on another device; offline it starts at once from the phone's own place).
     static func quickItem(_ id: String) async -> Item? {
         await withTaskGroup(of: Item?.self) { g in
-            g.addTask { try? await Api.item(id) }
+            g.addTask { try? await Api.item(id, live: true) } // (an answer saved earlier has an old place)
             g.addTask { try? await Task.sleep(for: .seconds(2)); return nil }
             let first = await g.next() ?? nil
             g.cancelAll()
