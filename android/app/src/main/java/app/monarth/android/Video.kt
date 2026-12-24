@@ -117,6 +117,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
@@ -209,7 +210,6 @@ private fun Stage(pb: VideoModel, activity: ComponentActivity, onExit: () -> Uni
     LaunchedEffect(Net.metered) { if (Net.metered) st.onData() }
     LaunchedEffect(Net.online) { if (Net.online) st.netBack() }
     LaunchedEffect(st.landscapeLock) { Orient.side(activity, st.landscapeLock) }
-    LaunchedEffect(st.aspect) { st.session.pipChanged() }
     BackHandler { st.back() }
 
     val pull by animateFloatAsState(st.pull, if (st.slide == VideoStage.Slide.pull) snap() else spring(0.85f, 305f), label = "pull")
@@ -254,14 +254,16 @@ private fun Picture(st: VideoStage) {
         val w = constraints.maxWidth; val h = constraints.maxHeight
         val held = st.pinch
         val zoom = animateFloatAsState(if (st.pip) 1f else held ?: if (st.filled) st.fillScale(w.toFloat(), h.toFloat()) else 1f, if (held != null || st.pip) snap() else spring(0.86f, 341f), label = "zoom")
+        // where the small window grows out of, told once the picture has settled
+        LaunchedEffect(w, h, st.aspect, st.filled) { delay(600); if (!st.pip) st.session.pipChanged() }
         AndroidView({ surface }, Modifier.layout { m, _ ->
             val fit = if (w.toFloat() / h > st.aspect) IntSize((h * st.aspect).roundToInt(), h) else IntSize(w, (w / st.aspect).roundToInt())
             val p = m.measure(Constraints.fixed((fit.width * zoom.value).roundToInt().coerceAtLeast(1), (fit.height * zoom.value).roundToInt().coerceAtLeast(1)))
             layout(w, h) { p.place((w - p.width) / 2, (h - p.height) / 2) }
         }.onGloballyPositioned { c ->
-            if (st.pip || st.pull > 0) return@onGloballyPositioned
+            if (st.pip || st.pull > 0) return@onGloballyPositioned // (kept from before: the small window goes back into it)
             val b = c.boundsInWindow()
-            st.session.rect = android.graphics.Rect(b.left.toInt(), b.top.toInt(), b.right.toInt(), b.bottom.toInt()); st.session.pipChanged()
+            st.session.rect = android.graphics.Rect(b.left.toInt(), b.top.toInt(), b.right.toInt(), b.bottom.toInt())
         })
     }
 }
@@ -395,7 +397,7 @@ private fun Round(v: ImageVector, label: String, on: Boolean = false, action: ()
 private fun Jump(d: Int, st: VideoStage) = Box(Modifier.tap(press = true) { st.skip(d) }.size(64.dp, 72.dp).soft().described(if (d < 0) "Back ${-d} seconds" else "Forward $d seconds"), Alignment.Center) {
     Sym(Icons.Rounded.Replay, 44, modifier = Modifier.graphicsLayer { if (d > 0) scaleX = -1f })
     // (the arrow's circle sits a little below the middle of its box)
-    Txt("${abs(d)}", q(12.5f), Modifier.offset(y = 3.5.dp).heavy(0.5f).semantics { contentDescription = "" }, 1)
+    Txt("${abs(d)}", q(12.5f), Modifier.offset(y = 3.5.dp).heavy(0.5f).clearAndSetSemantics {}, 1)
 }
 
 /** the episode before or after (grey at the ends of the show) */

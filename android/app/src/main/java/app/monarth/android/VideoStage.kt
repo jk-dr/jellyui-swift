@@ -24,6 +24,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -140,7 +141,7 @@ class VideoStage(val pb: VideoModel, private val activity: ComponentActivity, pr
     val now: Double get() = if (player.playbackState == Player.STATE_IDLE) position else player.currentPosition / 1000.0
     val buffered: Double get() = player.bufferedPosition / 1000.0
     /** the length: the server's, or the file's own */
-    val total: Double get() = if (pb.duration > 0) pb.duration else player.duration.let { if (it == C.TIME_UNSET || pb.isLive) 0.0 else it / 1000.0 }
+    val total: Double get() = if (pb.duration > 0) pb.duration else if (buffering || pb.isLive) 0.0 else player.duration.let { if (it == C.TIME_UNSET) 0.0 else it / 1000.0 }
     private val paused: Boolean get() = !player.playWhenReady || player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE
 
     private val listener = object : Player.Listener {
@@ -168,7 +169,7 @@ class VideoStage(val pb: VideoModel, private val activity: ComponentActivity, pr
         scope.launch { while (true) {
             delay(250)
             val s = now
-            if (player.playbackState == Player.STATE_READY) { position = s; if (playing && s > pb.startSec + 10) errRetries = 0 }
+            if (!opening && player.playbackState == Player.STATE_READY) { position = s; if (playing && s > pb.startSec + 10) errRetries = 0 }
         } }
         scope.launch { while (true) { delay(500); tick() } }
         // progress every 10 s
@@ -273,13 +274,15 @@ class VideoStage(val pb: VideoModel, private val activity: ComponentActivity, pr
         val c = e.errorCode
         DebugLog.log("video", "error ${e.errorCodeName} ${e.cause?.javaClass?.simpleName ?: ""}")
         if (c == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) { player.seekToDefaultPosition(); player.prepare(); return }
-        val net = c == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED || c == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT || c == PlaybackException.ERROR_CODE_TIMEOUT
+        val net = c == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED || c == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT || c == PlaybackException.ERROR_CODE_IO_UNSPECIFIED || c == PlaybackException.ERROR_CODE_TIMEOUT
+        val refused = (e.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode in 400..499
         val decode = c in 3000..5999 // the file itself: its container, picture or sound
         val said = if (net) "The server can’t be reached" else if (decode) "This file can’t be played on this device" else "Playback error"
         if (errRetries >= 2 || pb.isLive) { fail(said, net); return }
+        keepPaused = !player.playWhenReady
         errRetries += 1; swapMsg = "Reconnecting…"; opening = true; buffering = true
         // it does not play as it is: the server repackages it, then converts it
-        if (pb.local == null && !net && (decode || pb.source?.transcode == false)) pb.convert = min(2, pb.convert + 1)
+        if (pb.local == null && (decode || refused && pb.source?.transcode == false)) pb.convert = min(2, pb.convert + 1)
         scope.launch {
             try { pb.open(pb.itemId, resumeAt) } catch (x: Exception) { if (x is CancellationException) throw x; fail(videoError(x), x is IOException) }
         }
@@ -462,7 +465,7 @@ class VideoStage(val pb: VideoModel, private val activity: ComponentActivity, pr
 
     fun segLabel(t: String) = if (t == "Outro") "Credits" else if (t in listOf("Intro", "Recap", "Preview")) t else "Segment"
     private fun action(t: String) = when (t) { "Intro" -> Settings.segIntro; "Outro" -> Settings.segOutro; "Recap" -> Settings.segRecap; "Preview" -> Settings.segPreview; else -> "none" }
-    fun skipSegment(s: VSegment) { player.seekTo((s.end * 1000).toLong()); position = s.end; skipSeg = null; showFlash("Skipped ${segLabel(s.type)}") }
+    fun skipSegment(s: VSegment) { player.seekTo((s.end * 1000).toLong()); position = s.end; skipSeg = null; showFlash("Skipped ${segLabel(s.type)}"); DebugLog.log("video", "skipped ${s.type}") }
 
     private val credits: VSegment? get() = segs.lastOrNull { it.type == "Outro" }
     /** How long the card counts (no credits marked: the last 15 seconds play out) */
