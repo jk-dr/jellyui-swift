@@ -29,7 +29,7 @@ into() {
   for n in 1 2 3 4; do
     reach "$1"; sleep 1; tap_text "$1"; sleep 2
     adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
-    if adb exec-out cat /sdcard/ui.xml | grep -o '<node [^>]*>' | grep 'focused="true"' | grep -q "\"$1\""; then typed "$2"; return 0; fi
+    if [ "$(adb exec-out cat /sdcard/ui.xml | grep -o '<node [^>]*>' | grep 'focused="true"' | grep -c "\"$1\"" || true)" -gt 0 ]; then typed "$2"; return 0; fi
   done
   fail "a tap did not go into: $1"
 }

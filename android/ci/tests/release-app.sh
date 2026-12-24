@@ -30,8 +30,8 @@ assert_no_crash
 adb shell am force-stop "$PKG"; sleep 1; start 14           # still signed in, the song still there
 shot again
 tap_text Movies; sleep 12; shot movies
-tap_like "A Clock for Winter|Low Moon Diner|The Lantern Tide|Glasshouse"; sleep 8; shot film
-tap_text Play
+tap_like "The Lantern Tide"; sleep 8; shot film
+tap_like Resume                                              # (seen in part)
 wait_request /MediaSegments 60
 sleep 12; shot film-playing
 key BACK; sleep 4; key BACK; sleep 4
