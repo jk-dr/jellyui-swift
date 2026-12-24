@@ -2,69 +2,56 @@
 #include <SwiftUI/SwiftUI_Metal.h>
 using namespace metal;
 
-// The web's backdrop: the cover, shrunk to 6x6 soft colour fields, bent by five layered waves and a slow swirl.
-// The cover arrives as 36 colours per picture (a float array: r, g, b per cell), so nothing is sampled from a texture.
+// The player's backdrop: a soft lava lamp in the cover's colours. Each shape has its own outline, which keeps changing: it
+// stretches, tapers and bends as it drifts, and shapes that meet flow into one.
+// blobs: x, y, radius, angle, stretch, taper, phase each (lengths in screen heights). cols: the liquid's colour, then one
+// per blob. Both are worked out once a frame in Lava.swift.
 
-static float3 cell(constant float *a, int x, int y) {
-    x = clamp(x, 0, 5);
-    y = clamp(y, 0, 5);
-    int o = (y * 6 + x) * 3;
-    return float3(a[o], a[o + 1], a[o + 2]);
-}
+[[ stitchable ]] half4 lava(float2 position, half4 color, float2 size, constant float *blobs, int nb, constant float *cols, int nc) {
+    float2 p = position / size.y;
+    float3 liquid = float3(cols[0], cols[1], cols[2]);
 
-// quintic-smoothed bilinear lookup at q in 0..1, the web's tx()
-static float3 tx(constant float *a, float2 q) {
-    float2 st = q * 6.0 - 0.5; // cell centres sit at (i + .5) / 6
-    float2 i = floor(st);
-    float2 f = st - i;
-    f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-    int ix = int(i.x);
-    int iy = int(i.y);
-    float3 c00 = cell(a, ix, iy);
-    float3 c10 = cell(a, ix + 1, iy);
-    float3 c01 = cell(a, ix, iy + 1);
-    float3 c11 = cell(a, ix + 1, iy + 1);
-    return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y) * 0.35;
-}
-
-[[ stitchable ]] half4 fluid(float2 position, half4 color, float2 size, float time, float mixAB, constant float *a, int na, constant float *b, int nb, float3 ma, float3 mb) {
-    float2 uv = float2(position.x / size.x, 1.0 - position.y / size.y);
-    float2 p = (uv - 0.5) * float2(size.x / size.y, 1.0) * 1.9;
-    float t = time * 0.5;
-    for (int i = 0; i < 5; i++) {
-        float f = float(i);
-        float w = f * 1.9 + t * (0.08 + f * 0.021);
-        float2 d = float2(cos(w), sin(w));
-        float2 n = float2(-d.y, d.x);
-        float ph = dot(p, d) * (0.95 + f * 0.55) + t * (0.27 + f * 0.083) + f * 1.7;
-        p += 1.05 / (1.0 + f * 0.45) * (n * sin(ph) + d * 0.6 * cos(ph * 0.7 + f));
+    float F = 0.0, W = 0.0;
+    float3 wax = float3(0.0), around = float3(0.0);
+    float A = 0.0;
+    int n = nb / 7;
+    for (int i = 0; i < n; i++) {
+        constant float *b = blobs + i * 7;
+        float r = max(b[2], 0.001);
+        float2 d = (p - float2(b[0], b[1])) / r;
+        float cs = cos(b[3]), sn = sin(b[3]);
+        float2 u = float2(cs * d.x + sn * d.y, cs * d.y - sn * d.x); // along the shape is y
+        // its own slow bends: waves about as long as the shape, so it leans and bulges but never breaks into streaks
+        float ph = b[6];
+        u += 0.27 * float2(sin(u.y * 1.25 + ph), sin(u.x * 1.10 + ph * 1.31 + 2.0));
+        u.y /= b[4];
+        u.x *= b[4] * (1.0 + b[5] * clamp(u.y, -1.3, 1.3)); // narrower at one end: a drop
+        float q = dot(u, u);
+        float f = exp(1.05 * (1.0 - q)) * smoothstep(0.0, 0.03, r);
+        F += f;
+        float w = r * r * exp(-0.85 * q) + 1e-6; // colours bleed into each other over a wide band
+        W += w;
+        int o = 3 + i * 3;
+        float3 col = float3(cols[o], cols[o + 1], cols[o + 2]);
+        wax += w * col;
+        // the liquid has no colour of its own to speak of: every place takes on the colours of the shapes round it, over about
+        // a third of the screen, so the whole background shifts from one to the next (one flat colour made the shapes look
+        // like splotches on it)
+        float2 far = p - float2(b[0], b[1]);
+        float a = (0.05 + r) * exp(-dot(far, far) * 11.0) + 1e-5;
+        A += a;
+        around += a * col;
     }
-    float r = length(p);
-    float ang = 2.4 * sin(t * 0.045) + 1.5 * r * cos(t * 0.031 + 1.0);
-    p = float2(cos(ang) * p.x - sin(ang) * p.y, sin(ang) * p.x + cos(ang) * p.y);
-    float2 q = 0.5 + 0.5 * sin(p * 0.85);
+    wax /= W;
+    around /= A;
+    liquid = mix(liquid, around * 0.74, 0.80) * (0.92 + 0.16 * p.y); // a little lighter towards the lamp below
 
-    bool two = mixAB > 0.001;
-    float3 ca = tx(a, q) * 3.0;
-    float3 cb = ca;
-    if (two) cb = tx(b, q) * 3.0;
-    for (int i = 0; i < 8; i++) {
-        float g = float(i) * 0.7854;
-        float2 d = float2(cos(g), sin(g));
-        float2 o1 = d * 0.07;
-        float2 o2 = d * 0.15;
-        ca += tx(a, q + o1) * 1.5 + tx(a, q + o2);
-        if (two) cb += tx(b, q + o1) * 1.5 + tx(b, q + o2);
-    }
-    ca /= 3.0 + 8.0 * 2.5;
-    cb /= 3.0 + 8.0 * 2.5;
-    // ma, mb: the covers' averages, worked out once per frame on the CPU (they were eight lookups per pixel)
-    ca = mix(ca, ma, 0.12);
-    cb = mix(cb, mb, 0.12);
-    if (!two) cb = ca;
-    // lifts the darkened picture to about 60 %, and holds a pale cover down so light lyrics stand out
-    float3 c = min(mix(ca, cb, mixAB) * 1.75, float3(1.0));
+    float body = smoothstep(0.05, 2.25, F);         // a wide, soft edge: a shape, but no outline
+    float core = smoothstep(1.4, 4.2, F);           // a little brighter towards the middle
+    float3 c = mix(liquid, wax * (0.90 + 0.22 * core), body);
+
+    // a pale spot is held down so light lyrics stand out
     float L = dot(c, float3(0.299, 0.587, 0.114));
-    c /= 1.0 + max(L - 0.36, 0.0) * 1.9;
+    c /= 1.0 + max(L - 0.44, 0.0) * 2.2;
     return half4(half3(c), 1.0h);
 }

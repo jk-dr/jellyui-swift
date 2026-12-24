@@ -5,7 +5,6 @@ import UIKit
 @MainActor
 enum CoverColours {
     private static var cache: [URL: [Float]] = [:]
-    static let fallback: [Float] = Array(repeating: 0.2, count: 108)
 
     static func cached(_ url: URL) -> [Float]? { cache[url] }
 
@@ -34,18 +33,19 @@ enum CoverColours {
     }
 }
 
-/// The full-screen backdrop. It draws the shader on a small view (1/6 of the screen) and stretches it, so the picture is smooth and cheap.
+/// The full-screen backdrop: a lava lamp in the cover's colours. It draws the shader on a small view (1/4 of the screen) and stretches it, so the picture is smooth and cheap.
 struct BackdropView: View {
     let cover: URL?
     let playing: Bool
     /// hidden behind something opaque (the full queue): nothing is drawn until it shows again
     var covered = false
-    /// false: a skip; the new colours are there at once (no cross-fade)
+    /// false: a skip; only a very short fade to the new colours
     var smooth = true
     private let power = Power.shared
 
-    @State private var a: [Float] = CoverColours.fallback
-    @State private var b: [Float] = CoverColours.fallback
+    // the lamp's colours (Lava.palette), of the cover shown and of the one fading in
+    @State private var a: [Float]
+    @State private var b: [Float]
     @State private var fadeFrom: Date?
     @State private var shownCover: URL?
 
@@ -55,7 +55,7 @@ struct BackdropView: View {
         self.playing = playing
         self.smooth = smooth
         self.covered = covered
-        let c = cover.flatMap { CoverColours.cached($0) } ?? CoverColours.fallback
+        let c = cover.flatMap { CoverColours.cached($0) }.map { Lava.palette($0) } ?? Lava.monarth
         _a = State(initialValue: c)
         _b = State(initialValue: c)
         _shownCover = State(initialValue: cover.flatMap { CoverColours.cached($0) != nil ? $0 : nil })
@@ -63,16 +63,16 @@ struct BackdropView: View {
     @State private var clock = Clock()
 
     private let divisor: CGFloat = 4
-    private let fade = 0.9
+    @State private var fadeLen = 0.9
 
-    /// the colour clock: only moves while a song plays, at 35 % of the web's speed
+    /// the lamp's clock: only moves while a song plays. 0.17 is slow: a large shape takes about two minutes to rise and sink again
     final class Clock {
         var t = 0.0
         var last: Date?
         func step(_ date: Date, running: Bool) -> Double {
             if let l = last, running {
                 let dt = date.timeIntervalSince(l)
-                if dt < 0.5 { t += dt * 0.35 }
+                if dt < 0.5 { t += dt * 0.17 }
             }
             last = date
             return t
@@ -83,12 +83,14 @@ struct BackdropView: View {
         GeometryReader { geo in
             let w = geo.size.width / divisor
             let h = geo.size.height / divisor
-            TimelineView(.animation(minimumInterval: power.low ? 1.0 / 30.0 : 1.0 / 60.0, paused: covered || (!playing && fadeFrom == nil))) { tl in
-                let m = fadeFrom.map { min(1, max(0, tl.date.timeIntervalSince($0) / fade)) } ?? 0
+            // the blobs drift slowly: 30 frames a second looks the same as 60 and costs the graphics chip half as much
+            TimelineView(.animation(minimumInterval: power.low ? 1.0 / 20.0 : 1.0 / 30.0, paused: covered || (!playing && fadeFrom == nil))) { tl in
                 Rectangle()
                     .fill(Color.black)
                     .frame(width: w, height: h)
-                    .colorEffect(ShaderLibrary.fluid(.float2(w, h), .float(clock.step(tl.date, running: playing)), .float(m), .floatArray(a), .floatArray(b), BackdropView.mean(a), BackdropView.mean(b)))
+                    .colorEffect(ShaderLibrary.lava(.float2(w, h),
+                                                    .floatArray(Lava.blobs(clock.step(tl.date, running: playing), aspect: Double(w / max(1, h)))),
+                                                    .floatArray(Lava.mix(a, b, amount(tl.date)))))
                     .scaleEffect(divisor)
                     .frame(width: geo.size.width, height: geo.size.height)
                     .clipped()
@@ -100,30 +102,42 @@ struct BackdropView: View {
         .task(id: cover) { await change() }
     }
 
-    /// the cover's average (the shader's four corner samples, which land exactly on cells 1 and 4): worked out once here, not per pixel
-    static func mean(_ c: [Float]) -> Shader.Argument {
-        func cell(_ x: Int, _ y: Int, _ k: Int) -> Float { let o = (y * 6 + x) * 3 + k; return c.indices.contains(o) ? c[o] : 0.2 }
-        func m(_ k: Int) -> Float { 0.35 * (cell(1, 1, k) + cell(4, 1, k) + cell(1, 4, k) + cell(4, 4, k)) / 4 }
-        return .float3(m(0), m(1), m(2))
+    private func change() async {
+        guard let cover else { show(Lava.monarth, nil); await settle(); return }
+        var tries = 0
+        while !Task.isCancelled {
+            if cover == shownCover { return }
+            if let cells = await CoverColours.load(cover) {
+                if !Task.isCancelled { show(Lava.palette(cells), cover); await settle() }
+                return
+            }
+            guard !Task.isCancelled else { return }
+            // no picture: the app's own colours, not the last song's. Asked for again now and then, in case it was only the connection.
+            if tries == 0 { show(Lava.monarth, nil); await settle(); if Task.isCancelled { return } }
+            tries += 1
+            try? await Task.sleep(nanoseconds: UInt64(min(30, 3 * tries)) * 1_000_000_000)
+            await Front.wait()
+        }
     }
 
-    private func change() async {
-        guard let cover, cover != shownCover, let cols = await CoverColours.load(cover), !Task.isCancelled else { return }
-        if !smooth { a = cols; b = cols; fadeFrom = nil; shownCover = cover; return } // a skip: at once
-        if shownCover == nil {
-            a = cols
-            b = cols
-            shownCover = cover
-            return
-        }
-        // cross-fade: B takes the new cover while the mix goes 0 -> 1, then A takes it.
-        // A cover that changed again mid-fade (task cancelled) must not overwrite the newer one.
+    /// Fades to these colours from whatever is on screen now (a fade under way carries on from where it is): short after a skip.
+    private func show(_ cols: [Float], _ of: URL?) {
+        a = Lava.mix(a, b, amount(Date()))
         b = cols
-        fadeFrom = Date()
-        try? await Task.sleep(nanoseconds: UInt64((fade + 0.1) * 1_000_000_000))
-        guard !Task.isCancelled else { return }
-        a = cols
-        fadeFrom = nil
-        shownCover = cover
+        shownCover = of
+        fadeLen = smooth ? 0.9 : 0.35
+        fadeFrom = a == b ? nil : Date()
+    }
+
+    private func amount(_ now: Date) -> Float {
+        guard let f = fadeFrom else { return 1 }
+        let m = min(1, max(0, now.timeIntervalSince(f) / fadeLen))
+        return Float(m * m * (3 - 2 * m))
+    }
+
+    /// the fade is over: a paused lamp stops being drawn again
+    private func settle() async {
+        try? await Task.sleep(nanoseconds: UInt64((fadeLen + 0.1) * 1_000_000_000))
+        if !Task.isCancelled { a = b; fadeFrom = nil }
     }
 }

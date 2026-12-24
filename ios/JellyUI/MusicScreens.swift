@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 
 private let SONG_FIELDS = "AlbumArtist,RunTimeTicks,CanDelete"
 
@@ -85,13 +86,13 @@ struct AddToPlaylistMenu<Content: View>: View {
                 let n = name.trimmingCharacters(in: .whitespaces)
                 name = ""
                 guard !n.isEmpty else { return }
-                Task { _ = try? await Api.request("/Playlists", method: "POST", body: ["Name": n, "Ids": ids, "UserId": Api.uid, "MediaType": "Audio"]); pls.reset() }
+                Task { await Api.createPlaylist(n, ids); pls.reset() }
             }
         }
     }
 
     private func add(_ pid: String) async {
-        _ = try? await Api.request("/Playlists/\(pid)/Items", query: ["ids": ids.joined(separator: ","), "userId": Api.uid], method: "POST")
+        await Api.addToPlaylist(pid, ids)
     }
 }
 
@@ -99,6 +100,7 @@ struct AddToPlaylistMenu<Content: View>: View {
 struct ListMenu: View {
     let songs: [Item]
     var favOn: Bool?
+    var editId: String? // an album, for administrators
     var onFav: () -> Void
     @Environment(PlayerModel.self) private var pm
     @State private var naming = false
@@ -112,11 +114,14 @@ struct ListMenu: View {
             Menu {
                 Button { naming = true } label: { Label("New playlist…", systemImage: "plus") }
                 ForEach(pls.list) { p in
-                    Button { Task { _ = try? await Api.request("/Playlists/\(p.id)/Items", query: ["ids": ids.joined(separator: ","), "userId": Api.uid], method: "POST") } } label: { Label(p.title, systemImage: "music.note.list") }
+                    Button { Task { await Api.addToPlaylist(p.id, ids) } } label: { Label(p.title, systemImage: "music.note.list") }
                 }
             } label: { Label("Add all to playlist", systemImage: "music.note.list") }
             if let favOn {
                 Button(action: onFav) { Label(favOn ? "Remove from favourites" : "Add to favourites", systemImage: favOn ? "heart.slash" : "heart") }
+            }
+            if let editId, Session.shared.isAdmin, Net.shared.online {
+                Button { Editor.shared.open(editId) } label: { Label("Edit album", systemImage: "pencil") }
             }
         } label: {
             Icon(name: "moreV", size: 20, color: .pink).frame(width: 44, height: 44).background(Color.surfaceHi, in: Circle())
@@ -130,7 +135,7 @@ struct ListMenu: View {
                 let n = name.trimmingCharacters(in: .whitespaces)
                 name = ""
                 guard !n.isEmpty else { return }
-                Task { _ = try? await Api.request("/Playlists", method: "POST", body: ["Name": n, "Ids": ids, "UserId": Api.uid, "MediaType": "Audio"]); pls.reset() }
+                Task { await Api.createPlaylist(n, ids); pls.reset() }
             }
         }
     }
@@ -166,7 +171,7 @@ struct SongMenuItems: View {
         Button { Task { await Plugin.startRadio(it.id) } } label: { Label("Start radio", systemImage: "dot.radiowaves.left.and.right") }
         Menu {
             ForEach(pls.list) { p in
-                Button { Task { _ = try? await Api.request("/Playlists/\(p.id)/Items", query: ["ids": it.id, "userId": Api.uid], method: "POST") } } label: { Label(p.title, systemImage: "music.note.list") }
+                Button { Task { await Api.addToPlaylist(p.id, [it.id]) } } label: { Label(p.title, systemImage: "music.note.list") }
             }
         } label: { Label("Add to playlist", systemImage: "music.note.list") }
         let fav = Favs.isFav(it)
@@ -174,6 +179,9 @@ struct SongMenuItems: View {
         if let a = it.albumId { Button { pm.showFull = false; nav.go(.album(a)) } label: { Label("Go to album", systemImage: "square.stack") } }
         if SongCache.shared.isSaved(it.id) {
             Button(role: .destructive) { SongCache.shared.drop(it.id) } label: { Label("Delete my download", systemImage: "arrow.down.circle") }
+        }
+        if Session.shared.isAdmin, Net.shared.online, !pm.isOnline(it) { // only a song that is in the library
+            Button { Editor.shared.open(it.id) } label: { Label("Edit", systemImage: "pencil") }
         }
         if it.canDelete == true { // only where the server lets this account delete it (the web's CanDelete)
             Button(role: .destructive) { Confirm.shared.ask(DeleteSong(it: it)) } label: { Label("Delete from storage", systemImage: "trash") }
@@ -204,6 +212,9 @@ struct MixStrip: View {
     let songs: [Item]
     var onPlay: (Int) -> Void
     @State private var start = Date()
+    @State private var seen = true
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.still) private var still
 
     var body: some View {
         let all = Array(songs.enumerated().prefix(30))
@@ -213,7 +224,9 @@ struct MixStrip: View {
         let step: CGFloat = 114 // tile and gap
         let half = CGFloat(n) * step
         let period = Double(n) * 5 // the web's: 5 s a cover
-        return Color.clear.frame(maxWidth: .infinity).frame(height: 104).overlay(alignment: .leading) { TimelineView(.animation) { tl in
+        return Color.clear.frame(maxWidth: .infinity).frame(height: 104).overlay(alignment: .leading) {
+            // 30 frames a second is smooth at this speed (under a point a frame); stopped off screen and in the background
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: still || !seen || phase != .active || ProcessInfo.processInfo.isLowPowerModeEnabled)) { tl in
             let t = tl.date.timeIntervalSince(start).truncatingRemainder(dividingBy: period)
             HStack(spacing: 10) {
                 ForEach(0..<(row.isEmpty ? 40 : n * 2), id: \.self) { k in
@@ -230,6 +243,7 @@ struct MixStrip: View {
             .offset(x: -CGFloat(t / period) * half)
         } }
         .frame(height: 104)
+        .onScrollVisibilityChange(threshold: 0.05) { seen = $0 }
         .clipped()
         .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.07), .init(color: .black, location: 0.93), .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing))
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -237,6 +251,11 @@ struct MixStrip: View {
 }
 
 /// Deleting a song's file from the server (asked first: it cannot be undone).
+extension Notification.Name {
+    /// a song was deleted from the server's storage: `object` is its id
+    static let songDeleted = Notification.Name("songDeleted")
+}
+
 struct DeleteSong: ConfirmRequest {
     let it: Item
     var title: String { "Delete \u{201C}\(it.title)\u{201D}?" }
@@ -245,9 +264,14 @@ struct DeleteSong: ConfirmRequest {
     func run() async {
         do {
             _ = try await Api.request("/Items/\(it.id)", method: "DELETE")
-            SongCache.shared.drop(it.id)
-            let pm = PlayerModel.shared
-            if let i = pm.queue.firstIndex(where: { $0.id == it.id }) { pm.remove(at: i) }
+            // the player and the screen are changed on the main thread (this runs after the request, off it: that crashed)
+            let id = it.id
+            await MainActor.run {
+                SongCache.shared.drop(id)
+                PlayerModel.shared.removeEverywhere(id)
+                Mem.clear() // pages kept in memory would show it again
+                NotificationCenter.default.post(name: .songDeleted, object: id) // the lists on screen drop it now
+            }
         } catch {
             let msg = (error as? ApiError)?.message ?? error.localizedDescription
             await MainActor.run { Confirm.shared.ask(Notice(title: "Couldn’t delete it", message: msg)) }
@@ -312,6 +336,7 @@ struct SongRow: View {
 
 /// An album / playlist / artist tile (the web's .mc): a square cover with its name and line under it.
 struct MusicTile: View {
+    @Environment(\.zoomRow) private var zoomRow
     let it: Item
     var size: CGFloat = 150
     @Environment(Nav.self) private var nav
@@ -330,7 +355,7 @@ struct MusicTile: View {
         let artist = it.type == "MusicArtist"
         let sub = subtitle
         let fav = it.id == "favourites" || isFavouritesList(it)
-        Button { nav.go(it.route) } label: {
+        Button { nav.open(it.route, title: it.title, img: Pic.poster(it, h: 320), row: zoomRow) } label: {
             VStack(alignment: artist ? .center : .leading, spacing: 0) {
                 ZStack {
                     Color(hex: 0x181818)
@@ -342,6 +367,7 @@ struct MusicTile: View {
                 }
                 .frame(width: size, height: size)
                 .clipShape(RoundedRectangle(cornerRadius: artist ? size / 2 : 12, style: .continuous))
+                .zoomSource(it.route)
                 // the name and line sit under the cover (the web's .mc:not(.mix) on a phone)
                 VStack(alignment: artist ? .center : .leading, spacing: 2) {
                     Text(it.title).font(.q(13)).foregroundStyle(Color(hex: 0xe6e6e6)).lineLimit(1)
@@ -352,6 +378,7 @@ struct MusicTile: View {
             }
         }
         .buttonStyle(PressStyle())
+        .offline(fav ? false : Local.has(it))
     }
 
     /// the height of a tile: the cover and the two lines under it
@@ -360,6 +387,7 @@ struct MusicTile: View {
 
 /// A genre mix (the web's .mc.mix): a 2 x 2 collage of the covers of its songs, tinted by a colour taken from its name.
 struct MixTile: View {
+    @Environment(\.zoomRow) private var zoomRow
     let name: String
     var count: Int?
     let covers: [URL]
@@ -373,7 +401,7 @@ struct MixTile: View {
         let cap = name.prefix(1).uppercased() + name.dropFirst()
         let h = genreHue(name)
         let half = size / 2
-        return Button { nav.go(.playlist("mix-" + slug(name))) } label: {
+        return Button { nav.open(.playlist("mix-" + slug(name)), title: cap, img: pics.first, row: zoomRow) } label: {
             ZStack(alignment: .bottomLeading) {
                 Color(hex: 0x181818)
                 switch pics.count {
@@ -402,8 +430,10 @@ struct MixTile: View {
             }
             .frame(width: size, height: size)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .zoomSource(.playlist("mix-" + slug(name)))
         }
         .buttonStyle(PressStyle())
+        .offline(false)
     }
 }
 
@@ -459,6 +489,8 @@ struct RowColumns: View {
     let songs: [Item]
     let colW: CGFloat
     var onPlay: (Int) -> Void
+    @State private var pos = ScrollPosition(edge: .leading)
+    @Environment(\.rowsReset) private var reset
 
     var body: some View {
         let cols = (songs.count + 4) / 5
@@ -477,6 +509,9 @@ struct RowColumns: View {
         }
         .contentMargins(.horizontal, 28, for: .scrollContent)
         .scrollTargetBehavior(.viewAligned)
+        // a refresh of the page brings the row back to its first column
+        .scrollPosition($pos)
+        .onChange(of: reset) { _, _ in withAnimation(.easeOut(duration: 0.35)) { pos.scrollTo(edge: .leading) } }
     }
 }
 
@@ -503,6 +538,7 @@ struct TileWrap<Content: View>: View {
 
 struct MusicScreen: View {
     @Environment(PlayerModel.self) private var pm
+    @State private var resetRows = 0
     @State private var playlists: [Item] = Mem.stale("m.pl") ?? []
     @State private var favCount: Int? = Mem.stale("m.favn")
     @State private var favAlbums: [Item] = Mem.stale("m.fa") ?? []
@@ -526,12 +562,12 @@ struct MusicScreen: View {
             PageTitle(text: "Music")
             // the web's #mshuf: one dark red chip per thing to shuffle, in a row that scrolls sideways
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     shufChip("Shuffle all", icon: .custom("shuffle")) { await shuffleAll() }
                     shufChip("Shuffle favourites", icon: .custom("heart")) { await shuffleSongs() }
                     shufChip("Shuffle downloads", icon: .system("arrow.down")) { await shuffleDownloads() }
                 }
-                .padding(.horizontal, 28).padding(.vertical, 3)
+                .padding(.horizontal, 20).padding(.vertical, 3) // starts in line with the MONARTH badge above
             }
             .padding(.top, 11)
             if !toast.isEmpty { Text(toast).font(.q(13)).foregroundStyle(Color.dimText).padding(.horizontal, 28).padding(.top, 8) }
@@ -556,7 +592,7 @@ struct MusicScreen: View {
             } else {
                 RowColumns(songs: quick, colW: width - 56) { idx in
                     Scores.shared.markDirect(quick[idx].id)
-                    pm.play(Self.shuffledFrom(quick, idx), at: 0, more: { await Api.randomSongs(50) })
+                    pm.play(Self.shuffledFrom(quick, idx), at: 0, more: QueueMore(.random(50)))
                 }
                 .padding(.top, 20)
             }
@@ -573,7 +609,7 @@ struct MusicScreen: View {
                 H2("You’ll Enjoy").padding(.top, -6)
                 RowColumns(songs: enjoy, colW: width - 56) { idx in
                     Scores.shared.markDirect(enjoy[idx].id)
-                    pm.play(Self.shuffledFrom(enjoy, idx), at: 0, more: { await Api.randomSongs(50) })
+                    pm.play(Self.shuffledFrom(enjoy, idx), at: 0, more: .enjoy(after: enjoy))
                 }
                 .padding(.top, 20)
             }
@@ -595,12 +631,27 @@ struct MusicScreen: View {
             } else {
                 RowColumns(songs: downloads, colW: width - 56) { idx in
                     Scores.shared.markDirect(downloads[idx].id)
-                    pm.play(downloads, at: idx, more: { await Api.randomSongs(50) })
+                    pm.play(downloads, at: idx, more: QueueMore(.downloads(downloads.count)))
                 }
                 .padding(.top, 20)
             }
         }
+        .environment(\.rowsReset, resetRows)
         .task { await loadTop() }
+        .onChange(of: Net.shared.online) { _, _ in Task { await loadTop() } }
+        .onReceive(NotificationCenter.default.publisher(for: .songDeleted)) { n in
+            guard let id = n.object as? String else { return }
+            withAnimation(.easeOut(duration: 0.2)) {
+                quick.removeAll { $0.id == id }
+                downloads.removeAll { $0.id == id }
+                enjoy.removeAll { $0.id == id }
+            }
+            Task { await loadTop() } // and the rows asked again (an album left empty goes from Recent Albums)
+        }
+        .onEdited { it in
+            quick.replaceEdited(it); downloads.replaceEdited(it); enjoy.replaceEdited(it)
+            if it.type == "MusicAlbum" { Task { await loadTop() } }
+        }
     }
 
     // MARK: data
@@ -615,7 +666,9 @@ struct MusicScreen: View {
 
     private static func enjoyed() async -> [Item] {
         struct Scores: Decodable { struct E: Decodable { var id: String }; var items: [E]? }
-        guard let r: Scores = try? await Api.get("/JellyUI/ShortScores", ["limit": 80], quiet: true) else { return [] }
+        guard let r: Scores = try? await Api.get("/JellyUI/ShortScores", ["limit": 300], quiet: true) else { return [] }
+        // the whole ranking is kept for offline, where it orders the saved songs
+        UserDefaults.standard.set((r.items ?? []).map { JellyUI.Scores.norm($0.id) }, forKey: "shortScoreIds")
         let ids = Array((r.items ?? []).map(\.id).prefix(40))
         guard !ids.isEmpty, let got = try? await Api.items(["Ids": ids.joined(separator: ","), "Fields": "AlbumArtist,RunTimeTicks", "EnableUserData": true]) else { return [] }
         let norm = { (s: String) in s.replacingOccurrences(of: "-", with: "").lowercased() }
@@ -625,6 +678,15 @@ struct MusicScreen: View {
     }
 
     private func loadTop() async {
+        // no connection: the rows come from the songs saved on the phone (the server ranks them when it can be reached)
+        if !Net.shared.online {
+            let saved = SongCache.shared.savedItems()
+            quick = Array(saved.shuffled().prefix(24))
+            enjoy = Local.enjoyed()
+            downloads = Array(saved.prefix(25))
+            loadedOnce = true
+            return
+        }
         async let p = try? Api.items(["IncludeItemTypes": "Playlist", "Recursive": true, "SortBy": "SortName", "Limit": 30, "Fields": "ChildCount"])
         async let fa = try? Api.items(["IncludeItemTypes": "MusicAlbum", "Recursive": true, "Filters": "IsFavorite", "SortBy": "SortName", "Limit": 60])
         async let r = Api.recentAlbums()
@@ -648,6 +710,7 @@ struct MusicScreen: View {
     }
 
     private func refresh() async {
+        resetRows += 1 // every row back to its first column
         await loadTop()
     }
 
@@ -678,7 +741,7 @@ struct MusicScreen: View {
         // five to start on, the rest behind them while the first plays
         let r = await Api.randomSongs(5)
         if r.isEmpty { return say("No songs found") }
-        pm.shuffleQuick(first: r, rest: { await Api.randomSongs(300) }, more: { await Api.randomSongs(100) })
+        pm.shuffleQuick(first: r, rest: { await Api.randomSongs(300) }, more: QueueMore(.random(100)))
     }
     private func shuffleSongs() async {
         guard let r = try? await Api.songs(["Limit": 5, "Filters": "IsFavorite", "SortBy": "Random"]), !r.items.isEmpty else { return say("No favourite songs yet") }
@@ -720,6 +783,53 @@ struct MusicScreen: View {
     }
 }
 
+/// Where an endless queue gets its next songs from. Saved with the queue, so it still grows after the app was closed and opened again.
+enum QueueSource: Codable {
+    case random(Int) // this many at a time
+    case enjoy([String]) // You'll Enjoy: the ranked songs still to come
+    case downloads(Int) // Recently downloaded: how far down the list we are
+    case radio(String, Int) // from this song or artist; how many it has given
+}
+
+/// Gives a queue its next songs as it runs low. A Music row carries its own list on (You'll Enjoy down the server's ranking,
+/// Recently downloaded back through older songs), and only after its end random songs.
+/// With no connection, the songs saved on the phone in the same order.
+@MainActor final class QueueMore {
+    private(set) var source: QueueSource
+
+    init(_ s: QueueSource) { source = s }
+
+    static func enjoy(after shown: [Item]) -> QueueMore {
+        let have = Set(shown.map { Scores.norm($0.id) })
+        return QueueMore(.enjoy((UserDefaults.standard.stringArray(forKey: "shortScoreIds") ?? []).filter { !have.contains($0) }))
+    }
+
+    func next() async -> [Item] {
+        switch source {
+        case .random(let n): return await Api.randomSongs(n)
+        case .radio(let seed, let served):
+            let got = await Plugin.radio(seed, served: served, exclude: PlayerModel.shared.queue.map(\.id))
+            source = .radio(seed, served + got.count)
+            return got
+        case .enjoy(var ids):
+            guard Net.shared.online else { return Local.enjoyed(.max) }
+            while !ids.isEmpty {
+                let batch = Array(ids.prefix(25))
+                guard let got = try? await Api.items(["Ids": batch.joined(separator: ","), "Fields": SONG_FIELDS, "EnableUserData": true]) else { return [] }
+                ids.removeFirst(batch.count)
+                source = .enjoy(ids)
+                if !got.isEmpty { return got.shuffled() } // mixed like the row itself, 25 at a time so the best still come first
+            }
+        case .downloads(let at):
+            guard Net.shared.online else { return SongCache.shared.savedItems() }
+            guard let r = try? await Api.songs(["SortBy": "DateCreated", "SortOrder": "Descending", "StartIndex": at, "Limit": 50]) else { return [] }
+            source = .downloads(at + r.items.count)
+            if !r.items.isEmpty { return r.items }
+        }
+        return await Api.randomSongs(50)
+    }
+}
+
 // MARK: - Album / playlist / artist
 
 enum ListKind { case album, playlist, artist }
@@ -728,15 +838,20 @@ struct ListScreen: View {
     let id: String
     let kind: ListKind
     @Environment(PlayerModel.self) private var pm
+    @Environment(Nav.self) private var nav
     @State private var head: Item?
     @State private var songs: [Item] = []
     @State private var albums: [Item] = []
     @State private var loading = true
+    /// looking past the library (YouTube / SoundCloud) for an artist's or album's other songs, after the library's are shown
+    @State private var lookingMore = false
     @State private var error: String?
     @State private var fav: Bool?
 
     private static let albumQ = { (id: String) -> [String: Any?] in ["AlbumIds": id, "SortBy": "ParentIndexNumber,IndexNumber,SortName"] }
-    private static let artistSongsQ = { (id: String) -> [String: Any?] in ["ArtistIds": id, "SortBy": "PlayCount,SortName", "SortOrder": "Descending", "Limit": 200] }
+    // `local=1`: the library's songs only (the YouTube / SoundCloud plugin answers the plain request too, which is slower);
+    // the rest are looked for once these are up (lookForMore)
+    private static let artistSongsQ = { (id: String) -> [String: Any?] in ["ArtistIds": id, "SortBy": "PlayCount,SortName", "SortOrder": "Descending", "Limit": 200, "local": 1] }
     private static let artistAlbumsQ = { (id: String) -> [String: Any?] in ["userId": Api.uid, "ArtistIds": id, "IncludeItemTypes": "MusicAlbum", "Recursive": true, "SortBy": "ProductionYear,SortName", "SortOrder": "Descending"] }
 
     /// A mix's name, from the mixes list kept on the phone, else from its address.
@@ -776,9 +891,20 @@ struct ListScreen: View {
             // nothing in yet: the whole page as a skeleton (cover, title, buttons, songs), then the error box after 5 s or a failure
             if head == nil && (loading || error != nil) {
                 LoadGate(failed: error != nil, retry: { await load() }) {
+                    // the tile's cover and name, when it was opened from one, in their places; grey blocks for the rest
+                    let seed = nav.seeds[kind == .album ? .album(id) : (kind == .playlist ? .playlist(id) : .artist(id))]
                     VStack(alignment: .leading, spacing: 0) {
-                        Skeleton(width: artW, height: artW, radius: kind == .artist ? artW / 2 : 12).frame(maxWidth: .infinity)
-                        Skeleton(width: 200, height: 26, radius: 8).padding(.top, 18)
+                        if let u = seed?.img, !id.hasPrefix("mix-") {
+                            Pic_(u, radius: 0).frame(width: artW, height: artW)
+                                .clipShape(RoundedRectangle(cornerRadius: kind == .artist ? artW / 2 : 12, style: .continuous)).frame(maxWidth: .infinity)
+                        } else {
+                            Skeleton(width: artW, height: artW, radius: kind == .artist ? artW / 2 : 12).frame(maxWidth: .infinity)
+                        }
+                        if let t = seed?.title {
+                            Text(t).font(.q(28)).foregroundStyle(Color.pink).shadow(color: .black, radius: 4, y: 1).lineLimit(3).padding(.top, 14)
+                        } else {
+                            Skeleton(width: 200, height: 26, radius: 8).padding(.top, 18)
+                        }
                         Skeleton(width: 130, height: 14, radius: 5).padding(.top, 10)
                         HStack(spacing: 10) {
                             Skeleton(width: 120, height: 44, radius: 22)
@@ -834,7 +960,7 @@ struct ListScreen: View {
                     } else {
                         HStack(spacing: 10) {
                             playButton
-                            ListMenu(songs: songs, favOn: canFav && kind == .album ? isFav : nil, onFav: { toggleFav(head, isFav) })
+                            ListMenu(songs: songs, favOn: canFav && kind == .album ? isFav : nil, editId: kind == .album && head.type == "MusicAlbum" ? head.id : nil, onFav: { toggleFav(head, isFav) })
                         }.padding(.top, 12)
                     }
                 }
@@ -858,8 +984,33 @@ struct ListScreen: View {
                     }
                 }
             }
+            // two placeholder rows under the library's songs while the rest are looked for online
+            if lookingMore && !songs.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(0..<2, id: \.self) { i in
+                        HStack(spacing: 14) {
+                            Skeleton(width: 48, height: 48, radius: 6)
+                            VStack(alignment: .leading, spacing: 8) {
+                                Skeleton(width: [160, 120][i], height: 14, radius: 5)
+                                Skeleton(width: [100, 80][i], height: 11, radius: 5)
+                            }
+                            Spacer()
+                        }
+                        .padding(.horizontal, 16).padding(.vertical, 8)
+                    }
+                }
+                .transition(.opacity)
+            }
         }
-        .task { await load() }
+        .task { await load(); await lookForMore() }
+        .onReceive(NotificationCenter.default.publisher(for: .songDeleted)) { n in
+            guard let id = n.object as? String else { return }
+            withAnimation(.easeOut(duration: 0.2)) { songs.removeAll { $0.id == id } }
+        }
+        .onEdited { it in
+            songs.replaceEdited(it); albums.replaceEdited(it)
+            if it.id == head?.id { Task { await load() } }
+        }
     }
 
     private func roundButton(_ icon: String, _ label: String, _ action: @escaping () -> Void) -> some View {
@@ -877,13 +1028,46 @@ struct ListScreen: View {
 
     private func toggleFav(_ h: Item, _ cur: Bool) {
         fav = !cur
-        Task { await Api.setFavourite(h.id, !cur) }
+        Task { if await !Api.setFavourite(h.id, !cur), fav == !cur { fav = cur } }
+    }
+
+    /// After the library's songs are up: the artist's or album's songs that are only online (the YouTube / SoundCloud plugin adds
+    /// them to the plain request), added at the end (an album's in track order). The library's songs never wait for this.
+    private func lookForMore() async {
+        guard kind == .album || kind == .artist, error == nil, !lookingMore else { return }
+        withAnimation(.easeOut(duration: 0.2)) { lookingMore = true }
+        defer { withAnimation(.easeOut(duration: 0.2)) { lookingMore = false } }
+        let got: [Item]
+        if kind == .album {
+            // the album's own children, not searched recursively: the plugin fills the album's gaps here (the web's albumGapsQ)
+            let r: ItemsResult? = try? await Api.get("/Items", ["userId": Api.uid, "ParentId": id, "IncludeItemTypes": "Audio",
+                                                                "SortBy": "ParentIndexNumber,IndexNumber,SortName", "Fields": SONG_FIELDS])
+            got = r?.items ?? []
+        } else {
+            var q = Self.artistSongsQ(id)
+            q["local"] = nil
+            got = (try? await Api.songs(q))?.items ?? []
+        }
+        if Task.isCancelled { return }
+        let have = Set(songs.map(\.id))
+        let more = got.filter { !have.contains($0.id) }
+        guard !more.isEmpty else { return }
+        var all = songs + more
+        if kind == .album {
+            all.sort { (($0.parentIndexNumber ?? 1), ($0.indexNumber ?? 999)) < (($1.parentIndexNumber ?? 1), ($1.indexNumber ?? 999)) }
+        }
+        withAnimation(.easeOut(duration: 0.25)) { songs = all }
     }
 
     private func load() async {
         loading = true
         error = nil
         defer { loading = false }
+        // no connection: what was shown last time, cut to the songs on the phone (a kept playlist plays whole)
+        if !Net.shared.online && (head != nil || !songs.isEmpty) {
+            songs = songs.filter { SongCache.shared.isSaved($0.id) }
+            return
+        }
         do {
             switch kind {
             case .album:
@@ -916,6 +1100,9 @@ struct ListScreen: View {
                     async let s = Api.playlistSongs(id)
                     head = try await h
                     songs = try await s
+                    // a playlist that was opened is kept on the phone: its songs are saved for offline
+                    KeptPlaylists.add(id)
+                    SongCache.shared.keep(songs)
                 }
             }
         } catch { self.error = error.localizedDescription }
@@ -945,5 +1132,92 @@ struct SongColumnSkeleton: View {
         }
         .padding(.horizontal, 28)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+
+// MARK: - Discover
+
+/// A song the server doesn't have yet: its cover (from Deezer or Apple), name and artist.
+/// A tap plays it (the server fetches it the first time); hold for a 30 s preview, the reason, or Not interested.
+/// While the server is still looking it up it is dimmed and can't be played.
+struct DiscoverTile: View {
+    let song: Plugin.DiscoverMusic.Song
+    let previewing: Bool
+    let play: () -> Void
+    let togglePreview: () -> Void
+    let dismiss: () -> Void
+    var size: CGFloat = 150
+
+    var body: some View {
+        let ready = song.playable
+        Button { if ready { play() } } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                ZStack {
+                    Color(hex: 0x181818)
+                    if let u = song.art { Pic_(u, radius: 0) } else { Icon(name: "music", size: size * 0.34, color: Color(hex: 0x2c2c30)) }
+                    if previewing {
+                        Color.black.opacity(0.45)
+                        Image(systemName: "speaker.wave.2.fill").font(.system(size: 30, weight: .semibold)).foregroundStyle(.white)
+                    }
+                }
+                .frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(alignment: .topTrailing) {
+                    if !ready { ProgressView().controlSize(.small).tint(.white).padding(8) }
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        if song.explicit == true {
+                            Text("E").font(.system(size: 9, weight: .bold)).foregroundStyle(Color(hex: 0x0e0e0e))
+                                .frame(width: 13, height: 13).background(Color(hex: 0x9a9aa0), in: RoundedRectangle(cornerRadius: 3))
+                        }
+                        Text(song.title ?? "").font(.q(13)).foregroundStyle(Color(hex: 0xe6e6e6)).lineLimit(1)
+                    }
+                    Text(song.artist ?? "").font(.q(11)).foregroundStyle(Color(hex: 0x9a9aa0)).lineLimit(1)
+                }
+                .padding(.top, 10).padding(.horizontal, 2)
+                .frame(width: size, alignment: .leading)
+            }
+            .opacity(ready ? 1 : 0.5)
+        }
+        .buttonStyle(PressStyle())
+        .onAppear { DiscoverWarm.shared.saw(song) }
+        .contextMenu {
+            if let r = song.reason { Text(r) }
+            if song.preview != nil {
+                Button { togglePreview() } label: { Label(previewing ? "Stop preview" : "Preview", systemImage: previewing ? "stop.fill" : "play.circle") }
+            }
+            if ready { Button { play() } label: { Label("Play", systemImage: "play.fill") } }
+            Button(role: .destructive) { dismiss() } label: { Label("Not interested", systemImage: "hand.thumbsdown") }
+        }
+    }
+}
+
+/// Plays a suggestion's 30 s clip straight from its address (nothing is saved on the server). The song playing
+/// is paused while the clip plays.
+@MainActor @Observable final class DiscoverPreview {
+    private(set) var key: String?
+    @ObservationIgnored private var player: AVPlayer?
+    @ObservationIgnored private var ended: NSObjectProtocol?
+
+    func toggle(_ s: Plugin.DiscoverMusic.Song, pm: PlayerModel) {
+        if key == s.key { return stop() }
+        guard let p = s.preview, let u = URL(string: p) else { return }
+        stop()
+        pm.pause()
+        let item = AVPlayerItem(url: u)
+        let player = AVPlayer(playerItem: item)
+        self.player = player
+        key = s.key
+        ended = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in self?.stop() }
+        player.play()
+    }
+
+    func stop() {
+        player?.pause(); player = nil
+        if let ended { NotificationCenter.default.removeObserver(ended) }
+        ended = nil
+        key = nil
     }
 }

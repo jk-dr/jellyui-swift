@@ -96,72 +96,42 @@ struct SearchScreen: View {
         .task(id: q) { await runSearch() }
         .task { if home == nil, let h = await Plugin.home() { home = h; Mem.set("home", h) } }
         .onChange(of: q) { _, _ in expanded = [] }
+        // a song deleted from the server leaves the results and the recent rows at once
+        .onReceive(NotificationCenter.default.publisher(for: .songDeleted)) { n in
+            guard let id = n.object as? String else { return }
+            res.songs.removeAll { $0.id == id }
+            if recentItems.contains(where: { $0.id == id }) { recentItems.removeAll { $0.id == id }; saveRecent() }
+        }
+        .onEdited { res.songs.replaceEdited($0) }
         .task { if let v = try? await Api.views() { types = v.compactMap { $0.collectionType } } }
         // the empty box's line changes every 5 s, but never while it is being typed in
         .task(id: hints.count) {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
+                await Front.wait()
                 if !focused && q.isEmpty && hintTexts.count > 1 { withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: 0.5)) { hintN += 1 } }
             }
         }
     }
 
+    /// with no connection: only what is on this iPhone (no Discover, no looking online, no trending)
+    private var offline: Bool { !Net.shared.online }
+
     @ViewBuilder private var results: some View {
         if term.isEmpty {
-            discover
-            // what was opened from a search, in two rows: music, then films, shows and books
+            if !offline { discover }
+            // what was opened from a search, in two rows: music, then films, shows and books (offline, only what is saved here)
             let music: Set<String> = ["Audio", "MusicAlbum", "MusicArtist", "Playlist"]
-            carousel("Recent music", recentItems.filter { music.contains($0.type ?? "") }, sub: recentSub, tap: openRecent, clear: { recentItems = []; saveRecent() }, headTop: 30)
-            carousel("Recent movies & TV", recentItems.filter { !music.contains($0.type ?? "") }, sub: recentSub, tap: openRecent, clear: { recentItems = []; saveRecent() }, headTop: 30)
-            trending
+            let rec = offline ? recentItems.filter { Local.has($0) } : recentItems
+            carousel("Recent music", rec.filter { music.contains($0.type ?? "") }, sub: recentSub, tap: openRecent, clear: { recentItems = []; saveRecent() }, headTop: offline ? 8 : 30)
+            carousel("Recent movies & TV", rec.filter { !music.contains($0.type ?? "") }, sub: recentSub, tap: openRecent, clear: { recentItems = []; saveRecent() }, headTop: 30)
+            if !offline { trending }
         } else {
             resultsTyped
         }
     }
 
-    /// What the search might be finishing to: names from the results (and earlier searches) that carry on from what is typed,
-    /// shown as plain lines of text. Tapping one fills the box with it.
-    private var predictions: [String] {
-        let low = term.lowercased()
-        guard !low.isEmpty else { return [] }
-        let names = recent + (res.shows + res.movies + res.artists + res.albums + res.songs + res.playlists).map { songName($0.title).t }
-        var seen = Set<String>(), out: [String] = []
-        // names that start with the words typed first, then names that contain them
-        for pass in 0..<2 {
-            for n in names {
-                let l = n.lowercased()
-                guard l != low, !seen.contains(l), pass == 0 ? l.hasPrefix(low) : (!l.hasPrefix(low) && l.contains(low)) else { continue }
-                seen.insert(l); out.append(n)
-                if out.count == 6 { return out }
-            }
-        }
-        return out
-    }
-
-    @ViewBuilder private var predictionList: some View {
-        let p = predictions
-        if !p.isEmpty {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(p, id: \.self) { n in
-                    Button { q = n } label: {
-                        HStack(spacing: 14) {
-                            SVGPath(d: "M24 14a10 10 0 11-20 0 10 10 0 0120 0z M22 22l7 7", box: 32)
-                                .stroke(Color.dimText, style: StrokeStyle(lineWidth: 2.6, lineCap: .round)).frame(width: 16, height: 16)
-                            mark(n).frame(maxWidth: .infinity, alignment: .leading)
-                            Image(systemName: "arrow.up.left").font(.system(size: 14, weight: .medium)).foregroundStyle(Color.dimText)
-                        }
-                        .padding(.vertical, 11).padding(.horizontal, 10).contentShape(Rectangle())
-                    }
-                    .buttonStyle(PressStyle())
-                }
-            }
-            .padding(.horizontal, 14).padding(.bottom, 4)
-        }
-    }
-
     @ViewBuilder private var resultsTyped: some View {
-        predictionList
-        if !predictions.isEmpty { Color.clear.frame(height: 14) } // room between the predictions and the first row
         Group {
             if loading && res.total == 0 { ProgressView().tint(Color.dimText).frame(maxWidth: .infinity).padding(24) }
             if !error.isEmpty { Text(error).font(.q(15)).foregroundStyle(Color.danger).frame(maxWidth: .infinity).padding(12) }
@@ -170,11 +140,12 @@ struct SearchScreen: View {
         .padding(.horizontal, 14)
         // one row per kind; each of the first four ends in a cloud tile that looks past the library, 10 at a time
         // rows that found something come first, in their usual order; rows with nothing but a cloud tile follow them
-        // (searching "mona lisa" put empty Movies and TV Shows rows above the songs it did find)
+        // (searching "mona lisa" put empty Movies and TV Shows rows above the songs it did find). Only the library's own finds count:
+        // a row filled from its cloud tile stays where it was tapped
         let rows: [(key: String, has: Bool)] = [
-            ("movies", !res.movies.isEmpty || !cur(dMovies).visible.isEmpty),
-            ("shows", !res.shows.isEmpty || !cur(dShows).visible.isEmpty),
-            ("music", !res.songs.isEmpty || !cur(dMusic).visible.isEmpty),
+            ("movies", !res.movies.isEmpty),
+            ("shows", !res.shows.isEmpty),
+            ("music", !res.songs.isEmpty),
             ("artists", !res.artists.isEmpty), ("albums", !res.albums.isEmpty), ("playlists", !res.playlists.isEmpty),
         ]
         let order = rows.filter(\.has).map(\.key) + rows.filter { !$0.has }.map(\.key)
@@ -204,7 +175,8 @@ struct SearchScreen: View {
     /// a kind's finds, if they are for the words in the box now (typing again starts over)
     private func cur<T>(_ d: Disc<T>) -> Disc<T> { d.term == term ? d : Disc<T>() }
 
-    private func cloud<T>(_ d: Disc<T>, _ kind: String) -> Cloud {
+    private func cloud<T>(_ d: Disc<T>, _ kind: String) -> Cloud? {
+        if offline { return nil } // nothing past the library without a connection
         let c = cur(d)
         return Cloud(busy: c.busy, done: c.done, soon: false) { tapCloud(kind) }
     }
@@ -238,38 +210,39 @@ struct SearchScreen: View {
     }
 
     /// asks for the next page; what is new (not in the library's row, not found before) is added and 10 more are shown
-    private static func step<T>(_ d0: Disc<T>, skip: Set<String>, fetch: (String, Int) async -> [T]) async -> Disc<T> {
+    private static func step<T>(_ d0: Disc<T>, skip: Set<String>, fetch: (String, Int) async -> (items: [T], more: Bool?)) async -> Disc<T> {
         var d = d0
-        let got = await fetch(d.term, d.page)
+        let (got, more) = await fetch(d.term, d.page)
         var seen = Set(d.pool.map(\.id)).union(skip)
         let new = got.filter { seen.insert($0.id).inserted }
         d.pool += new
         d.page += 1
         d.busy = false
-        d.done = new.isEmpty
         d.shown = min(d.pool.count, d.shown + 10)
+        // the server says when there is no more (shows); otherwise a page with nothing new is the end
+        d.done = more.map { !$0 && d.shown == d.pool.count } ?? new.isEmpty
         return d
     }
 
     /// films Seerr knows that are not in the library (the On-Demand plugin adds them to the search with no length yet)
-    private static func fetchMovies(_ t: String, _ page: Int) async -> [Card] {
+    private static func fetchMovies(_ t: String, _ page: Int) async -> (items: [Card], more: Bool?) {
         struct Hints: Decodable { var searchHints: [Item]? }
         let r: Hints? = try? await Api.get("/Search/Hints", ["userId": Api.uid, "searchTerm": t, "startIndex": page * 30, "limit": 30, "includeItemTypes": "Movie"])
-        return rank((r?.searchHints ?? []).filter { ($0.runTimeTicks ?? 0) == 0 }.map(\.card), t)
+        return (rank((r?.searchHints ?? []).filter { ($0.runTimeTicks ?? 0) == 0 }.map(\.card), t), nil)
     }
 
-    /// the shows Seerr finds (the plugin's /JellyUI/Shows; page is passed for when it pages, see docs/discover-split-prompt.md)
-    private static func fetchShows(_ t: String, _ page: Int) async -> [Card] {
-        struct Shows: Decodable { var items: [SeerrTile]? }
+    /// the shows Seerr finds that are not in the library, 10 a page (the plugin's /JellyUI/Shows; `page` starts at 1)
+    private static func fetchShows(_ t: String, _ page: Int) async -> (items: [Card], more: Bool?) {
+        struct Shows: Decodable { var items: [SeerrTile]?; var more: Bool? }
         let r: Shows? = try? await Api.get("/JellyUI/Shows", ["q": t, "page": page + 1], quiet: true)
-        return rank((r?.items ?? []).map(\.card), t)
+        return (rank((r?.items ?? []).map(\.card), t), r?.more)
     }
 
     /// songs from YouTube / SoundCloud (the YtSearch plugin answers Jellyfin's own search)
-    private static func fetchMusic(_ t: String, _ page: Int) async -> [Item] {
+    private static func fetchMusic(_ t: String, _ page: Int) async -> (items: [Item], more: Bool?) {
         struct Hints: Decodable { var searchHints: [Item]? }
         let r: Hints? = try? await Api.get("/Search/Hints", ["userId": Api.uid, "searchTerm": t, "startIndex": page * 30, "limit": 30, "includeItemTypes": "Audio"])
-        return (r?.searchHints ?? []).filter { $0.type == "Audio" }
+        return ((r?.searchHints ?? []).filter { $0.type == "Audio" }, nil)
     }
 
     /// best match first: the exact name, then names starting with it, then names containing it
@@ -310,48 +283,50 @@ struct SearchScreen: View {
             // a tile matches when every word typed is in its name or its artist ("mona lisa dominic fike" is Dominic Fike's Mona Lisa)
             // apostrophes don't count ("cant" finds "can't") and other marks are spaces ("sig.carl" finds "sig.carlito")
             let words = Self.loose(term).split(separator: " ").map(String.init)
-            let cloudFirst = cloud != nil && !shown.contains { it in
+            let hit = { (it: Item) -> Bool in
                 let hay = Self.loose([it.title, it.artistLine, it.albumArtist ?? "", it.seriesName ?? ""].joined(separator: " "))
                 return words.allSatisfy { hay.contains($0) }
             }
+            // with the cloud in the row: the results that have every word typed first, then the cloud (and what it found),
+            // then the looser ones. Nothing close puts the cloud first; everything close puts it last. ("2023": "2023 Summer", then the cloud)
+            let close = cloud == nil ? shown : shown.filter(hit)
+            let loose = cloud == nil ? [] : shown.filter { !hit($0) }
             HomeHeader(title, top: headTop) // results rows close together; the page before typing keeps more room
             // a row with names under its tiles keeps room for them; a row with only the cloud tile doesn't, so every row ends the same distance above the next
             let named = !shown.isEmpty || !cards.isEmpty || cloud != nil // the cloud tile has its "External" line
             HomeRow(height: Self.size(tall ? .poster : .square).height + (named ? 38 : 4), gap: 10) { // room for the low parts of g, y, p
-                if cloudFirst {
-                    cardTiles(cards)
-                    if let cloud { cloudTile(cloud, shape) }
-                }
-                ForEach(shown) { it in
-                    let s = shape ?? Self.shapeOf(it)
-                    let z = Self.size(s)
-                    Button { remember(); if clear == nil { opened(it) }; tap(it) } label: { // the recent row keeps its order
-                        VStack(alignment: s == .round ? .center : .leading, spacing: 0) {
-                            ZStack {
-                                Color(hex: 0x18181c)
-                                if let u = s == .poster ? Pic.poster(it, h: 240) : Pic.thumb(it, 170) { Pic_(u, radius: 0) }
-                                else { Text(String(it.title.prefix(1))).font(.q(18)).foregroundStyle(Color.pink) }
-                            }
-                            .frame(width: z.width, height: z.height)
-                            .clipShape(RoundedRectangle(cornerRadius: s == .round ? z.width / 2 : 8, style: .continuous))
-                            .modifier(SavedEdgeIf(on: it.type == "Audio", id: it.id, radius: s == .round ? z.width / 2 : 8))
-                            mark(it.title, size: 14).padding(.top, 5)
-                            Text(sub(it)).font(.q(10.5)).foregroundStyle(Color.dimText).lineLimit(1).padding(.top, 1)
-                        }
-                        .frame(width: z.width, alignment: s == .round ? .center : .leading)
-                        .opacity(it.type == "Audio" && !Net.playable(it) ? 0.35 : 1)
-                    }
-                    .buttonStyle(PressStyle())
-                    .contextMenu {
-                        if it.type == "Audio" { SongMenuItems(it: it) }
-                        if clear != nil { Button(role: .destructive) { forget(it) } label: { Label("Remove from recent", systemImage: "xmark") } }
-                    }
-                }
-                if !cloudFirst {
-                    cardTiles(cards)
-                    if let cloud { cloudTile(cloud, shape) }
-                }
+                ForEach(close) { it in resultTile(it, shape, tap: tap, sub: sub, clear: clear) }
+                cardTiles(cards)
+                if let cloud { cloudTile(cloud, shape) }
+                ForEach(loose) { it in resultTile(it, shape, tap: tap, sub: sub, clear: clear) }
             }
+        }
+    }
+
+    @ViewBuilder private func resultTile(_ it: Item, _ shape: TileShape?, tap: @escaping (Item) -> Void, sub: @escaping (Item) -> String,
+                                         clear: (() -> Void)?) -> some View {
+        let s = shape ?? Self.shapeOf(it)
+        let z = Self.size(s)
+        Button { remember(); if clear == nil { opened(it) }; tap(it) } label: { // the recent row keeps its order
+            VStack(alignment: s == .round ? .center : .leading, spacing: 0) {
+                ZStack {
+                    Color(hex: 0x18181c)
+                    if let u = s == .poster ? Pic.poster(it, h: 240) : Pic.thumb(it, 170) { Pic_(u, radius: 0) }
+                    else { Text(String(it.title.prefix(1))).font(.q(18)).foregroundStyle(Color.pink) }
+                }
+                .frame(width: z.width, height: z.height)
+                .clipShape(RoundedRectangle(cornerRadius: s == .round ? z.width / 2 : 8, style: .continuous))
+                .modifier(SavedEdgeIf(on: it.type == "Audio", id: it.id, radius: s == .round ? z.width / 2 : 8))
+                mark(it.title, size: 14).padding(.top, 5)
+                Text(sub(it)).font(.q(10.5)).foregroundStyle(Color.dimText).lineLimit(1).padding(.top, 1)
+            }
+            .frame(width: z.width, alignment: s == .round ? .center : .leading)
+            .opacity(it.type == "Audio" && !Net.playable(it) ? 0.35 : 1)
+        }
+        .buttonStyle(PressStyle())
+        .contextMenu {
+            if it.type == "Audio" { SongMenuItems(it: it) }
+            if clear != nil { Button(role: .destructive) { forget(it) } label: { Label("Remove from recent", systemImage: "xmark") } }
         }
     }
 
@@ -446,7 +421,7 @@ struct SearchScreen: View {
             LazyVGrid(columns: cols, spacing: 10) {
                 door("Movies", "film", [0xe0507a, 0x7a2a5a]) { focused = false; nav.go(.discover("movie")) }
                 door("TV", "tv", [0x4f7be0, 0x2a3a7a]) { focused = false; nav.go(.discover("tv")) }
-                door("Music", "music.note", [0x3fb58a, 0x1e5a4a]) { focused = false; close { nav.root(.music) } }
+                door("Music", "music.note", [0x3fb58a, 0x1e5a4a]) { focused = false; nav.go(.discover("music")) }
             }
         }
         .padding(.horizontal, 28).padding(.bottom, 14) // the same inset as the rows' titles and tiles below
@@ -482,7 +457,7 @@ struct SearchScreen: View {
                 let cards = sec.items.map { $0.card }
                 if !cards.isEmpty {
                     HomeHeader(sec.title, top: 32)
-                    HomeRow(height: Tile.rowH) { ForEach(cards) { c in HomeTile(card: c, badge: true).simultaneousGesture(TapGesture().onEnded { focused = false }) } }
+                    HomeRow(height: HomeTile.rowH(HomeTile.small), gap: 10) { ForEach(cards) { c in HomeTile(card: c, width: HomeTile.small).simultaneousGesture(TapGesture().onEnded { focused = false }) } }
                 }
             }
         }
@@ -593,6 +568,10 @@ struct SearchScreen: View {
     private func runSearch() async {
         let query = term
         guard !query.isEmpty else { res = SearchResults(); loading = false; dym = ""; return }
+        // what is saved on this iPhone shows at once, before the server answers (on slow Wi-Fi that can take a while)
+        let mine = Self.localHits(query)
+        res = mine; error = ""; dym = ""
+        if offline { loading = false; return } // offline: only what is here
         loading = true
         try? await Task.sleep(nanoseconds: 250_000_000)
         if Task.isCancelled { return }
@@ -608,7 +587,12 @@ struct SearchScreen: View {
             let r = (f.items ?? []).filter { !$0.isVirtual }
             if Task.isCancelled { return }
             func by(_ t: String) -> [Item] { r.filter { $0.type == t } }
-            res = SearchResults(movies: by("Movie"), shows: by("Series"), artists: by("MusicArtist"), albums: by("MusicAlbum"), songs: by("Audio"), playlists: by("Playlist"))
+            // the server's results, with anything saved here that it left out still in front
+            func keep(_ local: [Item], _ server: [Item]) -> [Item] {
+                let ids = Set(server.map(\.id)); return local.filter { !ids.contains($0.id) } + server
+            }
+            res = SearchResults(movies: keep(mine.movies, by("Movie")), shows: by("Series"), artists: by("MusicArtist"), albums: by("MusicAlbum"),
+                                songs: keep(mine.songs, by("Audio")), playlists: by("Playlist"))
             error = ""; dym = ""
             if res.total == 0 {
                 struct Sug: Decodable { var suggestion: String? }
@@ -616,7 +600,18 @@ struct SearchScreen: View {
                 if Task.isCancelled { return }
                 dym = s?.suggestion ?? ""
             }
-        } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+        } catch { if !Task.isCancelled && res.total == 0 { self.error = error.localizedDescription } }
+    }
+
+    /// Saved songs and downloaded films whose name (or a song's artist or album) holds every word typed.
+    private static func localHits(_ query: String) -> SearchResults {
+        let words = loose(query).split(separator: " ").map(String.init)
+        guard !words.isEmpty else { return SearchResults() }
+        func hit(_ text: String) -> Bool { let t = loose(text); return words.allSatisfy { t.contains($0) } }
+        let songs = SongCache.shared.savedItems().filter { $0.type == "Audio" && hit([$0.title, $0.artistLine, $0.album ?? ""].joined(separator: " ")) }
+        let films = VideoDownloads.shared.all.filter { $0.state == .done && $0.kind == "Movie" && hit($0.title) }
+            .map { d -> Item in var it = Item(id: d.id, type: "Movie"); it.name = d.title; it.productionYear = d.year; return it }
+        return SearchResults(movies: films, songs: Array(songs.prefix(30)))
     }
 }
 
@@ -756,7 +751,7 @@ struct LiveScreen: View {
     private func toggle(_ c: Item) {
         let on = !isFav(c)
         favs[c.id] = on
-        Task { await Api.setFavourite(c.id, on) }
+        Task { if await !Api.setFavourite(c.id, on), favs[c.id] == on { favs[c.id] = !on } }
     }
 
     private func open(_ c: Item) {
@@ -786,19 +781,43 @@ private struct SavedEdgeIf: ViewModifier {
 
 // MARK: - Discover: one kind
 
-/// Discover › Movies or TV: the trending and popular rows for that kind only.
-/// (The plugin sends films and shows mixed in the same rows, so they are sorted out here; see docs/discover-split-prompt.md.)
+/// Discover › Movies or TV: the server's rows for that kind only (GET /JellyUI/Discover/{movie|tv}). Nearing the end of a
+/// row asks for the next page, which holds the next 20 of every row. An older server: Home's mixed rows, sorted out here.
 struct DiscoverScreen: View {
     let kind: String
-    @State private var home: HomeData? = Mem.stale("home") ?? Api.saved("/JellyUI/Home")
+    private struct Row: Identifiable { var id: String; var title: String; var cards: [Card] }
+    @State private var rows: [Row]?
     @State private var failed = false
+    @State private var page = 1
+    @State private var loadingMore = false
+    @State private var ended = false
+    private var path: String { kind == "tv" ? "tv" : "movie" }
+
+    init(kind: String) {
+        self.kind = kind
+        // what the server said last time, shown at once while it is asked again
+        let old: [HomeSection]? = Mem.stale("disc." + kind) ?? (Api.saved("/JellyUI/Discover/" + (kind == "tv" ? "tv" : "movie"), ["page": 1]) as DiscoverData?)?.sections
+        let r = Self.rows(old, kind)
+        _rows = State(initialValue: r.isEmpty ? nil : r)
+    }
 
     var body: some View {
-        let t: Character = kind == "tv" ? "s" : "m"
-        let rows = (home?.sections ?? []).map { (title: $0.title, cards: $0.items.map(\.card).filter { $0.t == t }) }.filter { !$0.cards.isEmpty }
         Page(refresh: { await load() }) {
-            PageTitle(text: kind == "tv" ? "TV" : "Movies")
-            if home == nil {
+            PageTitle(text: kind == "tv" ? "TV Discovery" : "Movie Discovery")
+            if let rows {
+                if rows.isEmpty {
+                    Note(kind == "tv" ? "No shows to discover right now." : "No films to discover right now.").padding(.horizontal, 12).padding(.top, 20)
+                }
+                ForEach(rows) { r in
+                    HomeHeader(r.title)
+                    HomeRow(height: HomeTile.rowH(HomeTile.small), gap: 10) {
+                        ForEach(r.cards) { c in
+                            HomeTile(card: c, width: HomeTile.small)
+                                .onAppear { if c.id == r.cards.suffix(6).first?.id { Task { await more() } } }
+                        }
+                    }
+                }
+            } else {
                 LoadGate(failed: failed, retry: { await load() }) {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(0..<3, id: \.self) { _ in
@@ -807,22 +826,53 @@ struct DiscoverScreen: View {
                         }
                     }
                 }
-            } else if rows.isEmpty {
-                Note(kind == "tv" ? "No shows to discover right now." : "No films to discover right now.").padding(.horizontal, 12).padding(.top, 20)
-            } else {
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
-                    HomeHeader(r.title)
-                    HomeRow(height: Tile.rowH) { ForEach(r.cards) { HomeTile(card: $0, badge: false) } }
-                }
             }
             Color.clear.frame(height: 140)
         }
-        .task { if home == nil { await load() } }
+        .task { await load() }
+    }
+
+    private static func rows(_ sections: [HomeSection]?, _ kind: String) -> [Row] {
+        let t: Character = kind == "tv" ? "s" : "m"
+        return (sections ?? []).compactMap { s in
+            var seen = Set<String>()
+            let cards = s.items.map(\.card).filter { $0.t == t && seen.insert($0.id).inserted }
+            return cards.isEmpty ? nil : Row(id: s.id ?? s.title, title: s.title, cards: cards)
+        }
     }
 
     private func load() async {
         failed = false
-        if let h = await Plugin.home() { home = h; Mem.set("home", h) } else { failed = true }
+        do {
+            let d = try await Plugin.discover(path)
+            let fresh = Self.rows(d.sections, kind)
+            if !fresh.isEmpty { Mem.set("disc." + kind, d.sections ?? []) }
+            // coming back to the page keeps the further pages already loaded, unless the first page changed
+            let same = rows.map { old in old.count == fresh.count && zip(old, fresh).allSatisfy { $0.id == $1.id && $0.cards.map(\.id).starts(with: $1.cards.map(\.id)) } } ?? false
+            if !same { rows = fresh; page = 1 }
+            ended = d.ready == false
+        } catch let e as ApiError where e.status == 404 {
+            guard let h = await Plugin.home() else { failed = rows == nil; return }
+            rows = Self.rows(h.sections, kind); ended = true
+        } catch { if !Task.isCancelled { failed = rows == nil } }
+    }
+
+    /// The next 20 of every row, added to each row's end.
+    private func more() async {
+        guard !loadingMore, !ended, page < 50, Net.shared.online, let start = rows else { return }
+        loadingMore = true
+        defer { loadingMore = false }
+        guard let d = try? await Plugin.discover(path, page: page + 1) else { return }
+        guard var now = rows, now.map(\.id) == start.map(\.id) else { return } // refreshed meanwhile
+        var added = false
+        for n in Self.rows(d.sections, kind) {
+            guard let i = now.firstIndex(where: { $0.id == n.id }) else { continue }
+            let have = Set(now[i].cards.map(\.id))
+            let new = n.cards.filter { !have.contains($0.id) }
+            if !new.isEmpty { now[i].cards += new; added = true }
+        }
+        page += 1
+        if added { rows = now } else { ended = true }
     }
 }
 

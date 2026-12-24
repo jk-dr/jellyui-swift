@@ -143,18 +143,36 @@ final class VideoDownloads {
 
     func start(_ id: String) {
         if let e = items[id], e.state != .failed { return }
+        if resume(id) { return }
         items[id] = DLItem(id: id, kind: "", title: "", state: .queued, bitrate: Settings.shared.dlBitrate)
         save()
         Task { await begin(id) }
     }
 
+    private static func resumeFile(_ id: String) -> URL { dir.appendingPathComponent("\(id).resume") }
+
+    /// A download that was cut carries on from the part it already has (a file the server sends as it is; a converted one can't).
+    private func resume(_ id: String) -> Bool {
+        let f = Self.resumeFile(id)
+        guard items[id] != nil, let d = try? Data(contentsOf: f) else { return false }
+        try? FileManager.default.removeItem(at: f) // used once: if it isn't accepted, the next try starts again
+        let t = session.downloadTask(withResumeData: d)
+        t.taskDescription = id
+        items[id]?.state = .downloading
+        items[id]?.error = nil
+        save()
+        t.resume()
+        return true
+    }
+
     func start(_ ids: [String]) { for id in ids { start(id) } }
 
     private func begin(_ id: String) async {
+        // this download's own mark: cancelled (or cancelled and started again) while the server was asked, it goes no further
+        let mark = items[id]?.added
         do {
             let it = try await Api.item(id)
-            guard items[id] != nil else { return } // removed while it was being looked up
-            var e = items[id]!
+            guard var e = items[id], e.added == mark else { return } // removed while it was being looked up
             e.kind = it.type ?? "Movie"
             e.title = it.title
             e.seriesId = it.seriesId; e.seriesName = it.seriesName
@@ -168,6 +186,7 @@ final class VideoDownloads {
             let br = e.bitrate
             let d = try await Api.request("/Items/\(id)/PlaybackInfo", query: ["userId": Api.uid, "maxStreamingBitrate": br > 0 ? br : 200_000_000],
                                           method: "POST", body: ["DeviceProfile": Self.profile(br)])
+            guard items[id]?.added == mark else { return } // cancelled meanwhile: it used to come back and download anyway
             let pi = (try JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]
             guard let raw = (pi["MediaSources"] as? [[String: Any]])?.first, let ms = MSource(raw) else { throw ApiError(status: 0, message: "No file to download") }
             let session = pi["PlaySessionId"] as? String
@@ -204,7 +223,7 @@ final class VideoDownloads {
             await saveArt(it, id)
             await saveSubs(ms, id)
         } catch {
-            guard items[id] != nil else { return }
+            guard items[id] != nil, items[id]?.added == mark else { return }
             items[id]?.state = .failed
             items[id]?.error = (error as? ApiError)?.message ?? error.localizedDescription
             save()
@@ -244,6 +263,7 @@ final class VideoDownloads {
     /// Stops a download and deletes everything it saved.
     func remove(_ id: String) {
         session.getAllTasks { tasks in tasks.filter { $0.taskDescription == id }.forEach { $0.cancel() } }
+        try? FileManager.default.removeItem(at: Self.resumeFile(id))
         guard let e = items[id] else { return }
         var files = [e.file, e.poster].compactMap { $0 } + e.subs.map(\.file)
         // the show's poster goes with its last episode
@@ -302,6 +322,8 @@ final class VideoDownloads {
         if (error as NSError).code == NSURLErrorCancelled, items[id] == nil { return }
         items[id]?.state = .failed
         let ns = error as NSError
+        // the part already here is kept, so trying again carries on from it
+        if let d = ns.userInfo[NSURLSessionDownloadTaskResumeData] as? Data { try? d.write(to: Self.resumeFile(id), options: .atomic) }
         items[id]?.error = ns.code == NSURLErrorNotConnectedToInternet || ns.code == NSURLErrorNetworkConnectionLost ? "The connection was lost" : ns.localizedDescription
         save()
     }
@@ -442,24 +464,26 @@ struct DownloadButton: View {
             default: ask = true
             }
         } label: {
-            ZStack {
-                Circle().fill(Color.surfaceHi)
+            // white, no backing: an arrow; while it downloads, a bar under the arrow fills; a tick once it is on the phone
+            VStack(spacing: size * 0.08) {
                 switch e?.state {
                 case nil:
-                    Image(systemName: "arrow.down").font(.system(size: size * 0.38, weight: .semibold)).foregroundStyle(Color(hex: 0x8a8a90))
+                    Image(systemName: "arrow.down.to.line").font(.system(size: size * 0.42, weight: .semibold)).foregroundStyle(.white)
                 case .failed:
-                    Image(systemName: "arrow.clockwise").font(.system(size: size * 0.36, weight: .semibold)).foregroundStyle(Color.danger)
+                    Image(systemName: "arrow.clockwise").font(.system(size: size * 0.4, weight: .semibold)).foregroundStyle(Color.danger)
                 case .done:
-                    Image(systemName: "checkmark").font(.system(size: size * 0.36, weight: .bold)).foregroundStyle(Color.pink)
+                    Image(systemName: "checkmark.circle").font(.system(size: size * 0.46, weight: .semibold)).foregroundStyle(.white)
                 default:
-                    Circle().stroke(Color.white.opacity(0.12), lineWidth: 3).padding(size * 0.16)
-                    Circle().trim(from: 0, to: max(0.03, e?.progress ?? 0)).stroke(Color.pink, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                        .rotationEffect(.degrees(-90)).padding(size * 0.16)
-                        .animation(.linear(duration: 0.5), value: e?.progress)
-                    RoundedRectangle(cornerRadius: 2).fill(Color.pink).frame(width: size * 0.2, height: size * 0.2)
+                    Image(systemName: "arrow.down").font(.system(size: size * 0.38, weight: .semibold)).foregroundStyle(.white)
+                    Capsule().fill(Color.white.opacity(0.22)).frame(width: size * 0.56, height: 3)
+                        .overlay(alignment: .leading) {
+                            Capsule().fill(Color.pink).frame(width: size * 0.56 * max(0.04, e?.progress ?? 0), height: 3)
+                                .animation(.linear(duration: 0.5), value: e?.progress)
+                        }
                 }
             }
             .frame(width: size, height: size)
+            .contentShape(Rectangle())
         }
         .buttonStyle(PressStyle())
         .accessibilityLabel(label(e))

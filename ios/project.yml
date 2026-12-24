@@ -22,6 +22,7 @@ targets:
         UILaunchScreen:
           UIColorName: ""
         UIBackgroundModes: [audio]
+        NSPhotoLibraryAddUsageDescription: Saves a photo you choose to your own photo library.
         UIRequiresFullScreen: true
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UIUserInterfaceStyle: Dark

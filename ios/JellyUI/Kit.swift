@@ -8,6 +8,12 @@ extension Font {
     /// section and page titles: Questrial (with `.heavy()` to thicken it, as the font has no bold)
     static func qb(_ size: CGFloat) -> Font { .custom("Questrial", size: size) }
     static func lato(_ size: CGFloat) -> Font { .custom("Lato-Black", size: size) }
+    /// the lyrics' Lato: f and i (or l) stay two letters. The font joins them into one shape, which would light and jump as one
+    static func lyric(_ size: CGFloat) -> Font {
+        let d = UIFontDescriptor(name: "Lato-Black", size: size).addingAttributes([.featureSettings: [
+            [UIFontDescriptor.FeatureKey.type: kLigaturesType, UIFontDescriptor.FeatureKey.selector: kCommonLigaturesOffSelector]]])
+        return Font(UIFontMetrics.default.scaledFont(for: UIFont(descriptor: d, size: size)))
+    }
 }
 
 extension Color {
@@ -447,11 +453,12 @@ struct ConfirmHost: ViewModifier {
 struct SavedEdge: ViewModifier {
     let id: String
     var radius: CGFloat = 8
+    @Environment(\.still) private var still
     func body(content: Content) -> some View {
         content.overlay {
             if SongCache.shared.isSaved(id) {
                 RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Color(hex: 0x3d7cf0), lineWidth: 2)
-                SavedGlint(radius: radius)
+                if !still { SavedGlint(radius: radius) }
             }
         }
     }
@@ -538,20 +545,23 @@ struct TypeBadge: View {
 }
 
 struct PosterCard: View {
+    @Environment(\.zoomRow) private var zoomRow
     let card: Card
     let width: CGFloat
     var badge = false
     @Environment(Nav.self) private var nav
     var body: some View {
-        Button { nav.go(card.route) } label: {
+        Button { nav.open(card.route, title: card.title, img: card.img, row: zoomRow) } label: {
             ZStack(alignment: .topTrailing) {
                 if card.img != nil { Pic_(card.img, radius: 10) } else { placeholder }
                 if badge { TypeBadge(t: card.t) }
             }
             .frame(width: width, height: width * 1.5)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .zoomSource(card.route)
         }
         .buttonStyle(PressStyle())
+        .offline(Local.has(route: card.route))
     }
     private var placeholder: some View {
         ZStack {
@@ -566,13 +576,14 @@ struct PosterCard: View {
 
 /// The web's `.lib` tile: the cover with a dark fade, the name and a line under it.
 struct TileCard: View {
+    @Environment(\.zoomRow) private var zoomRow
     let card: Card
     let width: CGFloat
     var badge = false
     @Environment(Nav.self) private var nav
     var body: some View {
         let sub = (card.t == "m" || card.t == "s") ? card.sub.replacingOccurrences(of: "^(Movie|Show)( · )?", with: "", options: .regularExpression) : card.sub
-        Button { nav.go(card.route) } label: {
+        Button { nav.open(card.route, title: card.title, img: card.img, row: zoomRow) } label: {
             ZStack(alignment: .bottomLeading) {
                 LinearGradient(colors: [Color(hex: 0x181818), Color(hex: 0x0f0f11)], startPoint: .top, endPoint: .bottom)
                 if card.img != nil {
@@ -591,8 +602,10 @@ struct TileCard: View {
             }
             .frame(width: width, height: width * 1.5)
             .clipShape(RoundedRectangle(cornerRadius: 9.6, style: .continuous))
+            .zoomSource(card.route)
         }
         .buttonStyle(PressStyle())
+        .offline(Local.has(route: card.route))
     }
 }
 
@@ -614,12 +627,20 @@ struct HRow<Content: View>: View {
     var pad: CGFloat = 11
     var snap: CGFloat?
     @ViewBuilder var content: () -> Content
+    @State private var rowID = UUID().uuidString
+    @State private var pos = ScrollPosition(edge: .leading)
+    @Environment(\.rowsReset) private var reset
     @ViewBuilder var body: some View {
         let core = ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(alignment: .top, spacing: gap) { content() }
-                .padding(.horizontal, pad)
+                .environment(\.zoomRow, rowID)
                 .scrollTargetLayout()
         }
+        // the side room as the scroll view's margins (not padding inside it): lining the row up by its first tile
+        // (scrollPosition) kept the margin, where padding was scrolled away and the first tile sat on the screen's edge
+        .contentMargins(.horizontal, pad, for: .scrollContent)
+        .scrollPosition($pos)
+        .onChange(of: reset) { _, _ in withAnimation(.easeOut(duration: 0.35)) { pos.scrollTo(edge: .leading) } }
         if snap != nil { core.scrollTargetBehavior(.viewAligned).frame(height: height).padding(.top, 6) }
         else { core.frame(height: height).padding(.top, 6) }
     }

@@ -1,9 +1,12 @@
 import AVFoundation
 import Foundation
 import MediaPlayer
+import QuartzCore
 import SwiftUI
 
 /// The music player: a queue played by AVPlayer, with lock-screen controls.
+/// Everything here runs on the main thread (the compiler checks it): a queue change from a background task used to crash the app.
+@MainActor
 @Observable
 final class PlayerModel {
     static let shared = PlayerModel()
@@ -14,7 +17,12 @@ final class PlayerModel {
     var position: Double = 0 // updated about twice a second, for bars and labels
     var duration: Double = 0
     var showFull = false
+    /// the full screen is up and still: nothing behind it can be seen, so the pages under it stop moving
+    var covered = false
     var loading = false
+    /// meant to be playing but waiting on the network (a dropped connection): the time has stopped, so the lyrics and the
+    /// backdrop stop with it, while the buttons still show Pause (it carries on by itself once the sound comes back)
+    var stalled = false
     var repeatMode = "off" { didSet { needPrep() } } // off, all, one
     var shuffleOn = false
     /// bumped by every seek: the lyrics re-sync to it at once
@@ -28,7 +36,7 @@ final class PlayerModel {
     @ObservationIgnored private var seekToken = 0
     @ObservationIgnored private var savePending = false
     @ObservationIgnored private var pendingStart: Double?
-    @ObservationIgnored var more: (() async -> [Item])?
+    @ObservationIgnored var more: QueueMore?
     @ObservationIgnored private var fetchingMore = false
     /// set while a film is playing: the lock screen's play, pause and seek then go to it
     @ObservationIgnored var video: AVPlayer?
@@ -74,22 +82,32 @@ final class PlayerModel {
     }
 
     init() {
+        // the audio is taken only when something plays (activate): taking it here stopped another app's music at launch
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-        try? AVAudioSession.sharedInstance().setActive(true)
         player.automaticallyWaitsToMinimizeStalling = false // start as soon as the first piece of the song is in
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] t in
-            guard let self else { return }
-            let s = t.seconds
-            if s.isFinite && self.seekTarget == nil { self.position = s }
-            self.sampleHeard()
-            if s.isFinite && s >= 0 && s < 1e7 && Int(s) % 5 == 0 { self.saveSoon() } // the place in the song, kept every 5 s
-            self.updateNowPlayingPosition()
-            if Date().timeIntervalSince(self.lastReport) > 10 { self.report("Progress"); self.lastReport = Date() }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let s = t.seconds
+                // (a song that failed reads 0: the place it stopped at is kept for the retry)
+                if s.isFinite && self.seekTarget == nil && !self.holding && self.currentAV?.status != .failed { self.position = s }
+                self.sampleHeard()
+                if s.isFinite && s >= 0 && s < 1e7 && Int(s) % 5 == 0 { self.saveSoon() } // the place in the song, kept every 5 s
+                self.updateNowPlayingPosition(ifMoved: true)
+                if Date().timeIntervalSince(self.lastReport) > 10 { self.report("Progress"); self.lastReport = Date() }
+            }
         }
         rateObserver = player.observe(\.timeControlStatus, options: [.new]) { [weak self] p, _ in
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.isPlaying = p.timeControlStatus != .paused
+                // only really playing counts: a stalled stream used to count as playing, so the lyrics carried on
+                // as if the song moved while it had stopped (a half-lit line frozen in place)
+                // A wait under a second (a song starting, a seek) changes nothing on screen.
+                switch p.timeControlStatus {
+                case .playing: self.isPlaying = true; self.stalled = false; self.stallTask?.cancel(); self.recoverTask?.cancel()
+                case .paused: self.isPlaying = false; self.stalled = self.holding || (self.wantsPlay && self.seekWhenSaved != nil); self.recoverTask?.cancel(); self.maybeStalled()
+                default: self.recoverSoon()
+                }
                 self.updateNowPlayingPosition()
             }
         }
@@ -98,15 +116,19 @@ final class PlayerModel {
         if let d = UserDefaults.standard.dictionary(forKey: "scorePending"),
            let id = d["id"] as? String, let h = d["heard"] as? Double, let dur = d["dur"] as? Double {
             UserDefaults.standard.removeObject(forKey: "scorePending")
-            MainActor.assumeIsolated { Scores.shared.reportPlay(id: id, heard: h, duration: dur) }
+            Scores.shared.reportPlay(id: id, heard: h, duration: dur)
         }
-        MainActor.assumeIsolated { Scores.shared.refresh(force: true) }
+        Scores.shared.refresh(force: true)
+        NotificationCenter.default.addObserver(forName: .songSaved, object: nil, queue: .main) { [weak self] n in
+            let id = n.object as? String
+            MainActor.assumeIsolated { if let id { self?.songSaved(id) } }
+        }
         // a phone call, Siri or another app taking the audio, and headphones coming out
         NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
-            self?.handleInterruption(n)
+            MainActor.assumeIsolated { self?.handleInterruption(n) }
         }
         NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] n in
-            self?.handleRouteChange(n)
+            MainActor.assumeIsolated { self?.handleRouteChange(n) }
         }
     }
 
@@ -119,7 +141,7 @@ final class PlayerModel {
         pendingEnd = nil
     }
 
-    func play(_ songs: [Item], at start: Int = 0, more: (() async -> [Item])? = nil, shuffle: Bool = false) {
+    func play(_ songs: [Item], at start: Int = 0, more: QueueMore? = nil, shuffle: Bool = false) {
         guard !songs.isEmpty else { return }
         report("Stopped")
         resetQueueState()
@@ -147,13 +169,13 @@ final class PlayerModel {
     }
 
     /// A shuffled queue that keeps topping itself up with fresh songs as it runs low.
-    func shuffle(_ songs: [Item], more: (() async -> [Item])? = nil) {
+    func shuffle(_ songs: [Item], more: QueueMore? = nil) {
         play(songs.shuffled(), at: 0, more: more, shuffle: true)
     }
 
     /// Starts playing a handful of songs at once, then fetches the rest in the background and adds them, mixed, behind
     /// them (the shuffle buttons used to wait for every song before the first one played)
-    func shuffleQuick(first: [Item], rest: @escaping () async -> [Item], more: (() async -> [Item])? = nil) {
+    func shuffleQuick(first: [Item], rest: @escaping () async -> [Item], more: QueueMore? = nil) {
         shuffle(first, more: more)
         let gen = queueGeneration
         Task {
@@ -179,14 +201,14 @@ final class PlayerModel {
     }
 
     private var flashTask: Task<Void, Never>?
-    /// `shuffleOn` only drives the button's light now: on for 0.7 s, then off again
+    /// `shuffleOn` only drives the button's pulse: it lights and grows a little, then settles back (about 0.45 s in all)
     private func flashShuffle() {
         flashTask?.cancel()
-        withAnimation(.easeOut(duration: 0.15)) { shuffleOn = true }
+        withAnimation(.spring(response: 0.18, dampingFraction: 0.6)) { shuffleOn = true }
         flashTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 700_000_000)
+            try? await Task.sleep(nanoseconds: 220_000_000)
             if Task.isCancelled { return }
-            withAnimation(.easeOut(duration: 0.4)) { shuffleOn = false }
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { shuffleOn = false }
         }
     }
 
@@ -204,7 +226,7 @@ final class PlayerModel {
         fetchingMore = true
         let gen = queueGeneration
         Task {
-            let got = await more()
+            let got = await more.next()
             await MainActor.run {
                 // the queue was replaced while this fetch ran: its songs belong to the old queue
                 guard gen == self.queueGeneration else { return }
@@ -256,12 +278,38 @@ final class PlayerModel {
             report("Stopped")
             smoothChange = false
             queue.remove(at: i)
-            if index >= queue.count { stop(); return }
+            // (offline, songs not saved on the phone are skipped, as at the end of a song)
+            guard let j = playableIndex(from: index, step: 1) else { queue = []; stop(); return }
+            index = j
             load()
             return
         }
         queue.remove(at: i)
         if i < index { index -= 1 }
+    }
+
+    /// A song deleted from the server leaves the queue wherever it is. If it is the one playing, the next song plays; when
+    /// nothing comes after it (it was the only song, or the last), playback stops and the queue is cleared.
+    func removeEverywhere(_ id: String) {
+        guard queue.contains(where: { $0.id == id }) else { return }
+        let before = queue[..<min(index, queue.count)].filter { $0.id == id }.count
+        let rest = queue.filter { $0.id != id }
+        guard current?.id == id else {
+            queue = rest
+            index = max(0, index - before)
+            return
+        }
+        let from = index - before // the song that came after the deleted one (offline, the next that is saved)
+        guard let at = rest.indices.first(where: { $0 >= from && Net.playable(rest[$0]) }) else { stop(); return }
+        report("Stopped")
+        smoothChange = false
+        player.pause()
+        player.removeAllItems()
+        currentAV = nil
+        prepared = nil
+        queue = rest
+        index = at
+        load()
     }
 
     func clearUpcoming() {
@@ -278,43 +326,156 @@ final class PlayerModel {
         // at the end of an endless queue: wait for the songs on their way (topUp carries on from here)
         if fetchingMore { pendingEnd = auto; return }
         if repeatMode == "all", let j = playableIndex(from: 0, step: 1) { jump(to: j, auto: auto) }
-        else if auto { report("Stopped"); load(); wantsPlay = false; player.pause(); isPlaying = false }
+        else if auto { report("Stopped"); load(autoplay: false) } // back at its start, stopped (not started and paused: that was heard, and told the server it was playing)
         else { stop() }
     }
 
     func previous() {
-        if now > 3 || index == 0 { seek(to: 0); return }
-        if let j = playableIndex(from: index - 1, step: -1) { jump(to: j) } else { seek(to: 0) }
+        if now <= 3, index > 0, let j = playableIndex(from: index - 1, step: -1) { jump(to: j); return }
+        // back to the start of this song, playing (also from a pause)
+        seek(to: 0)
+        play()
     }
 
     func toggle() {
-        if player.timeControlStatus == .paused { wantsPlay = true; player.play() } else { wantsPlay = false; player.pause() }
+        // a song still being fetched, or waiting out a dropped connection, shows Pause though the player itself is stopped:
+        // the tap pauses it (it used to do nothing)
+        let on = warming || holding || stalled || pendingStart != nil ? wantsPlay : player.timeControlStatus != .paused
+        if on { pause() } else { play() }
     }
 
-    func play() { wantsPlay = true; player.play() }
-    func pause() { wantsPlay = false; player.pause() }
+    func play() {
+        wantsPlay = true
+        interrupted = false
+        if warming { loading = true; return } // it starts by itself once its first bytes are in
+        // the song failed (no connection) while it was paused: asked for again, from the same place
+        if current != nil, currentAV == nil || currentAV?.status == .failed { load(at: max(0, seekTarget ?? position)); return }
+        activate()
+        if seekWhenSaved != nil { stalled = true; return } // waiting for the place it was sent to: it starts there
+        if pendingStart != nil { return } // still opening part way in: it starts once it is there
+        player.play()
+    }
+
+    func pause() {
+        wantsPlay = false
+        if warming { loading = false }
+        endHold()
+        stallTask?.cancel()
+        stalled = false
+        player.pause()
+    }
+
+    @ObservationIgnored private var audioOn = false
+    /// Takes the phone's audio, the moment something is about to play.
+    private func activate() {
+        guard !audioOn else { return }
+        audioOn = (try? AVAudioSession.sharedInstance().setActive(true)) != nil
+    }
 
     func seek(to s: Double) {
         sampleHeard()
         heardT = -1 // the next sample starts counting again from wherever the seek lands
+        // The song isn't there yet: still being fetched (warming), waiting to be tried again (holding), stopped by an error, or still
+        // opening. The place is kept and shown, and the song opens at it. (It used to be lost: the song started from its beginning.)
+        let opening = pendingStart != nil || currentAV?.status == .unknown
+        if warming || holding || opening || currentAV == nil || currentAV?.status == .failed {
+            if warming { warmStart = max(0, s) } else if opening { pendingStart = max(0, s); player.pause(); loading = wantsPlay }
+            seekToken += 1
+            seekTarget = max(0, s); position = max(0, s)
+            seekStarts += 1; seeks += 1
+            return
+        }
+        seekWhenSaved = nil
+        // a song that is streaming can't skip to an exact place (an MP3 lands up to a second off, and the lyrics then run early
+        // or late): it carries on from its saved copy, which can. Not saved yet: it moves over as soon as it is.
+        if let it = current, onlineNow != it.id, !onFile {
+            if let f = SongCache.shared.cached(it.id) {
+                seekStarts += 1; seeks += 1
+                reopen(at: max(0, s), file: f)
+                return
+            }
+            realign = it.id
+        }
+        seekStarts += 1
+        position = max(0, s)
+        if let it = current, onlineNow == it.id, savedOnline.contains(it.id) { reopen(at: max(0, s)) } else { land(at: max(0, s)) }
+        seeks += 1
+    }
+
+    /// Moves the player to a place. Until it is really there, `now` says the place, so the bar and the lyrics stay on it: a part of
+    /// the song that isn't loaded yet used to send them back to the old place, or on from it.
+    private func land(at s: Double) {
         seekToken += 1
         let tok = seekToken
-        seekTarget = max(0, s)
-        seekStarts += 1
-        player.seek(to: CMTime(seconds: max(0, s), preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-            DispatchQueue.main.async { // once the player is really there
-                guard let self else { return }
-                if tok == self.seekToken { self.seekTarget = nil }
-                self.seeks += 1
+        seekTarget = s
+        let id = current?.id
+        player.seek(to: CMTime(seconds: s, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self, tok == self.seekToken, self.current?.id == id else { return }
+                if self.landed(s) { self.arrived() } else { self.waitForPlace(s, tok) }
             }
         }
-        position = s
+        // an online song's file is still coming in on the server: the player can sit on such a seek without ever answering
+        if let id, onlineNow == id {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let self, tok == self.seekToken, self.current?.id == id, self.seekTarget != nil else { return }
+                if self.landed(s) { self.arrived() } else { self.waitForPlace(s, tok) }
+            }
+        }
+    }
+
+    @ObservationIgnored private var askedAgain = -9
+    private func landed(_ s: Double) -> Bool {
+        let t = player.currentTime().seconds
+        return t.isFinite && abs(t - s) < 1.5
+    }
+
+    private func arrived() {
+        seekTarget = nil
         seeks += 1
+        if wantsPlay, !interrupted, player.timeControlStatus == .paused { activate(); player.play() }
+    }
+
+    /// The place can't be reached in what is loaded: the song stops there and waits, instead of playing on from the old place. An
+    /// online song goes on from its library copy the moment it is saved (onSaved); any other is asked for again at that place.
+    private func waitForPlace(_ s: Double, _ tok: Int) {
+        guard let it = current else { return }
+        guard onlineNow == it.id else {
+            if askedAgain == tok - 1 { arrived() } else { load(autoplay: wantsPlay, at: s); askedAgain = seekToken } // (once: then it plays from where it could get to)
+            return
+        }
+        if savedOnline.contains(it.id) { reopen(at: s); return }
+        guard seekWhenSaved == nil else { return }
+        DebugLog.log("player", "waiting to be saved, to go to \(Int(s)) s")
+        seekWhenSaved = s
+        player.pause()
+        isPlaying = false; stalled = wantsPlay
+        // never saved: on from where it was, rather than silence
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
+            guard let self, tok == self.seekToken, self.seekWhenSaved != nil else { return }
+            self.seekWhenSaved = nil; self.stalled = false
+            self.arrived()
+        }
+    }
+
+    /// the playing song's own file on the phone is what plays (not a stream)
+    private var onFile: Bool { (currentAV?.asset as? AVURLAsset)?.url.isFileURL ?? false }
+    /// the streaming song was skipped in: its saved copy takes over once it is in, so the lyrics line up
+    @ObservationIgnored private var realign: String?
+    private func songSaved(_ id: String) {
+        guard realign == id else { return }
+        realign = nil
+        guard current?.id == id, !onFile, pendingStart == nil, let f = SongCache.shared.cached(id) else { return }
+        reopen(at: now, file: f)
     }
 
     func stop() {
         report("Stopped")
         resetQueueState()
+        warmTask?.cancel(); warming = false
+        endHold()
+        stallTask?.cancel()
+        stalled = false
         more = nil
         wantsPlay = false
         loading = false
@@ -323,6 +484,7 @@ final class PlayerModel {
         player.removeAllItems()
         currentAV = nil
         prepared = nil
+        pruneTees()
         queue = []
         index = 0
         position = 0
@@ -339,47 +501,55 @@ final class PlayerModel {
     // MARK: loading
 
     /// Where a song is played from: its saved copy, else a stream (`original`: the file as it is; otherwise mp3 / aac as they are
-    /// and anything else as a 320k mp3, which starts at once)
-    private func source(_ it: Item, original: Bool) -> URL? {
+    /// and anything the phone can't play as an mp3)
+    /// `ahead`: the next song, loaded before it plays; the request says so (`prefetch=1`) so the server doesn't take it as a play
+    /// (it files a Discover song only when POST /Sessions/Playing says it started).
+    private func source(_ it: Item, original: Bool, ahead: Bool = false) -> URL? {
         if !original, let c = SongCache.shared.cached(it.id) { return c }
+        let flag: Any? = ahead ? 1 : nil
         // an online-only song: the plugin serves it on the plain stream
-        if original || it.isVirtual { return Api.keyed("/Audio/\(it.id)/stream", ["static": true, "deviceId": Session.shared.deviceId]) }
+        // Discover songs not filed yet too: the server starts sending while it downloads (docs: stream start, 2026-12-19)
+        if original || isOnline(it) { return Api.keyed("/Audio/\(it.id)/stream", ["static": true, "deviceId": Session.shared.deviceId, "prefetch": flag]) }
         return Api.keyed("/Audio/\(it.id)/universal", [
-            "userId": Api.uid, "deviceId": Session.shared.deviceId, "container": "mp3,aac,m4a|aac,m4b|aac,mp4|aac",
-            "transcodingContainer": "mp3", "transcodingProtocol": "http", "audioCodec": "mp3", "maxStreamingBitrate": 320000,
+            // FLAC, ALAC and WAV as they are too: a song the server converts comes with no length, which failed here first
+            // and then played the original anyway, late and with a gap before it
+            "userId": Api.uid, "deviceId": Session.shared.deviceId, "container": "mp3,aac,m4a|aac,m4b|aac,mp4|aac,flac,wav,m4a|alac",
+            "transcodingContainer": "mp3", "transcodingProtocol": "http", "audioCodec": "mp3", "maxStreamingBitrate": 10_000_000,
+            "prefetch": flag,
         ])
     }
 
     /// Watches an item that is (or is about to be) the playing one: its end, and whether it plays.
     private func attach(_ avItem: AVPlayerItem, _ it: Item) {
+        // a song sent with no length never starts unless the player may buffer first; every other one starts at once
+        player.automaticallyWaitsToMinimizeStalling = chunked.contains(it.id)
         if let o = endObserver { NotificationCenter.default.removeObserver(o) }
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: avItem, queue: .main) { [weak self] _ in
             // an item that was already replaced (the person jumped to another song) says nothing more
-            guard let self, self.currentAV === avItem else { return }
-            self.ended()
+            MainActor.assumeIsolated {
+                guard let self, self.currentAV === avItem else { return }
+                self.ended()
+            }
+        }
+        // an online song's download cut partway: the player stops with an error, not a short file
+        if let o = cutObserver { NotificationCenter.default.removeObserver(o) }
+        cutObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: avItem, queue: .main) { [weak self] n in
+            let e = n.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+            MainActor.assumeIsolated {
+                guard let self, self.currentAV === avItem else { return }
+                self.failed(it, avItem, e)
+            }
         }
         statusObserver = avItem.observe(\.status, options: [.initial, .new]) { [weak self] i, _ in
             DispatchQueue.main.async {
                 guard let self, self.currentAV === i else { return }
-                if i.status == .failed {
-                    SongCache.shared.drop(it.id) // a saved copy that will not play is forgotten
-                    if !self.triedUniversal { self.load(universal: true); return }
-                    self.failedInARow += 1
-                    // a few songs in a row that will not play (no signal): stop here, paused, instead of skipping through the whole queue
-                    if self.failedInARow >= 3 { self.loading = false; self.wantsPlay = false; self.player.pause(); return }
-                    self.nextSong()
-                    return
-                }
+                if i.status == .failed { self.failed(it, i, i.error); return }
                 if i.status != .unknown { self.loading = false }
                 if i.status == .readyToPlay {
                     self.failedInARow = 0
                     if let s = self.pendingStart {
                         self.pendingStart = nil
-                        self.seekToken += 1
-                        let tok = self.seekToken
-                        self.player.seek(to: CMTime(seconds: s, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-                            DispatchQueue.main.async { guard let self else { return }; if tok == self.seekToken { self.seekTarget = nil }; self.seeks += 1 }
-                        }
+                        self.land(at: s) // it starts once it is at its place (not a moment of the song's beginning first)
                     }
                     let d = i.duration.seconds
                     if d.isFinite && d > 0 { self.duration = d }
@@ -388,14 +558,153 @@ final class PlayerModel {
         }
     }
 
+    // MARK: a song that stops with an error
+
+    /// waiting to try the song again after its connection dropped (the buttons show Pause, as while it loads)
+    @ObservationIgnored private var holding = false
+    @ObservationIgnored private var holdTask: Task<Void, Never>?
+    /// how often this song was tried again at this place: a new song, or getting further into it, starts the count again
+    @ObservationIgnored private var held: (id: String, at: Double, n: Int) = ("", 0, 0)
+    /// songs the server converts as it sends them (no length known): played straight from it, not through StreamTee
+    @ObservationIgnored private var chunked: Set<String> = []
+
+    private func endHold() { holding = false; holdTask?.cancel(); holdTask = nil }
+
+    /// The connection was the problem, not the song.
+    private static func isNetwork(_ e: Error?) -> Bool {
+        let codes: Set<Int> = [NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorTimedOut, NSURLErrorCannotConnectToHost,
+                               NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed, NSURLErrorDataNotAllowed, NSURLErrorInternationalRoamingOff,
+                               NSURLErrorSecureConnectionFailed]
+        var n = e.map { $0 as NSError }
+        while let x = n {
+            if x.domain == NSURLErrorDomain && codes.contains(x.code) { return true }
+            n = x.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
+    }
+
+    /// The playing song stopped with an error. A dropped connection waits and carries on from the same place (it used to start
+    /// again from the beginning, or skip); a song that really won't play is tried another way, then passed over.
+    private func failed(_ it: Item, _ item: AVPlayerItem, _ error: Error?) {
+        guard !holding, current?.id == it.id else { return }
+        if reopenAfterCut(it) { return }
+        let at = max(0, seekTarget ?? position)
+        DebugLog.log("player", "failed at \(Int(at)) s: \((error as NSError?).map { "\($0.domain) \($0.code)" } ?? "?")")
+        if (item.asset as? AVURLAsset)?.url.isFileURL == true {
+            // a saved copy that will not play is forgotten, and not saved again
+            SongCache.shared.drop(it.id, unplayable: true)
+            load(autoplay: wantsPlay, at: at)
+            return
+        }
+        // StreamTee found the server is converting this one: played straight from it
+        if let t = tees[ObjectIdentifier(item)], t.noLength, chunked.insert(it.id).inserted { load(autoplay: wantsPlay, at: at); return }
+        if Self.isNetwork(error) || !Net.shared.online {
+            guard wantsPlay else { loading = false; return } // paused: asked for again when play is pressed
+            hold(it, at: at)
+            return
+        }
+        if !triedUniversal { load(universal: true, autoplay: wantsPlay, at: at); return }
+        failedInARow += 1
+        // a few songs in a row that will not play: stop here, paused, instead of skipping through the whole queue
+        if failedInARow >= 3 || !wantsPlay { loading = false; wantsPlay = false; player.pause(); return }
+        nextSong()
+    }
+
+    @ObservationIgnored private var stallTask: Task<Void, Never>?
+    /// a call or another app has the audio
+    @ObservationIgnored private var interrupted = false
+
+    /// The player stopped by itself. When the sound runs out before more has come in, iOS just pauses, with no error and no
+    /// restart: the song used to stay stopped. It carries on as soon as there is more (or from the saved copy); if the
+    /// download has died, or nothing comes for 12 s, the song is asked for again from here.
+    private func maybeStalled() {
+        guard wantsPlay, !holding, !warming, pendingStart == nil, seekWhenSaved == nil, !interrupted, let it = current, let item = currentAV else { return }
+        stallTask?.cancel()
+        stallTask = Task { @MainActor [weak self] in
+            // (12 s with nothing new: a slow download that is still coming in is waited for, asking again would start it over)
+            var n = 0, quiet = 0, had = -1.0
+            while quiet < 25 {
+                try? await Task.sleep(nanoseconds: n == 0 ? 250_000_000 : 500_000_000)
+                guard !Task.isCancelled, let self, self.wantsPlay, !self.holding, !self.warming, self.pendingStart == nil, self.seekWhenSaved == nil, !self.interrupted,
+                      self.currentAV === item, self.current?.id == it.id, self.player.timeControlStatus == .paused,
+                      item.status == .readyToPlay, self.duration - self.now > 1.5 else { return }
+                if n == 0 { self.stalled = true; self.isPlaying = false; DebugLog.log("player", "ran dry at \(Int(self.now)) s") }
+                if !self.onFile, let f = SongCache.shared.cached(it.id) { self.reopen(at: self.now, file: f); return }
+                if self.tees[ObjectIdentifier(item)]?.isBroken == true { break }
+                let ready = item.loadedTimeRanges.contains { let r = $0.timeRangeValue; return r.start.seconds <= self.now + 0.1 && r.end.seconds > self.now + 1 }
+                if ready, item.isPlaybackLikelyToKeepUp || item.isPlaybackBufferFull { self.activate(); self.player.play(); return }
+                let have = self.tees[ObjectIdentifier(item)].map { Double($0.received) } ?? item.loadedTimeRanges.reduce(0) { $0 + $1.timeRangeValue.duration.seconds }
+                quiet = have > had ? 0 : quiet + 1
+                had = have; n += 1
+            }
+            self?.failed(it, item, URLError(.networkConnectionLost))
+        }
+    }
+
+    /// Tries the song again from where it stopped, after 2, 4, 6... seconds. After six tries it waits for the connection to
+    /// come back (Net calls recover) or for play to be pressed.
+    private func hold(_ it: Item, at: Double) {
+        held = held.id == it.id && abs(at - held.at) < 5 ? (it.id, at, held.n + 1) : (it.id, at, 1)
+        position = at
+        loading = false
+        guard held.n <= 6 else { stalled = false; isPlaying = false; return }
+        holding = true; stalled = true; isPlaying = false
+        Net.shared.verify()
+        let wait = Double(held.n) * 2
+        holdTask?.cancel()
+        holdTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1e9))
+            guard !Task.isCancelled, let self, self.holding, self.wantsPlay, self.current?.id == it.id else { return }
+            self.load(at: max(0, self.position)) // (moved by a seek meanwhile)
+        }
+    }
+
+    /// StreamTee: the song waiting behind the playing one is converted by the server, so it is queued again without it (no gap).
+    private func teeHasNoLength(_ id: String) {
+        guard let p = prepared, p.id == id else { return }
+        chunked.insert(id)
+        player.remove(p.item); prepared = nil; pruneTees()
+        prepareNext()
+    }
+
+    /// the current song is an online one whose first bytes are being waited for: nothing is in the player yet
+    @ObservationIgnored private var warming = false
+    /// where it will start: moved by a seek (a lyric tapped) while it is being fetched
+    @ObservationIgnored private var warmStart = 0.0
+
     private func load(universal: Bool = false, autoplay: Bool = true, at start: Double = 0) {
         guard let it = current else { return }
+        endHold()
+        stallTask?.cancel()
+        stalled = false
+        warming = false
+        // an online song not downloaded yet: the server says 503 "retry" until its first bytes are in, which AVPlayer takes as a
+        // failure. Its first bytes are waited for here (about 2-3 s), then it loads as usual and starts at once.
+        if !universal, needsWarm(it), let url = source(it, original: false) {
+            warmTask?.cancel()
+            player.pause(); player.removeAllItems(); currentAV = nil; prepared = nil; pruneTees()
+            duration = it.seconds; position = start; loading = autoplay; wantsPlay = autoplay
+            warming = true; warmStart = start; pendingStart = nil
+            seekToken += 1; seekTarget = start; seekWhenSaved = nil
+            setNowPlaying(it)
+            let id = it.id, at = index
+            warmTask = Task { @MainActor [weak self] in
+                let ok = await Self.waitForStream(url)
+                guard !Task.isCancelled, let self, self.index == at, self.current?.id == id else { return }
+                self.warming = false
+                self.warmed.insert(id)
+                if ok { self.load(autoplay: self.wantsPlay, at: self.warmStart) } else { self.load(universal: true, autoplay: self.wantsPlay, at: self.warmStart) }
+            }
+            return
+        }
+        warmTask?.cancel()
         seekTarget = nil
+        seekToken += 1 // a move still under way in the item before says nothing about this one (repeat one, moved to its very end)
         // `universal` here means the second try: the original file as it is
         triedUniversal = universal
         guard let url = source(it, original: universal) else { return }
-        SongCache.shared.precache(queue, from: index)
-        let avItem = AVPlayerItem(url: url)
+        SongCache.shared.precache(queue, from: index, notOnServer: discoverIds)
+        let avItem = universal ? AVPlayerItem(url: url) : makeItem(it, url: url)
         currentAV = avItem
         attach(avItem, it)
         startHeard(it, avItem)
@@ -407,15 +716,22 @@ final class PlayerModel {
         player.removeAllItems()
         player.insert(avItem, after: nil)
         prepareNext()
+        pruneTees()
         pendingStart = start > 0 ? start : nil
-        if start > 0 { position = start; seekTarget = start }
+        realign = nil
+        if start > 0 { position = start; seekTarget = start; seekToken += 1 }
         wantsPlay = autoplay
-        if autoplay { player.play(); report("Playing") } else { player.pause(); isPlaying = false }
+        // (opened part way in: it plays once it has moved to its place, see attach)
+        if autoplay { activate(); if start > 0 { player.pause() } else { player.play() }; report("Playing") } else { player.pause(); isPlaying = false }
         lastReport = Date()
         saveSoon()
         setNowPlaying(it)
+        refreshIfDiscover(it)
+        watchOnline(it)
         Task { _ = await LyricsStore.shared.load(it) } // lyrics ready before the screen opens
-        if let n = next { Task { _ = await LyricsStore.shared.load(n) } }
+        // the next song's too, but only of a song the server has: asking for an online one's lyrics makes the server
+        // download and file it, so it showed in Recently downloaded without ever being played
+        if let n = next, !isOnline(n) { Task { _ = await LyricsStore.shared.load(n) } }
     }
 
     /// The song ended. If the next one was waiting behind it, the queue player is already playing it with no gap: it is taken
@@ -427,17 +743,21 @@ final class PlayerModel {
             index += 1
             prepared = nil
             currentAV = p.item
+            p.item.preferredForwardBufferDuration = 0 // playing now: buffer as much as the player likes
             triedUniversal = false
+            pruneTees()
             attach(p.item, n)
             startHeard(n, p.item)
             duration = n.seconds
             position = 0
-            SongCache.shared.precache(queue, from: index)
+            SongCache.shared.precache(queue, from: index, notOnServer: discoverIds)
             if more != nil && queue.count - index <= 5 { topUp() }
             report("Playing")
             lastReport = Date()
             setNowPlaying(n)
-            if let nn = next { Task { _ = await LyricsStore.shared.load(nn) } }
+            refreshIfDiscover(n)
+            watchOnline(n)
+            if let nn = next, !isOnline(nn) { Task { _ = await LyricsStore.shared.load(nn) } }
             prepareNext()
             return
         }
@@ -446,7 +766,8 @@ final class PlayerModel {
 
     // MARK: kept across launches
 
-    private struct Saved: Codable { var queue: [Item]; var from: Int }
+    /// `more`: where the queue gets its next songs (without it a queue that grew by itself stopped growing once the app was reopened)
+    private struct Saved: Codable { var queue: [Item]; var from: Int; var more: QueueSource? }
     private static var saveURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("player-queue.json")
     }
@@ -475,7 +796,7 @@ final class PlayerModel {
         ud.set(now.isFinite ? max(0, now) : 0, forKey: "pq.pos")
         guard queueRev != savedRev || from != savedFrom else { return }
         savedRev = queueRev; savedFrom = from
-        let s = Saved(queue: Array(queue[from..<min(queue.count, from + 500)]), from: from)
+        let s = Saved(queue: Array(queue[from..<min(queue.count, from + 500)]), from: from, more: more?.source)
         DispatchQueue.global(qos: .utility).async {
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             if let d = try? JSONEncoder().encode(s) { try? d.write(to: url, options: .atomic) }
@@ -483,12 +804,250 @@ final class PlayerModel {
     }
 
     /// At launch: the last queue comes back, paused at the place it was left (nothing plays until the person presses play).
+    // MARK: keeping streamed songs (StreamTee)
+
+    /// the player items streaming through the app, by item: kept alive while the player can still read them
+    @ObservationIgnored private var tees: [ObjectIdentifier: StreamTee] = [:]
+
+    /// A song's player item. A server stream of a song that is a file on the server goes through the app, so its bytes become
+    /// the saved copy once all are in; a saved copy, an online song not saved yet, or saving turned off plays as it is.
+    private func makeItem(_ it: Item, url: URL) -> AVPlayerItem {
+        if url.isFileURL { return Self.fileItem(url) }
+        guard SongCache.shared.enabled, !it.isVirtual, !isOnline(it), !chunked.contains(it.id),
+              let t = StreamTee(it, url: url) else { return AVPlayerItem(url: url) }
+        let id = it.id
+        t.onNoLength = { [weak self] in Task { @MainActor in self?.teeHasNoLength(id) } }
+        let i = AVPlayerItem(asset: t.asset)
+        tees[ObjectIdentifier(i)] = t
+        return i
+    }
+
+    /// A saved song, opened with exact timing: without it a skip in an MP3 lands up to a second from the time shown, and the
+    /// lyrics (which follow that time) are out for the rest of the song.
+    private static func fileItem(_ url: URL) -> AVPlayerItem {
+        AVPlayerItem(asset: AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]))
+    }
+
+    /// Items the player no longer has (skipped, replaced, stopped): their downloads stop, partial files go.
+    private func pruneTees() {
+        let keep = Set([currentAV, prepared?.item].compactMap { $0 }.map(ObjectIdentifier.init))
+        for (k, t) in tees where !keep.contains(k) { t.cancel(); tees[k] = nil }
+    }
+
+    // MARK: online songs (stream start, docs 2026-12-19)
+
+    @ObservationIgnored private var cutObserver: NSObjectProtocol?
+    /// online songs the server has said are saved in the library (`/YtSearch/Ensure`)
+    @ObservationIgnored private var savedOnline: Set<String> = []
+    /// a seek in an online song that the downloading file could not reach: done on the library copy once it is saved
+    @ObservationIgnored private var seekWhenSaved: Double?
+    @ObservationIgnored private var cutRetries = 0
+    @ObservationIgnored private var watchTask: Task<Void, Never>?
+
+    /// not a file on the server yet: a YouTube / SoundCloud / catalogue result, or a Discover song not filed yet
+    func isOnline(_ it: Item) -> Bool { !savedOnline.contains(it.id) && (it.isVirtual || discoverIds.contains(it.id)) }
+    /// the playing song, when it started as the downloading stream (it keeps that item to the end, even once saved)
+    @ObservationIgnored private var onlineNow: String?
+
+    /// While an online song plays: asks every 2 s whether it is saved (4 min at most). Once it is, its details are fetched again
+    /// and a seek the downloading file could not reach is done on the library copy.
+    private func watchOnline(_ it: Item) {
+        watchTask?.cancel()
+        seekWhenSaved = nil
+        cutRetries = 0
+        // a saved copy on the phone, or a song already in the library, is not the downloading stream
+        onlineNow = isOnline(it) && SongCache.shared.cached(it.id) == nil ? it.id : nil
+        guard onlineNow != nil else { return }
+        let id = it.id
+        watchTask = Task { [weak self] in
+            struct Ensure: Decodable { var saved: Bool?; var error: String? }
+            let until = Date().addingTimeInterval(240)
+            while Date() < until, !Task.isCancelled {
+                guard let data = try? await Api.request("/YtSearch/Ensure/\(id)", method: "POST", quiet: true) else { return } // 404: not an online song
+                let r = try? JSONDecoder().decode(Ensure.self, from: data)
+                if r?.saved == true {
+                    await MainActor.run { self?.onSaved(id) }
+                    return
+                }
+                if r?.error != nil { return }
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+        }
+    }
+
+    /// a song the server is still taking in (online, just saved, or a Discover song): its lyrics may not be there yet
+    func isNewToServer(_ id: String) -> Bool { onlineNow == id || savedOnline.contains(id) || discoverIds.contains(id) }
+
+    /// The live connection says an online song was filed: as if Ensure had said so (its polling stops).
+    func serverSaved(_ raw: String) {
+        let id = [current?.id, onlineNow].compactMap { $0 }.first { Scores.norm($0) == Scores.norm(raw) } ?? raw
+        guard !savedOnline.contains(id) else {
+            // said again: the server has changed it since (a better cover)
+            Task { [weak self] in if let fresh = await Api.freshSong(id) { await MainActor.run { self?.applyFresh([fresh]) } } }
+            return
+        }
+        if onlineNow == id { watchTask?.cancel() }
+        onSaved(id)
+    }
+
+    private func onSaved(_ id: String) {
+        savedOnline.insert(id)
+        NotificationCenter.default.post(name: .lyricsChanged, object: id) // the lyrics screen asks again at once
+        if current?.id == id, let t = seekWhenSaved { seekWhenSaved = nil; reopen(at: t) }
+        else if current?.id == id, onlineNow == id, stalled, pendingStart == nil, !holding { reopen(at: now) } // it had run dry waiting for more
+        Task { [weak self] in
+            if let fresh = await Api.freshSong(id) { await MainActor.run { self?.applyFresh([fresh]) } }
+        }
+    }
+
+    /// An online song's download was cut: the stream is asked for again (the library copy if saved) and played on from here.
+    /// A stalled or failed stream, picked up again from where it stopped: at once from the saved copy if the song is on the
+    /// phone, otherwise when the connection comes back (Net calls this).
+    func recover(always: Bool = false) {
+        guard wantsPlay, let it = current else { return }
+        guard !onFile else { return }
+        let saved = SongCache.shared.isSaved(it.id)
+        guard saved || always else { return }
+        guard stalled || holding || failedInARow > 0 || currentAV?.status == .failed || player.currentItem == nil else { return }
+        failedInARow = 0
+        cutRetries = 0
+        load(autoplay: true, at: max(0, position))
+    }
+
+    @ObservationIgnored private var recoverTask: Task<Void, Never>?
+    /// still waiting after 1 s: stalled (the lyrics stop); after 2.5 s, a song saved on the phone carries on from its copy
+    private func recoverSoon() {
+        recoverTask?.cancel()
+        recoverTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled, let self, self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate else { return }
+            self.isPlaying = false; self.stalled = true
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled, self.stalled else { return }
+            self.recover()
+        }
+    }
+
+    private func reopenAfterCut(_ it: Item) -> Bool {
+        guard onlineNow == it.id, current?.id == it.id, cutRetries < 3 else { return false }
+        cutRetries += 1
+        let at = max(0, currentAV?.currentTime().seconds.isFinite == true ? currentAV!.currentTime().seconds : position)
+        reopen(at: at)
+        return true
+    }
+
+    /// The current song's item replaced by a fresh stream at `t` (the library copy once saved); the next song stays queued behind it.
+    /// `file`: its saved copy, instead of a stream.
+    private func reopen(at t: Double, file: URL? = nil) {
+        guard let it = current else { return }
+        realign = nil
+        let lib: Any? = savedOnline.contains(it.id) ? 1 : nil
+        guard let url = file ?? Api.keyed("/Audio/\(it.id)/stream", ["static": true, "lib": lib, "deviceId": Session.shared.deviceId]) else { return }
+        let avItem = file.map(Self.fileItem) ?? AVPlayerItem(url: url)
+        let old = player.currentItem
+        currentAV = avItem
+        triedUniversal = true // already the plain file: a failure goes on to the next song
+        attach(avItem, it)
+        heardItem = avItem; heardT = -1 // the time heard so far is kept
+        player.insert(avItem, after: old)
+        if old != nil { player.advanceToNextItem() }
+        pruneTees()
+        // it plays once it has moved to its place (attach); a second seek before then only changes the place
+        pendingStart = t
+        seekToken += 1
+        seekTarget = t; position = t
+        loading = wantsPlay
+        player.pause()
+    }
+
+    @ObservationIgnored private var warmTask: Task<Void, Never>?
+    /// online songs whose first bytes the server has (their stream answers at once)
+    @ObservationIgnored private var warmed: Set<String> = []
+
+    private func needsWarm(_ it: Item) -> Bool { isOnline(it) && !warmed.contains(it.id) && SongCache.shared.cached(it.id) == nil }
+
+    /// Asks for the first 2 bytes until the server has them: 503 means "downloading, retry" (every 0.5 s, about 30 s at most).
+    /// False on any other answer or no connection: the song then goes the usual way (and fails over as usual).
+    nonisolated static func waitForStream(_ url: URL) async -> Bool {
+        let until = Date().addingTimeInterval(30)
+        while Date() < until, !Task.isCancelled {
+            var r = URLRequest(url: url)
+            r.setValue("bytes=0-1", forHTTPHeaderField: "Range")
+            r.timeoutInterval = 60
+            guard let (_, resp) = try? await URLSession.shared.data(for: r), let h = resp as? HTTPURLResponse else { return false }
+            if h.statusCode == 200 || h.statusCode == 206 { return true }
+            if h.statusCode != 503 { return false }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+        return false
+    }
+
+    // MARK: songs from Discover
+
+    /// Songs started from Discover › Music. The server files each into the library during its first seconds of play (same id);
+    /// its album and picture arrive a little later, so its details are fetched again after it starts.
+    @ObservationIgnored private var discoverIds: Set<String> = []
+
+    func markDiscover(_ ids: [String]) { discoverIds.formUnion(ids) }
+
+    private func refreshIfDiscover(_ it: Item) {
+        guard discoverIds.contains(it.id) || Self.fileNamed(it) else { return }
+        let id = it.id
+        Task { [weak self] in
+            for wait in [15.0, 40.0] { // once it has settled; again in case the picture was still coming
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                guard let fresh = await Api.freshSong(id) else { continue }
+                await MainActor.run { self?.applyFresh([fresh]) }
+                if fresh.imageTags?["Primary"] != nil || fresh.albumPrimaryImageTag != nil { break }
+            }
+            await MainActor.run { _ = self?.discoverIds.remove(id) }
+        }
+    }
+
+    /// Newer details of songs (after the server filed them) replace the kept ones: the queue, the lock screen, the saved songs.
+    /// `newPicture`: its picture was changed on purpose, so the kept cover goes
+    func applyFresh(_ fresh: [Item], newPicture: Bool = false) {
+        let by = Dictionary(fresh.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var q = queue, changed = false
+        // a Discover song keeps the cover it was chosen by (the filed copy's picture can be the video's still)
+        func keep(_ f: Item, _ old: Item) -> Item { var f = f; if f.cover == nil, !newPicture { f.cover = old.cover }; return f }
+        for i in q.indices { if let f = by[q[i].id].map({ keep($0, q[i]) }), f != q[i] { q[i] = f; changed = true } }
+        if changed { queue = q }
+        if let c = current, let f = by[c.id] { setNowPlaying(keep(f, c)) }
+        SongCache.shared.update(fresh.map { f in queue.first { $0.id == f.id }.map { keep(f, $0) } ?? f }, newPicture: newPicture)
+    }
+
+    /// a song kept with its file's name instead of its title (saved before 2026-12-19, while the server was still filing it)
+    static func fileNamed(_ it: Item) -> Bool {
+        let n = it.name ?? ""
+        return n.hasPrefix("ct-") || n.hasPrefix("yt-") || n.hasPrefix("sc-")
+    }
+
+    /// Once a launch: every kept song named like a file (in the queue or saved on the phone) is fetched again and replaced.
+    @ObservationIgnored private var fixedNames = false
+    func fixFileNames() {
+        if fixedNames { return }
+        fixedNames = true
+        let ids = Array(Set((queue + SongCache.shared.savedItems()).filter(Self.fileNamed).map(\.id)))
+        guard !ids.isEmpty else { return }
+        Task { [weak self] in
+            var got: [Item] = []
+            for start in stride(from: 0, to: ids.count, by: 100) {
+                let part = ids[start..<min(start + 100, ids.count)]
+                if let r = try? await Api.items(["Ids": part.joined(separator: ","), "Fields": "AlbumArtist,RunTimeTicks,PrimaryImageAspectRatio", "EnableUserData": true]) { got += r }
+            }
+            let good = got.filter { !Self.fileNamed($0) }
+            if !good.isEmpty { await MainActor.run { self?.applyFresh(good) } }
+        }
+    }
+
     func restore() {
         let ud = UserDefaults.standard
         let i = ud.integer(forKey: "pq.index"), pos = ud.double(forKey: "pq.pos")
         guard queue.isEmpty, let d = try? Data(contentsOf: Self.saveURL),
               let s = try? JSONDecoder().decode(Saved.self, from: d), s.queue.indices.contains(i) else { return }
         smoothChange = false
+        more = s.more.map { QueueMore($0) }
         queue = s.queue
         index = i
         load(autoplay: false, at: pos)
@@ -503,14 +1062,21 @@ final class PlayerModel {
     /// Queues the next song behind the playing one (from its saved copy when there is one), so it starts the moment this one ends.
     private func prepareNext() {
         // an unplayable next song (offline, not saved) is not queued: the end of this one then skips ahead to one that is
-        let want = repeatMode == "one" ? nil : next.flatMap { Net.playable($0) ? $0 : nil }
+        // nor an online song not downloaded yet: the server answers its early load with 503, and the player would give up on it;
+        // it is loaded when it becomes the current song (load waits for its first bytes)
+        let want = repeatMode == "one" ? nil : next.flatMap { Net.playable($0) && !needsWarm($0) ? $0 : nil }
         if let p = prepared, p.id == want?.id, player.items().contains(p.item) { return }
-        if let p = prepared { player.remove(p.item); prepared = nil }
-        guard let n = want, let cur = currentAV, player.items().contains(cur), let url = source(n, original: false) else { return }
-        let item = AVPlayerItem(url: url)
-        guard player.canInsert(item, after: cur) else { return }
+        if let p = prepared { player.remove(p.item); prepared = nil; pruneTees() }
+        guard let n = want, let cur = currentAV, player.items().contains(cur), let url = source(n, original: false, ahead: true) else { return }
+        // kept as it streams, unless the cache is already downloading it (on Wi-Fi): never fetched twice
+        let item = SongCache.shared.isBusy(n.id) && !url.isFileURL ? AVPlayerItem(url: url) : makeItem(n, url: url)
+        // a next song the server doesn't have yet: only its first seconds are fetched ahead (enough for no gap), never the
+        // whole file, and the request says prefetch=1 so the server doesn't file it into the library until it is really played
+        if isOnline(n) { item.preferredForwardBufferDuration = 10 }
+        guard player.canInsert(item, after: cur) else { tees[ObjectIdentifier(item)]?.cancel(); tees[ObjectIdentifier(item)] = nil; return }
         player.insert(item, after: cur)
         prepared = (n.id, item)
+        pruneTees()
     }
 
     // MARK: heard time (Monarth score)
@@ -556,7 +1122,7 @@ final class PlayerModel {
         let (id, h, d) = (heardId, heard, heardDur)
         heardId = ""; heardItem = nil; heard = 0; heardT = -1
         UserDefaults.standard.removeObject(forKey: "scorePending")
-        MainActor.assumeIsolated { Scores.shared.reportPlay(id: id, heard: h, duration: d) }
+        Scores.shared.reportPlay(id: id, heard: h, duration: d)
     }
 
     // MARK: server reports
@@ -567,6 +1133,17 @@ final class PlayerModel {
         let path = kind == "Playing" ? "/Sessions/Playing" : kind == "Stopped" ? "/Sessions/Playing/Stopped" : "/Sessions/Playing/Progress"
         // a song that has just started is playing, whatever isPlaying still says from the song before
         let body: [String: Any] = ["ItemId": it.id, "PositionTicks": Int64(max(0, now) * 10_000_000), "IsPaused": kind == "Playing" ? false : !isPlaying, "CanSeek": true]
+        if kind == "Playing" { Local.countPlay(it.id) }
+        // no connection: a finished song is kept and reported when the server answers again (its play count, last played)
+        if !Net.shared.online {
+            // with the time it was played, so the server counts it on the right day (it reads PlayedAt; Jellyfin ignores it)
+            if kind == "Stopped" {
+                var b = body
+                b["PlayedAt"] = ISO8601DateFormatter().string(from: Date())
+                ReportOutbox.shared.add(path, b)
+            }
+            return
+        }
         Task { _ = try? await Api.request(path, method: "POST", body: body, quiet: true) }
     }
 
@@ -577,7 +1154,10 @@ final class PlayerModel {
         if let it = current { setNowPlaying(it); updateNowPlayingPosition() }
     }
 
+    /// what the lock screen was last told: the place, when, and the speed
+    @ObservationIgnored private var clockGiven: (at: Double, when: Double, rate: Double)?
     private func setNowPlaying(_ it: Item) {
+        clockGiven = nil
         let info: [String: Any] = [
             MPMediaItemPropertyTitle: it.title,
             MPMediaItemPropertyArtist: it.artistLine,
@@ -600,10 +1180,15 @@ final class PlayerModel {
         }
     }
 
-    private func updateNowPlayingPosition() {
+    /// The lock screen counts on by itself from the last place and speed it was given. `ifMoved`: it is only told again when it
+    /// would be wrong (a seek, a pause, a stall). It was handed everything, the cover included, twice a second.
+    private func updateNowPlayingPosition(ifMoved: Bool = false) {
+        let rate = player.timeControlStatus == .paused ? 0.0 : 1.0
+        if ifMoved, let c = clockGiven, c.rate == rate, abs(c.at + (CACurrentMediaTime() - c.when) * rate - now) < 0.7 { return }
         guard var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
+        clockGiven = (now, CACurrentMediaTime(), rate)
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = now
-        info[MPNowPlayingInfoPropertyPlaybackRate] = player.timeControlStatus == .paused ? 0.0 : 1.0
+        info[MPNowPlayingInfoPropertyPlaybackRate] = rate
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
@@ -668,11 +1253,13 @@ final class PlayerModel {
         switch type {
         case .began:
             resumeAfterInterruption = wantsPlay
+            audioOn = false // the system took it
+            interrupted = true
             player.pause()
         case .ended:
+            interrupted = false
             let options = AVAudioSession.InterruptionOptions(rawValue: n.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
-            try? AVAudioSession.sharedInstance().setActive(true)
-            if resumeAfterInterruption && options.contains(.shouldResume) { player.play() }
+            if resumeAfterInterruption && options.contains(.shouldResume) { play() }
             resumeAfterInterruption = false
         default:
             break
@@ -684,12 +1271,13 @@ final class PlayerModel {
         let raw = n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 0
         guard AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
         resumeAfterInterruption = false
-        player.pause()
+        pause()
         video?.pause()
     }
 }
 
 /// What the person has just (un)favourited, by item id (lists show items fetched earlier, so their own flag goes stale).
+@MainActor
 @Observable
 final class Favs {
     static let shared = Favs()
@@ -700,11 +1288,16 @@ final class Favs {
     static func toggle(_ it: Item) {
         let was = isFav(it)
         set(it.id, !was)
-        MainActor.assumeIsolated { Scores.shared.like(it.id, !was, sec: PlayerModel.shared.heardSoFar(it.id)) }
+        Scores.shared.like(it.id, !was, sec: PlayerModel.shared.heardSoFar(it.id))
         let pm = PlayerModel.shared
         if pm.current?.id == it.id { pm.refreshLike(it) }
-        Task {
-            await Api.setFavourite(it.id, !was)
+        Task { @MainActor in
+            guard await Api.setFavourite(it.id, !was) == false else { return }
+            // it didn't reach the server: the heart goes back to what the server has
+            guard isFav(it) == !was else { return } // pressed again meanwhile
+            set(it.id, was)
+            Scores.shared.like(it.id, was)
+            if pm.current?.id == it.id { pm.refreshLike(it) }
         }
     }
 }

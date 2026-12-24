@@ -30,6 +30,13 @@ final class Settings {
     var backdrops: Bool { didSet { d.set(backdrops, forKey: "s.backdrops") } }
     var autoNext: Bool { didSet { d.set(autoNext, forKey: "s.autoNext") } }
     var maxBitrate: Int { didSet { d.set(maxBitrate, forKey: "s.maxBitrate") } }
+    /// the same on mobile data
+    var dataBitrate: Int { didSet { d.set(dataBitrate, forKey: "s.dataBitrate") } }
+    /// the most a film may use on the network the phone is on now
+    var videoBitrate: Int {
+        get { Net.shared.metered ? min(dataBitrate, maxBitrate) : maxBitrate }
+        set { if Net.shared.metered { dataBitrate = newValue; if newValue > maxBitrate { maxBitrate = newValue } } else { maxBitrate = newValue } }
+    }
     var skipBack: Int { didSet { d.set(skipBack, forKey: "s.skipBack") } }
     var skipFwd: Int { didSet { d.set(skipFwd, forKey: "s.skipFwd") } }
     var segIntro: String { didSet { d.set(segIntro, forKey: "s.segIntro") } }
@@ -63,6 +70,7 @@ final class Settings {
         backdrops = Self.b("backdrops", true)
         autoNext = Self.b("autoNext", true)
         maxBitrate = Self.i("maxBitrate", 120_000_000)
+        dataBitrate = Self.i("dataBitrate", 4_000_000)
         skipBack = Self.i("skipBack", 10)
         skipFwd = Self.i("skipFwd", 30)
         segIntro = Self.t("segIntro", "ask")
@@ -77,12 +85,46 @@ final class Settings {
         subOffset = UserDefaults.standard.object(forKey: "s.subOffset") as? Double ?? 0
         lyricsHidden = Self.b("lyricsHidden", false)
         songCache = Self.b("songCache", true)
-        songCacheMb = Self.i("songCacheMb", 1024)
+        songCacheMb = Self.i("songCacheMb", 5120) // 5 GB unless changed
         songCacheWifi = Self.b("songCacheWifi", true)
         songAhead = Self.i("songAhead", 2)
         dlBitrate = Self.i("dlBitrate", 0)
         dlWifiOnly = Self.b("dlWifiOnly", true)
         slideDelay = Self.i("slideDelay", 5)
+    }
+
+    /// Every setting back to its default. What is saved on the phone, and the sign-in, are left alone.
+    func reset() {
+        for k in d.dictionaryRepresentation().keys where k.hasPrefix("s.") { d.removeObject(forKey: k) }
+        let f = Settings() // the defaults, now that nothing is stored
+        homeContinue = f.homeContinue
+        homeLibraries = f.homeLibraries
+        homeGenres = f.homeGenres
+        homeTrending = f.homeTrending
+        backdrops = f.backdrops
+        autoNext = f.autoNext
+        maxBitrate = f.maxBitrate
+        dataBitrate = f.dataBitrate
+        skipBack = f.skipBack
+        skipFwd = f.skipFwd
+        segIntro = f.segIntro
+        segOutro = f.segOutro
+        segRecap = f.segRecap
+        segPreview = f.segPreview
+        subMode = f.subMode
+        subLang = f.subLang
+        subSize = f.subSize
+        subBold = f.subBold
+        subBackground = f.subBackground
+        subOffset = f.subOffset
+        lyricsHidden = f.lyricsHidden
+        songCache = f.songCache
+        songCacheMb = f.songCacheMb
+        songCacheWifi = f.songCacheWifi
+        songAhead = f.songAhead
+        slideDelay = f.slideDelay
+        dlBitrate = f.dlBitrate
+        dlWifiOnly = f.dlWifiOnly
     }
 }
 
@@ -150,8 +192,17 @@ struct HomeGenre: Decodable, Hashable, Identifiable {
 }
 
 struct HomeSection: Decodable, Hashable {
+    /// Discover's rows have one ("trending", "genre-28"); Home's don't
+    var id: String?
     var title: String
     var items: [SeerrTile]
+}
+
+/// GET /JellyUI/Discover/{movie|tv}: rows of one kind only; page N holds the next 20 of every row (a finished row is left out)
+struct DiscoverData: Decodable {
+    var ready: Bool?
+    var seerr: Bool?
+    var sections: [HomeSection]?
 }
 
 struct HomeData: Decodable {
@@ -271,6 +322,9 @@ struct TitleData: Decodable {
 
 enum Plugin {
     static func home() async -> HomeData? { try? await Api.get("/JellyUI/Home", quiet: true) }
+    static func discover(_ kind: String, page: Int = 1) async throws -> DiscoverData {
+        try await Api.get("/JellyUI/Discover/\(kind)", ["page": page], quiet: true)
+    }
     static func requests() async -> RequestsData? { try? await Api.get("/JellyUI/Requests", quiet: true) }
     static func decide(_ id: Int, _ verb: String) async throws { _ = try await Api.request("/JellyUI/Requests/\(id)/\(verb)", method: "POST") }
     static func title(_ kind: String, _ tmdb: String) async throws -> TitleData {
@@ -285,7 +339,16 @@ enum Plugin {
     static func more(_ kind: String, _ id: String, page: Int) async -> MoreData? {
         try? await Api.get("/JellyUI/More/\(kind)/\(id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id)", ["page": page])
     }
-    static func request(_ type: String, _ tmdb: Int) async throws { _ = try await Api.request("/JellyUI/Request", method: "POST", body: ["type": type, "tmdb": tmdb]) }
+    /// asks for a title; true when the request went straight through (approved on its own), from the server's answer:
+    /// `approved: true`, or Seerr's request status 2 (approved)
+    static func request(_ type: String, _ tmdb: Int) async throws -> Bool {
+        let d = try await Api.request("/JellyUI/Request", method: "POST", body: ["type": type, "tmdb": tmdb])
+        guard let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return false }
+        if let a = o["approved"] as? Bool ?? o["autoApproved"] as? Bool { return a }
+        if let st = o["status"] as? Int { return st == 2 }
+        if let r = o["request"] as? [String: Any], let st = r["status"] as? Int { return st == 2 }
+        return false
+    }
     static func deleteItem(_ id: String) async throws { _ = try await Api.request("/JellyUI/Item/\(id)", method: "DELETE") }
     static func onDemandPlay(_ tmdb: String) async throws { _ = try await Api.request("/OnDemand/Play/\(tmdb)", method: "POST") }
     static func onDemandStatus(_ tmdb: String) async -> [String: Any]? {
@@ -316,14 +379,196 @@ enum Plugin {
     static func startRadio(_ seed: String) async {
         let first = await radio(seed)
         guard !first.isEmpty else { return }
-        final class Count { var n = 0 }
-        let served = Count(); served.n = first.count
-        PlayerModel.shared.play(first, at: 0, more: {
-            let have = await MainActor.run { PlayerModel.shared.queue.map(\.id) }
-            let got = await radio(seed, served: served.n, exclude: have)
-            served.n += got.count
-            return got
-        })
+        PlayerModel.shared.play(first, at: 0, more: QueueMore(.radio(seed, first.count)))
+    }
+
+    /// Songs the server lacks, picked from the person's listening (GET /Monarth/Discover/Music). A playable one
+    /// is an ordinary Jellyfin id: the first play has the server fetch it from YouTube or SoundCloud (10–60 s).
+    struct DiscoverMusic: Decodable {
+        struct Because: Decodable, Hashable { var artist: String?; var songId: String?; var songTitle: String? }
+        struct Song: Decodable, Hashable {
+            var key: String
+            var id: String?
+            var albumId: String?
+            var status: String?
+            var matched: Bool?
+            var title: String?
+            var artist: String?
+            var artists: [String]?
+            var album: String?
+            var year: Int?
+            var seconds: Int?
+            var artwork: String?
+            var catalogArtwork: String?
+            var preview: String?
+            var explicit: Bool?
+            var kind: String?
+            var reason: String?
+            var because: Because?
+            var sound: Double?
+            var released: String?
+            var genres: [String]?
+            var inLibrary: Bool?
+            /// "instant" (the server has it ready, or it's in the library), "fetching" (being downloaded ahead), "online" (first play waits)
+            var ready: String?
+            var playable: Bool { status == "ok" && id != nil }
+            var instant: Bool { ready == "instant" || inLibrary == true }
+            var art: URL? { (artwork ?? catalogArtwork).flatMap { URL(string: $0) } }
+            /// the song as the player knows it (its art comes from the server once it has an id)
+            var item: Item? {
+                guard playable, let id else { return nil }
+                var it = Item(id: id, name: title, type: "Audio")
+                it.artists = artists ?? artist.map { [$0] }
+                it.album = album
+                it.albumId = albumId ?? id
+                it.productionYear = year
+                it.runTimeTicks = seconds.map { Int64($0) * 10_000_000 }
+                it.cover = art?.absoluteString // the cover shown on the Discover tile, kept once it plays
+                return it
+            }
+        }
+        struct Seed: Decodable, Hashable { var artist: String?; var weight: Double? }
+        var building: Bool?
+        var seeds: [Seed]?
+        var total: Int?
+        var pending: Int?
+        var retryAfter: Double?
+        var items: [Song]?
+        /// the rows to show: a song the server couldn't find is left out
+        var shown: [Song] { (items ?? []).filter { $0.status != "notfound" } }
+    }
+    static let discoverQ: [String: Any?] = ["limit": 100, "offset": 0]
+    static func discoverMusic(offset: Int = 0, refresh: Bool = false) async -> DiscoverMusic? {
+        var q = discoverQ
+        q["offset"] = offset
+        if refresh { q["refresh"] = "true" }
+        return try? await Api.get("/Monarth/Discover/Music", q, quiet: true)
+    }
+    static func savedDiscoverMusic() -> DiscoverMusic? { Api.saved("/Monarth/Discover/Music", discoverQ) }
+    /// An artist the person doesn't play yet (Artists to Try): their picture, why, and a few songs.
+    struct DiscoverArtist: Decodable, Hashable {
+        var key: String
+        var deezerId: Int
+        var artist: String?
+        var picture: String?
+        var reason: String?
+        var topSongs: [DiscoverMusic.Song]?
+    }
+    /// An album or EP the server lacks (Full Albums).
+    struct DiscoverAlbum: Decodable, Hashable {
+        var key: String
+        var deezerId: Int
+        var title: String?
+        var artist: String?
+        var artwork: String?
+        var year: Int?
+        var recordType: String?
+        var explicit: Bool?
+        var reason: String?
+        var trackCount: Int?
+        var tracks: [DiscoverMusic.Song]?
+        var pending: Int?
+        var retryAfter: Double?
+    }
+    /// One row of the page, as the server picked it: songs, artists or albums.
+    struct DiscoverSection: Decodable {
+        enum Items { case songs([DiscoverMusic.Song]), artists([DiscoverArtist]), albums([DiscoverAlbum]) }
+        var id: String
+        var title: String
+        var kind: String
+        var total: Int
+        var items: Items
+        var building: Bool?
+        var pending: Int?
+        var retryAfter: Double?
+        var count: Int {
+            switch items { case .songs(let x): x.count; case .artists(let x): x.count; case .albums(let x): x.count }
+        }
+        private enum K: String, CodingKey { case id, title, kind, total, items, building, pending, retryAfter }
+        init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: K.self)
+            id = try c.decode(String.self, forKey: .id)
+            title = (try? c.decode(String.self, forKey: .title)) ?? ""
+            kind = (try? c.decode(String.self, forKey: .kind)) ?? "songs"
+            building = try? c.decode(Bool.self, forKey: .building)
+            pending = try? c.decode(Int.self, forKey: .pending)
+            retryAfter = try? c.decode(Double.self, forKey: .retryAfter)
+            switch kind {
+            case "artists": items = .artists((try? c.decode([DiscoverArtist].self, forKey: .items)) ?? [])
+            case "albums": items = .albums((try? c.decode([DiscoverAlbum].self, forKey: .items)) ?? [])
+            default: items = .songs(((try? c.decode([DiscoverMusic.Song].self, forKey: .items)) ?? []).filter { $0.status != "notfound" })
+            }
+            let n: Int = switch items { case .songs(let x): x.count; case .artists(let x): x.count; case .albums(let x): x.count }
+            total = (try? c.decode(Int.self, forKey: .total)) ?? n
+        }
+        /// this row with the next page's items added at the end
+        func adding(_ more: DiscoverSection) -> DiscoverSection {
+            var out = self
+            switch (items, more.items) {
+            case (.songs(let a), .songs(let b)): let k = Set(a.map(\.key)); out.items = .songs(a + b.filter { !k.contains($0.key) })
+            case (.artists(let a), .artists(let b)): let k = Set(a.map(\.key)); out.items = .artists(a + b.filter { !k.contains($0.key) })
+            case (.albums(let a), .albums(let b)): let k = Set(a.map(\.key)); out.items = .albums(a + b.filter { !k.contains($0.key) })
+            default: break
+            }
+            return out
+        }
+        /// this row as asked again (songs looked up since), keeping the pages fetched past the first
+        func refreshed(_ fresh: DiscoverSection) -> DiscoverSection {
+            guard fresh.count < count else { return fresh }
+            var out = self
+            switch (items, fresh.items) {
+            case (.songs(let a), .songs(let b)): out.items = .songs(b + a.dropFirst(b.count))
+            case (.artists(let a), .artists(let b)): out.items = .artists(b + a.dropFirst(b.count))
+            case (.albums(let a), .albums(let b)): out.items = .albums(b + a.dropFirst(b.count))
+            default: return fresh
+            }
+            out.total = fresh.total
+            return out
+        }
+        func removing(_ key: String) -> DiscoverSection {
+            var out = self
+            switch items {
+            case .songs(let a): out.items = .songs(a.filter { $0.key != key })
+            case .artists(let a): out.items = .artists(a.filter { $0.key != key })
+            case .albums(let a): out.items = .albums(a.filter { $0.key != key })
+            }
+            out.total = max(0, total - (count - out.count))
+            return out
+        }
+    }
+    struct DiscoverSections: Decodable {
+        var building: Bool?
+        var pending: Int?
+        var retryAfter: Double?
+        var sections: [DiscoverSection]?
+    }
+    struct DiscoverArtistSongs: Decodable {
+        var artist: String?
+        var pending: Int?
+        var retryAfter: Double?
+        var items: [DiscoverMusic.Song]?
+    }
+    static func discoverSections(refresh: Bool = false) async -> DiscoverSections? {
+        try? await Api.get("/Monarth/Discover/Music/Sections", ["limit": 12, "refresh": refresh ? "true" : nil], quiet: true)
+    }
+    static func savedSections() -> DiscoverSections? { Api.saved("/Monarth/Discover/Music/Sections", ["limit": 12]) }
+    static func discoverSection(_ id: String, offset: Int) async -> DiscoverSection? {
+        try? await Api.get("/Monarth/Discover/Music/Sections/\(id)", ["offset": offset, "limit": 12], quiet: true)
+    }
+    static func discoverArtist(_ deezerId: Int) async -> DiscoverArtistSongs? {
+        try? await Api.get("/Monarth/Discover/Music/Artist/\(deezerId)", quiet: true)
+    }
+    static func discoverAlbum(_ deezerId: Int) async -> DiscoverAlbum? {
+        try? await Api.get("/Monarth/Discover/Music/Album/\(deezerId)", quiet: true)
+    }
+
+    /// Moves songs on screen to the front of the server's download queue (at most 60 keys; failures don't matter).
+    static func warmDiscover(_ keys: [String]) async {
+        _ = try? await Api.request("/Monarth/Discover/Music/Warm", method: "POST", body: ["keys": Array(keys.prefix(60))], quiet: true)
+    }
+
+    static func dismissDiscover(_ key: String) async {
+        _ = try? await Api.request("/Monarth/Discover/Music/Dismiss", method: "POST", body: ["key": key], quiet: true)
     }
 
     static func mixes() async -> MixesData? { try? await Api.get("/JellyUI/Mixes", quiet: true) }

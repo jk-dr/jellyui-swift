@@ -84,6 +84,7 @@ struct DetailScreen: View {
     @State private var first: Item?
     @State private var nextLoaded = false
     @State private var waiting = false
+    @State private var toast: (icon: String, text: String)?
 
     private var tmdbParam: String { id.hasPrefix("tmdb-") ? String(id.dropFirst(5)) : "" }
 
@@ -100,10 +101,25 @@ struct DetailScreen: View {
         Page {
             if let m = model { content(m) }
             else if let e = error { Note(e, error: true).padding(.horizontal, 12).padding(.top, 72) }
-            else { ProgressView().tint(Color.dimText).frame(maxWidth: .infinity).padding(.top, 120) }
+            else { DetailSkeleton(seed: nav.seeds[show ? .show(id) : .movie(id)]) }
+        }
+        .overlay(alignment: .bottom) {
+            if let t = toast {
+                HStack(spacing: 10) {
+                    Image(systemName: t.icon).font(.system(size: 17, weight: .semibold)).foregroundStyle(Color.pink)
+                    Text(t.text).font(.q(14)).foregroundStyle(Color(hex: 0xf2f2f2)).fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 18).padding(.vertical, 14)
+                .background(Color(hex: 0x232327), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .shadow(color: .black.opacity(0.4), radius: 12, y: 4)
+                .padding(.horizontal, 24).padding(.bottom, Insets.mini + 70)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .onTapGesture { withAnimation { toast = nil } }
+            }
         }
         .task(id: id) { if item == nil && title == nil { await load() } }
         .onChange(of: nav.play) { _, n in if n == nil && item != nil { Task { await load() } } }
+        .onReceive(NotificationCenter.default.publisher(for: .itemEdited)) { n in if n.object as? String == item?.id { Task { await load() } } }
         .task(id: model?.tmdb) { await pollDownload(model) }
         .alert("Delete “\(model?.title ?? "")”?", isPresented: $confirmDelete) {
             Button("Cancel", role: .cancel) {}
@@ -116,14 +132,16 @@ struct DetailScreen: View {
     @ViewBuilder private func content(_ m: DModel) -> some View {
         let fav = favOverride ?? m.fav
         let asked = reqSent || m.status == 2 || m.status == 3 || m.status == 4
-        // the phone page: the search bar (with the Back button) sits above; a centred poster, then the text under it
-        VStack(spacing: 0) {
-            // the top: the episode or film being watched (muted, from where it was left), else the trailer, else the poster.
-            // a tap plays from where the person was, or from the start (a show's first episode)
-            DetailHero(poster: m.poster, title: m.title, preview: preview(m), trailer: m.trailer) { heroTap(m, asked: asked) }
-            Text(m.title).font(.q(28)).foregroundStyle(Color.pink).multilineTextAlignment(.center).shadow(color: .black, radius: 4, y: 1)
-                .frame(maxWidth: .infinity).padding(.top, 16)
-            WrapCentered(spacing: 10) {
+        // the top: the episode or film being watched (muted, from where it was left), else the trailer, else the poster;
+        // edge to edge, square corners. A tap plays from where the person was, or from the start (a show's first episode)
+        DetailHero(poster: m.poster, title: m.title, preview: preview(m), trailer: m.trailer) { heroTap(m, asked: asked) }
+            .padding(.top, 34)
+
+        VStack(alignment: .leading, spacing: 0) {
+            Text(m.title).font(.qb(30)).foregroundStyle(Color.pink).heavy(1.9).multilineTextAlignment(.leading)
+                .shadow(color: .black, radius: 4, y: 1).padding(.top, 16)
+            // year, length, rating, score and the kind, all on the left
+            WrapLeading(spacing: 10) {
                 if let y = m.year { Text(y).font(.q(14)).foregroundStyle(Color.midText) }
                 if let r = m.runtime, !r.isEmpty { Text(show ? r : (Int(r).map(runtimeText) ?? r)).font(.q(14)).foregroundStyle(Color.midText) }
                 if let a = m.age { Text(a).font(.q(12)).foregroundStyle(Color.midText).padding(.horizontal, 5).overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(hex: 0x4a4a50), lineWidth: 1)) }
@@ -135,68 +153,96 @@ struct DetailScreen: View {
                 .padding(.horizontal, 8).padding(.vertical, 1).background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
             }
             .padding(.top, 8)
-            if !m.genres.isEmpty { Text(m.genres.joined(separator: " · ")).font(.q(13)).foregroundStyle(Color.dimText).multilineTextAlignment(.center).padding(.top, 8).frame(maxWidth: .infinity) }
-            if let o = m.overview ?? m.tagline { Text(o).font(.q(15)).foregroundStyle(Color(hex: 0xd4d4d4)).lineSpacing(4).padding(.top, 14).frame(maxWidth: .infinity, alignment: .leading) }
+            if !m.genres.isEmpty { Text(m.genres.joined(separator: " · ")).font(.q(13)).foregroundStyle(Color.dimText).padding(.top, 8) }
             if let d = m.director, !d.isEmpty {
-                (Text("\(m.dirLabel) ").foregroundStyle(Color.dimText) + Text(d).foregroundStyle(Color.midText)).font(.q(13)).padding(.top, 16).frame(maxWidth: .infinity, alignment: .leading)
+                (Text("\(m.dirLabel): ").foregroundStyle(Color.dimText) + Text(d).foregroundStyle(Color.midText)).font(.q(13)).padding(.top, 8)
             }
             if let t = m.tmdb, let r = PendingRequest.byTmdb[t] { RequestInfo(r: r).padding(.top, 18) }
-        }
-        .padding(.horizontal, 28).padding(.top, 72)
 
-        VStack(alignment: .leading, spacing: 0) {
-            if m.pct > 0 {
-                Text("\(m.left) min left").font(.q(14)).foregroundStyle(Color.dimText).padding(.top, 18)
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.2))
-                    GeometryReader { g in Capsule().fill(Color.pink).frame(width: g.size.width * min(1, m.pct / 100)) }
-                }.frame(height: 8).padding(.top, 6)
-            }
+            // Play, then Download (or Request), each the full width
             VStack(spacing: 10) {
-                HStack(spacing: 10) {
-                    playButton(m, asked: asked)
-                    if m.inLib, let jf = m.jf {
-                        Button {
-                            favOverride = !fav
-                            Task { await Api.setFavourite(jf, !fav) }
-                        } label: {
-                            Icon(name: "heart", size: 20, color: fav ? .pink : Color(hex: 0x8a8a90))
-                                .frame(width: 44, height: 44).background(Color.surfaceHi, in: Circle())
-                        }
-                        .buttonStyle(PressStyle())
-                        .accessibilityLabel(fav ? "Remove from favourites" : "Add to favourites")
-                        if !show { DownloadButton(id: jf) }
+                playButton(m, asked: asked)
+                // always there from the start: greyed out ("Cannot Download") when there is nothing to download
+                // (not in the library, a show with no episodes, or offline with no copy yet)
+                if show {
+                    if let nu = next ?? first {
+                        WideDownload(id: nu.id, label: "Download " + Self.epCode(nu))
+                    } else {
+                        // the episodes are still loading: the button is in place, and takes taps once it knows which one
+                        WideDownload(id: nil, label: "Download", blocked: !m.inLib || nextLoaded)
                     }
+                } else {
+                    WideDownload(id: m.inLib ? m.jf : nil, label: "Download", blocked: !m.inLib)
                 }
-                if !show, m.inLib, let jf = m.jf { DownloadStatus(id: jf).frame(maxWidth: .infinity, alignment: .leading) }
-                let extra = extras(m, fav: fav)
-                if !extra.isEmpty { ActionRow(items: extra) }
             }
-            .padding(.top, 18)
+            .padding(.top, 20)
+            // a film under way: how far, with the time left beside the bar
+            if !show, m.pct > 0 {
+                HStack(spacing: 12) {
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.2))
+                        GeometryReader { g in Capsule().fill(Color.pink).frame(width: g.size.width * min(1, m.pct / 100)) }
+                    }.frame(height: 6)
+                    Text(runtimeText(m.left) + " left").font(.qb(14)).foregroundStyle(Color(hex: 0xf2f2f2)).heavy(0.5).fixedSize()
+                }
+                .padding(.top, 14)
+            }
             let hint = hintText(m, asked: asked)
             if !hint.isEmpty || !reqErr.isEmpty {
                 Text(reqErr.isEmpty ? hint : reqErr).font(.q(14)).foregroundStyle(reqErr.isEmpty ? Color(hex: 0xa9a9a9) : Color.danger).padding(.top, 10)
             }
+
+            // the quieter actions: under a divider, no backgrounds, the words under the icons
+            Rectangle().fill(Color.white.opacity(0.1)).frame(height: 1).padding(.top, 18)
+            // a film's fit on one row; a show's (season, favourite, share, watch party, edit, delete) take two rows of three
+            let nActs = (show && m.inLib ? 1 : 0) + (m.inLib && m.jf != nil ? 1 : 0) + 2 + (session.isAdmin && m.inLib ? (m.canDelete ? 2 : 1) : 0)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: show ? min(3, nActs) : nActs), alignment: .center, spacing: 14) {
+                if show, m.inLib { SeasonDownloadAction(seriesId: m.jf) }
+                if m.inLib, let jf = m.jf {
+                    IconAction(icon: fav ? "heart.fill" : "heart", label: "Favourite", tint: fav ? .pink : Color(hex: 0xe6e6e6)) {
+                        favOverride = !fav
+                        Task { if await !Api.setFavourite(jf, !fav), favOverride == !fav { favOverride = fav } }
+                    }
+                }
+                IconAction(icon: "square.and.arrow.up", label: "Share") { soon("Sharing") }
+                IconAction(icon: "person.2", label: "Watch Party") { soon("Watch parties") }
+                if session.isAdmin, m.inLib {
+                    if let jf = m.jf { IconAction(icon: "pencil", label: "Edit") { if Net.shared.online { Editor.shared.open(jf) } else { flash("wifi.slash", "Come back online to edit") } } }
+                    if m.canDelete { IconAction(icon: "trash", label: delBusy ? "Deleting…" : "Delete", tint: Color(hex: 0xff8a8a)) { confirmDelete = true } }
+                }
+            }
+            .padding(.top, 12)
+            // no Trailer button when the title has a trailer playing at the top
+            if preview(m) == nil, DetailHero.ytId(m.trailer) == nil, let t = m.trailer, let u = URL(string: t) {
+                Btn(label: "Trailer", icon: "trailer") { UIApplication.shared.open(u) }.padding(.top, 12)
+            }
+
+            if let o = m.overview ?? m.tagline { MoreText(text: o).padding(.top, 18) }
         }
         .padding(.horizontal, 28)
 
-        if show { SeasonsView(m: m) }
-
-        if !m.cast.isEmpty || !(m.director ?? "").isEmpty {
-            let crew: [CastPerson] = ((m.director ?? "").isEmpty ? [] : [CastPerson(name: String(m.director!.split(separator: ",").first ?? ""), role: m.dirLabel == "Created by" ? "Creator" : "Director", img: nil)]) + m.cast
+        // the cast (the director is named above, not here), then a show's seasons
+        if !m.cast.isEmpty {
             Text("Cast & Crew").font(.q(20)).foregroundStyle(Color.pink).shadow(color: .black, radius: 4, y: 1)
                 .padding(.leading, 28).padding(.top, 28).frame(maxWidth: .infinity, alignment: .leading)
-            HRow(height: 150, pad: 28) { ForEach(Array(crew.enumerated()), id: \.offset) { _, c in CastCard(c: c) } }
+            HRow(height: 150, pad: 28) { ForEach(Array(m.cast.enumerated()), id: \.offset) { _, c in CastCard(c: c) } }
         }
+        if show { SeasonsView(m: m) }
     }
 
-    private func extras(_ m: DModel, fav: Bool) -> [Act] {
-        var out: [Act] = []
-        // no Trailer button when the header is already playing the trailer
-        let inHeader = preview(m) == nil && DetailHero.ytId(m.trailer) != nil
-        if !inHeader, let t = m.trailer, let u = URL(string: t) { out.append(Act(id: "trailer", icon: "trailer", label: "Trailer", action: { UIApplication.shared.open(u) })) }
-        if m.canDelete && session.isAdmin { out.append(Act(id: "del", icon: "trash", label: delBusy ? "Deleting…" : "Delete", kind: .danger, busy: delBusy, action: { confirmDelete = true })) }
-        return out
+    static func epCode(_ ep: Item) -> String {
+        "S\(ep.parentIndexNumber.map { String($0) } ?? "?") · E\(ep.indexNumber.map { String($0) } ?? "?")"
+    }
+
+    private func soon(_ what: String) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        flash("sparkles", "\(what) is coming soon")
+    }
+
+    private func flash(_ icon: String, _ text: String) {
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { toast = (icon, text) }
+        let mine = text
+        Task { try? await Task.sleep(for: .seconds(3.5)); if toast?.text == mine { withAnimation(.easeOut(duration: 0.25)) { toast = nil } } }
     }
 
     /// what the top plays muted: the episode up next when the show is under way, the film when it was started
@@ -235,10 +281,9 @@ struct DetailScreen: View {
 
     private func hintText(_ m: DModel, asked: Bool) -> String {
         if m.inLib { return "" }
-        if !show && m.canPlayNow == true { return "Not in your library yet. It starts streaming as it downloads." }
+        // (the buttons show the rest: Play when it can stream now, Requested once asked for)
         if m.hasSeerr == false { return "Sign in to Seerr once with this account to request titles." }
-        if asked { return "Requested. It will appear in your library when it is ready." }
-        return show ? "Shows are request only. Every season is requested." : "Your account can request this movie."
+        return ""
     }
 
     @ViewBuilder private func playButton(_ m: DModel, asked: Bool) -> some View {
@@ -253,7 +298,7 @@ struct DetailScreen: View {
         } else if !show, m.canPlayNow == true, let t = m.tmdb {
             Btn(label: waiting ? "Wait for download" : "Play now", icon: "play", kind: .primary) { nav.play = PlayRequest(tmdb: t) }
         } else {
-            Btn(label: asked ? "Requested" : "Request", kind: .primary, busy: reqBusy, disabled: asked || m.hasSeerr == false || m.tmdb == nil) {
+            Btn(label: asked ? "Requested" : "Request", icon: "cloudDown", kind: .primary, busy: reqBusy, disabled: asked || m.hasSeerr == false || m.tmdb == nil) {
                 Task { await request(m) }
             }
         }
@@ -294,7 +339,16 @@ struct DetailScreen: View {
                 }
                 item = it
                 if show { await loadNext(it.id) }
-            } catch { self.error = error.localizedDescription }
+            } catch {
+                // removed from the library: its own title page (from the last copy's TMDB id), where it can be streamed or
+                // requested again, instead of a dead end
+                if (error as? ApiError)?.status == 404, !redirected, let tm = Api.savedItem(id)?.providerIds?["tmdb"] {
+                    redirected = true
+                    redirectHere(show ? .show("tmdb-" + tm) : .movie("tmdb-" + tm), route, tab)
+                    return
+                }
+                self.error = error.localizedDescription
+            }
         }
     }
 
@@ -321,6 +375,7 @@ struct DetailScreen: View {
                 if ["InLibrary", "Failed", "Cancelled"].contains(st) { return }
             }
             try? await Task.sleep(nanoseconds: 5_000_000_000)
+            await Front.wait()
         }
     }
 
@@ -328,7 +383,13 @@ struct DetailScreen: View {
         guard let t = m.tmdb, let n = Int(t) else { return }
         reqBusy = true; reqErr = ""
         defer { reqBusy = false }
-        do { try await Plugin.request(show ? "tv" : "movie", n); reqSent = true } catch { reqErr = error.localizedDescription }
+        do {
+            let approved = try await Plugin.request(show ? "tv" : "movie", n) || session.isAdmin
+            reqSent = true
+            UINotificationFeedbackGenerator().notificationOccurred(approved ? .success : .warning)
+            if approved { flash("checkmark.circle.fill", show ? "Series will begin downloading" : "Movie will begin downloading") }
+            else { flash("hourglass", "An Administrator will need to manually approve your request") }
+        } catch { reqErr = error.localizedDescription; UINotificationFeedbackGenerator().notificationOccurred(.error) }
     }
 
     private func delete(_ m: DModel?) async {
@@ -340,6 +401,228 @@ struct DetailScreen: View {
 
 extension Session {
     var isAdmin: Bool { UserDefaults.standard.bool(forKey: "admin") }
+}
+
+/// Items wrap onto new lines, each line from the left.
+struct WrapLeading: Layout {
+    var spacing: CGFloat = 8
+    var line: CGFloat = 6
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let w = proposal.width ?? .infinity
+        var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0, maxW: CGFloat = 0
+        for v in subviews {
+            let s = v.sizeThatFits(.unspecified)
+            if x > 0 && x + s.width > w { y += rowH + line; x = 0; rowH = 0 }
+            x += s.width + spacing; rowH = max(rowH, s.height); maxW = max(maxW, x - spacing)
+        }
+        return CGSize(width: proposal.width ?? maxW, height: y + rowH)
+    }
+    func placeSubviews(in b: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var rows: [[(LayoutSubview, CGSize)]] = [[]]
+        var x: CGFloat = 0
+        for v in subviews {
+            let s = v.sizeThatFits(.unspecified)
+            if x > 0 && x + s.width > b.width { rows.append([]); x = 0 }
+            rows[rows.count - 1].append((v, s)); x += s.width + spacing
+        }
+        var y = b.minY
+        for r in rows {
+            let h = r.map(\.1.height).max() ?? 0
+            var x = b.minX
+            for (v, s) in r { v.place(at: CGPoint(x: x, y: y + (h - s.height) / 2), proposal: ProposedViewSize(s)); x += s.width + spacing }
+            y += h + line
+        }
+    }
+}
+
+/// A full-width download button: the words, and the download's progress as a bar along its bottom edge.
+struct WideDownload: View {
+    let id: String?
+    let label: String
+    var blocked = false
+    private let store = VideoDownloads.shared
+    @State private var ask = false
+    var body: some View {
+        let e = id.flatMap { store.entry($0) }
+        // nothing to download: a greyed-out button that says so; offline, only a download already made is shown
+        if blocked || (e == nil && id != nil && !Net.shared.online) {
+            HStack(spacing: 8) {
+                Image(systemName: "xmark.circle").font(.system(size: 16, weight: .semibold))
+                Text("Cannot Download").font(.q(16)).lineLimit(1)
+            }
+            .foregroundStyle(Color(hex: 0xf2f2f2).opacity(0.4))
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(Color.surfaceHi.opacity(0.5), in: Capsule())
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isStaticText)
+        } else {
+            button(e)
+        }
+    }
+
+    private func button(_ e: DLItem?) -> some View {
+        Button {
+            guard let id else { return } // the episode isn't known yet
+            switch e?.state {
+            case nil: store.start(id); UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            case .failed: store.retry(id)
+            default: ask = true
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: e?.state == .done ? "checkmark.circle" : (e?.state == .failed ? "arrow.clockwise" : "arrow.down.to.line"))
+                    .font(.system(size: 16, weight: .semibold))
+                Text(text(e)).font(.q(16)).lineLimit(1).monospacedDigit()
+            }
+            .foregroundStyle(e?.state == .failed ? Color.danger : Color(hex: 0xf2f2f2))
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(Color.surfaceHi)
+            .overlay(alignment: .bottomLeading) {
+                if let e, e.state != .done, e.state != .failed {
+                    GeometryReader { g in Rectangle().fill(Color.pink).frame(width: g.size.width * max(0.02, e.progress)) }
+                        .frame(height: 3).animation(.linear(duration: 0.5), value: e.progress)
+                }
+            }
+            .clipShape(Capsule())
+        }
+        .buttonStyle(PressStyle())
+        .confirmationDialog(e?.state == .done ? "Remove this download?" : "Stop this download?", isPresented: $ask, titleVisibility: .visible) {
+            Button(e?.state == .done ? "Remove download" : "Stop download", role: .destructive) { if let id { store.remove(id) } }
+        }
+    }
+    private func text(_ e: DLItem?) -> String {
+        switch e?.state {
+        case nil: label
+        case .queued: "Preparing…"
+        case .downloading: e!.bytes == 0 ? "Starting…" : "Downloading \(Int((e!.progress * 100).rounded(.down)))%"
+        case .failed: "Download failed, try again"
+        case .done: "Downloaded"
+        }
+    }
+}
+
+/// One of the quiet actions under the divider: an icon with its word under it, no background.
+struct IconAction: View {
+    let icon: String
+    let label: String
+    var tint: Color = Color(hex: 0xe6e6e6)
+    var action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: icon).font(.system(size: 20, weight: .regular)).frame(height: 24)
+                Text(label).font(.q(11)).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(tint).frame(maxWidth: .infinity).padding(.vertical, 6).contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle())
+    }
+}
+
+/// "Download Season": every episode of the season that is up next (or the first), as one of the quiet actions.
+struct SeasonDownloadAction: View {
+    let seriesId: String?
+    @State private var ids: [String] = []
+    @State private var season = ""
+    @State private var removeAsk = false
+    private let store = VideoDownloads.shared
+    var body: some View {
+        let have = ids.filter { store.entry($0) != nil }
+        let done = ids.filter { store.entry($0)?.done == true }
+        let all = !ids.isEmpty && have.count == ids.count
+        let finished = all && done.count == ids.count
+        Button {
+            if finished { removeAsk = true } else if !ids.isEmpty { store.start(ids); UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+        } label: {
+            VStack(spacing: 6) {
+                ZStack(alignment: .bottom) {
+                    Image(systemName: finished ? "checkmark.circle" : "arrow.down.to.line").font(.system(size: 20)).frame(height: 24)
+                    if all && !finished {
+                        Capsule().fill(Color.white.opacity(0.2)).frame(width: 22, height: 2.5)
+                            .overlay(alignment: .leading) { Capsule().fill(Color.pink).frame(width: 22 * CGFloat(done.count) / CGFloat(max(1, ids.count)), height: 2.5) }
+                            .offset(y: 5)
+                    }
+                }
+                Text(all && !finished ? "\(done.count) of \(ids.count)" : (season.isEmpty ? "Season" : season)).font(.q(11)).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(finished ? Color.pink : Color(hex: 0xe6e6e6)).frame(maxWidth: .infinity).padding(.vertical, 6).contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle())
+        .opacity(ids.isEmpty ? 0.4 : 1)
+        .accessibilityLabel("Download \(season.isEmpty ? "season" : season)")
+        .confirmationDialog("Remove this season's downloads?", isPresented: $removeAsk, titleVisibility: .visible) {
+            Button("Remove \(ids.count) episodes", role: .destructive) { ids.forEach(store.remove) }
+        }
+        .task(id: seriesId) {
+            guard let sid = seriesId else { return }
+            let nu: ItemsResult? = try? await Api.get("/Shows/NextUp", ["userId": Api.uid, "seriesId": sid, "limit": 1])
+            let seasons = (try? await Api.seasons(sid)) ?? []
+            guard let s = seasons.first(where: { $0.id == nu?.items.first?.seasonId }) ?? seasons.first else { return }
+            season = s.indexNumber.map { "Season \($0)" } ?? s.title
+            ids = ((try? await Api.episodes(sid, season: s.id)) ?? []).map(\.id)
+        }
+    }
+}
+
+/// A long description: ten lines, then "...more" to show the rest.
+struct MoreText: View {
+    let text: String
+    var lines = 10
+    @State private var open = false
+    @State private var cut = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(text).font(.q(15)).foregroundStyle(Color(hex: 0xd4d4d4)).lineSpacing(4)
+                .lineLimit(open ? nil : lines)
+                .background {
+                    // the full text, unseen, to tell whether ten lines cut it short
+                    ViewThatFits(in: .vertical) {
+                        Text(text).font(.q(15)).lineSpacing(4).hidden().onAppear { cut = false }
+                        Color.clear.onAppear { cut = true }
+                    }
+                }
+            if cut && !open {
+                Button { withAnimation(.easeOut(duration: 0.25)) { open = true } } label: {
+                    Text("...more").font(.qb(15)).foregroundStyle(Color.pink).heavy(0.4)
+                }.buttonStyle(.plain)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// The shape of a title's page while it loads.
+struct DetailSkeleton: View {
+    /// the tile's name and poster, when the page was opened from one: shown at once, in their places
+    var seed: Nav.Seed?
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let p = seed?.img {
+                // the poster as the page's header will show it: its colours blurred behind, the poster in the middle
+                ZStack {
+                    Pic_(p, radius: 0).blur(radius: 30).overlay(Color.black.opacity(0.35))
+                    Pic_(p, radius: 6, fit: .fit).padding(.vertical, 14)
+                }
+                .frame(maxWidth: .infinity).frame(height: UIScreen.main.bounds.width * 9 / 16).clipped().padding(.top, 34)
+            } else {
+                Skeleton(height: UIScreen.main.bounds.width * 9 / 16, radius: 0).padding(.top, 34)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                if let t = seed?.title {
+                    Text(t).font(.qb(30)).foregroundStyle(Color.pink).heavy(1.9).shadow(color: .black, radius: 4, y: 1).padding(.top, 16)
+                } else {
+                    Skeleton(width: 240, height: 30, radius: 8).padding(.top, 18)
+                }
+                Skeleton(width: 200, height: 14, radius: 5).padding(.top, 12)
+                Skeleton(width: 150, height: 12, radius: 5).padding(.top, 10)
+                Skeleton(height: 44, radius: 22).padding(.top, 22)
+                Skeleton(height: 44, radius: 22).padding(.top, 10)
+                HStack(spacing: 0) { ForEach(0..<4, id: \.self) { _ in Skeleton(width: 40, height: 40, radius: 10).frame(maxWidth: .infinity) } }.padding(.top, 30)
+                VStack(alignment: .leading, spacing: 8) { ForEach(0..<4, id: \.self) { i in Skeleton(width: i == 3 ? 180 : nil, height: 13, radius: 5) } }.padding(.top, 24)
+            }
+            .padding(.horizontal, 28)
+        }
+    }
 }
 
 /// Items wrap onto new lines and each line is centred (the web's flex-wrap + justify centre).
@@ -411,10 +694,8 @@ struct SeasonsView: View {
     @State private var picked: Int?
     @State private var eps: [Ep] = []
     @State private var loading = true
-    @State private var open = false
     @State private var startIdx = 0
     @State private var err: String?
-    @State private var removeSeasonAsk = false
 
     private var lib: Bool { m.inLib && m.jf != nil }
 
@@ -423,16 +704,21 @@ struct SeasonsView: View {
         VStack(alignment: .leading, spacing: 0) {
             if !seasons.isEmpty {
                 HStack(spacing: 12) {
-                    Button { open = true } label: {
+                    // the system's own menu to pick a season
+                    Menu {
+                        Picker("Season", selection: Binding(get: { cur }, set: { picked = $0 })) {
+                            ForEach(Array(seasons.enumerated()), id: \.offset) { i, s in Text(s.name).tag(i) }
+                        }
+                    } label: {
                         HStack(spacing: 4) {
                             Text(seasons.indices.contains(cur) ? seasons[cur].name : "").font(.q(15)).foregroundStyle(Color.pink)
                             Icon(name: "chevronDown", size: 20, color: .pink)
                         }
                         .padding(.leading, 16).padding(.trailing, 10).frame(height: 40)
                         .background(Color.surfaceHi, in: Capsule())
-                    }.buttonStyle(.plain)
+                    }
+                    .menuOrder(.fixed)
                     Spacer(minLength: 0)
-                    if lib, !loading, !eps.isEmpty { seasonDownload }
                 }
                 .padding(.top, 26).padding(.horizontal, 28).padding(.bottom, 12)
                 if loading {
@@ -453,42 +739,9 @@ struct SeasonsView: View {
         }
         .task { await loadSeasons() }
         .task(id: cur + (seasons.count << 8)) { await loadEpisodes(cur) }
-        .sheet(isPresented: $open) {
-            ScrollView {
-                VStack(spacing: 0) {
-                    ForEach(Array(seasons.enumerated()), id: \.offset) { i, s in
-                        Button { picked = i; open = false } label: {
-                            Text(s.name).font(.q(16)).foregroundStyle(i == cur ? Color.pink : Color.pink.opacity(0.9))
-                                .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 14).padding(.horizontal, 24)
-                                .background(i == cur ? Color.white.opacity(0.1) : .clear)
-                        }.buttonStyle(.plain)
-                    }
-                }
-            }
-            .presentationDetents([.medium]).presentationBackground(Color(hex: 0x121214))
-        }
-    }
-
-    /// Downloads every episode of the season shown (or removes them all once they are on the phone).
-    private var seasonDownload: some View {
-        let ids = eps.compactMap(\.jf)
-        let store = VideoDownloads.shared
-        let have = ids.filter { store.entry($0) != nil }
-        let done = ids.filter { store.entry($0)?.done == true }
-        let all = !ids.isEmpty && have.count == ids.count
-        return Button {
-            if all && done.count == ids.count { removeSeasonAsk = true } else { store.start(ids) }
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: all ? (done.count == ids.count ? "checkmark" : "arrow.down") : "arrow.down").font(.system(size: 13, weight: .semibold))
-                Text(all ? (done.count == ids.count ? "Downloaded" : "\(done.count) of \(ids.count)") : "Download season").font(.q(14))
-            }
-            .foregroundStyle(all ? Color.pink : Color(hex: 0xd4d4d4))
-            .padding(.horizontal, 14).frame(height: 40).background(Color.surfaceHi, in: Capsule())
-        }
-        .buttonStyle(PressStyle())
-        .confirmationDialog("Remove this season's downloads?", isPresented: $removeSeasonAsk, titleVisibility: .visible) {
-            Button("Remove \(ids.count) episodes", role: .destructive) { ids.forEach(store.remove) }
+        // an episode was edited: the rows are asked for again, staying up meanwhile
+        .onReceive(NotificationCenter.default.publisher(for: .itemEdited)) { n in
+            if let id = n.object as? String, eps.contains(where: { $0.jf == id }) { Task { await loadEpisodes(cur, quiet: true) } }
         }
     }
 
@@ -505,10 +758,11 @@ struct SeasonsView: View {
         if seasons.isEmpty { loading = false }
     }
 
-    private func loadEpisodes(_ cur: Int) async {
+    private func loadEpisodes(_ cur: Int, quiet: Bool = false) async {
         guard seasons.indices.contains(cur) else { return }
         let s = seasons[cur]
-        loading = true; err = nil
+        if !quiet { loading = true }
+        err = nil
         // a cancelled load (the season changed) must not clear the state the new load is setting
         defer { if !Task.isCancelled { loading = false } }
         if lib, let jf = m.jf {
@@ -540,44 +794,63 @@ struct EpisodeRow: View {
     var download = false
     var onTap: () -> Void
     var body: some View {
-        HStack(spacing: 4) {
-            row
-            if download, let id = ep.jf { DownloadButton(id: id, size: 34).padding(.trailing, 4) }
-        }
-    }
-    private var row: some View {
-        Button(action: onTap) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
-                ZStack {
-                    Color(hex: 0x18181c)
-                    // not on the server: the still in grey, with a "can't play" mark where the play button would be
-                    if let u = ep.img { Pic_(u, radius: 0).grayscale(ep.jf == nil ? 1 : 0).opacity(ep.jf == nil ? 0.45 : 1) }
-                    if ep.jf != nil {
-                        Icon(name: "play", size: 22, color: .white).frame(width: 34, height: 34).background(Color.black.opacity(0.55), in: Circle())
-                    } else {
-                        Image(systemName: "nosign").font(.system(size: 17, weight: .semibold)).foregroundStyle(Color(hex: 0xb0b0b6))
-                            .frame(width: 34, height: 34).background(Color.black.opacity(0.55), in: Circle())
+                Button(action: onTap) {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            Color(hex: 0x18181c)
+                            // not on the server: the still in grey, with a "can't play" mark where the play button would be
+                            if let u = ep.img { Pic_(u, radius: 0).grayscale(ep.jf == nil ? 1 : 0).opacity(ep.jf == nil ? 0.45 : 1) }
+                            if ep.jf != nil {
+                                Icon(name: "play", size: 22, color: .white).frame(width: 34, height: 34).background(Color.black.opacity(0.55), in: Circle())
+                            } else {
+                                Image(systemName: "nosign").font(.system(size: 17, weight: .semibold)).foregroundStyle(Color(hex: 0xb0b0b6))
+                                    .frame(width: 34, height: 34).background(Color.black.opacity(0.55), in: Circle())
+                            }
+                        }
+                        .frame(width: 128, height: 72).clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(alignment: .bottom) {
+                            if ep.pct > 0 {
+                                // the part already watched, along the still's bottom edge
+                                GeometryReader { g in
+                                    ZStack(alignment: .leading) {
+                                        Rectangle().fill(Color.black.opacity(0.5))
+                                        Rectangle().fill(Color.pink).frame(width: g.size.width * min(1, ep.pct / 100))
+                                    }
+                                }.frame(height: 4).clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 8, bottomTrailingRadius: 8, style: .continuous))
+                            }
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("\(ep.n.map { "\($0). " } ?? "")\(ep.name)").font(.q(15)).foregroundStyle(ep.jf == nil ? Color(hex: 0x7a7a80) : Color(hex: 0xe6e6e6)).lineLimit(2)
+                            // the episode's length where the description used to be
+                            if let m = ep.min, m > 0 { Text(m >= 60 ? "\(m / 60)h \(m % 60)m" : "\(m)m").font(.q(12)).foregroundStyle(Color.dimText) }
+                            if download, let id = ep.jf { DownloadStatus(id: id) }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressStyle()).disabled(ep.jf == nil)
+                .accessibilityHint(ep.jf == nil ? "Not on the server" : "")
+                if download, let id = ep.jf {
+                    VStack(spacing: 4) {
+                        DownloadButton(id: id, size: 34)
+                        if Session.shared.isAdmin, Net.shared.online {
+                            Button { Editor.shared.open(id) } label: {
+                                Image(systemName: "pencil").font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.midText).frame(width: 34, height: 34).contentShape(Rectangle())
+                            }.buttonStyle(PressStyle()).accessibilityLabel("Edit episode")
+                        }
                     }
                 }
-                .frame(width: 112, height: 63).clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("\(ep.n.map { "\($0). " } ?? "")\(ep.name)").font(.q(15)).foregroundStyle(ep.jf == nil ? Color(hex: 0x7a7a80) : Color(hex: 0xe6e6e6)).lineLimit(1)
-                    Text(ep.overview ?? "").font(.q(12)).foregroundStyle(Color.dimText).lineLimit(2).padding(.top, 4)
-                    if download, let id = ep.jf { DownloadStatus(id: id).padding(.top, 3) }
-                    if ep.pct > 0 {
-                        // the whole length of the episode, with the part already watched filled, so what is left shows
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.white.opacity(0.22))
-                            GeometryReader { g in Capsule().fill(Color.pink).frame(width: g.size.width * min(1, ep.pct / 100)) }
-                        }.frame(height: 3).padding(.top, 6)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(8).padding(.bottom, 4)
+            // the description under the still
+            if let o = ep.overview, !o.isEmpty {
+                Text(o).font(.q(13)).foregroundStyle(Color.dimText).lineSpacing(2).lineLimit(4).padding(.top, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
-        .buttonStyle(PressStyle()).disabled(ep.jf == nil)
-        .accessibilityHint(ep.jf == nil ? "Not on the server" : "")
+        .padding(8).padding(.bottom, 8)
     }
 }
 
@@ -651,19 +924,17 @@ private struct DetailHero: View {
             // the poster's colours, blurred, while the video loads (and behind a trailer's letterbox)
             if let p = poster { Pic_(p, radius: 0).blur(radius: 30).overlay(Color.black.opacity(0.35)) } else { Color(hex: 0x181818) }
             if let p = preview { ItemPreview(id: p.id, start: p.start).id(p.id) }
-            else if let y = ytId { TrailerPreview(id: y).allowsHitTesting(false) }
+            else if let y = ytId {
+                // the poster stays under the trailer: a trailer YouTube refuses, or one slow to start, still shows a picture
+                if let p = poster { Pic_(p, radius: 6, fit: .fit).padding(.vertical, 14) }
+                TrailerPreview(id: y).allowsHitTesting(false)
+            }
             else if let p = poster { Pic_(p, radius: 6, fit: .fit).padding(.vertical, 14) }
             else { Text(String(title.prefix(1))).font(.q(44)).foregroundStyle(Color(hex: 0x6a6a70)) }
         }
-        // the play mark sits in the bottom left corner, out of the picture's way
-        .overlay(alignment: .bottomLeading) {
-            Image(systemName: "play.fill").font(.system(size: 15)).foregroundStyle(.white)
-                .frame(width: 38, height: 38).background(.black.opacity(0.5), in: Circle())
-                .padding(12)
-        }
         .frame(maxWidth: .infinity).aspectRatio(16 / 9, contentMode: .fit)
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .clipped()
+        .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel("Play \(title)")
@@ -758,6 +1029,7 @@ private struct TrailerWeb: UIViewRepresentable {
             playerVars: { autoplay: 1, mute: 1, controls: 0, playsinline: 1, rel: 0, modestbranding: 1, iv_load_policy: 3,
                           cc_load_policy: 0, disablekb: 1, fs: 0, showinfo: 0, origin: location.origin },
             events: {
+              onError: function () { say(false) },
               onReady: function (e) { e.target.mute(); try { e.target.unloadModule('captions'); e.target.unloadModule('cc') } catch (x) {} e.target.playVideo() },
               onStateChange: function (e) {
                 clearTimeout(t)

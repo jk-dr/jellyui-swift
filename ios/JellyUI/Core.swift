@@ -93,10 +93,16 @@ struct Person: Codable, Hashable {
 }
 
 struct Trailer: Codable, Hashable { var url: String? }
+struct ChapterInfo: Codable, Hashable { var name: String?; var startPositionTicks: Int64? }
+/// one size of an item's scrubbing pictures: sheets of tileWidth x tileHeight stills, one still every `interval` ms
+struct TrickInfo: Codable, Hashable { var width: Int?; var height: Int?; var tileWidth: Int?; var tileHeight: Int?; var thumbnailCount: Int?; var interval: Int? }
 struct SourceStub: Codable, Hashable { var id: String? }
 
 struct Item: Codable, Identifiable, Hashable {
     var id: String
+    /// the app's own: a picture to show instead of the server's (a Discover song's catalogue cover; the server's is a video still
+    /// until it files the song). Kept in the saved queue; never sent by the server.
+    var cover: String?
     var name: String?
     var type: String?
     var mediaType: String?
@@ -127,6 +133,8 @@ struct Item: Codable, Identifiable, Hashable {
     var primaryImageTag: String?
     var itemId: String?
     var people: [Person]?
+    var chapters: [ChapterInfo]?
+    var trickplay: [String: [String: TrickInfo]]? // by file, then by width
     var providerIds: [String: String]?
     var canDelete: Bool?
     var remoteTrailers: [Trailer]?
@@ -136,6 +144,7 @@ struct Item: Codable, Identifiable, Hashable {
     var currentProgram: Program?
     var premiereDate: String?
     var dateCreated: String?
+    var path: String?
 
     var seconds: Double { Double(runTimeTicks ?? 0) / 10_000_000 }
     var title: String { name ?? "" }
@@ -187,8 +196,17 @@ struct ApiError: LocalizedError {
 enum Api {
     static let session: URLSession = {
         let c = URLSessionConfiguration.default
-        c.urlCache = URLCache(memoryCapacity: 50_000_000, diskCapacity: 400_000_000)
+        // small: the answers and pictures are kept by the app itself (Disk), so a big cache here held everything twice
+        c.urlCache = URLCache(memoryCapacity: 8_000_000, diskCapacity: 40_000_000)
         c.requestCachePolicy = .useProtocolCachePolicy
+        c.timeoutIntervalForRequest = 30
+        return URLSession(configuration: c)
+    }()
+
+    /// for pictures: nothing kept by the system, they are saved in Disk.pics
+    static let pictures: URLSession = {
+        let c = URLSessionConfiguration.default
+        c.urlCache = nil
         c.timeoutIntervalForRequest = 30
         return URLSession(configuration: c)
     }()
@@ -353,14 +371,21 @@ enum Api {
     /// One item's full details. Not /Users/{id}/Items/{id}: that one always counts every song under an album or artist
     /// (RecursiveItemCount, nothing here reads it), which takes this server 3 to 7 seconds. The list address with the fields
     /// named answers the same in a tenth of a second.
-    static let itemFields = "Overview,Genres,People,MediaSources,MediaStreams,Studios,Taglines,ProviderIds,RemoteTrailers,ChildCount,DateCreated,PremiereDate,Chapters,ExternalUrls,CanDelete,AlbumArtist,Path,PrimaryImageAspectRatio"
+    static let itemFields = "Overview,Genres,People,MediaSources,MediaStreams,Studios,Taglines,ProviderIds,RemoteTrailers,ChildCount,DateCreated,PremiereDate,Chapters,Trickplay,ExternalUrls,CanDelete,AlbumArtist,Path,PrimaryImageAspectRatio"
     static func item(_ id: String) async throws -> Item {
         let r: ItemsResult = try await get("/Items", itemQuery(id))
-        guard let it = r.items.first else { throw ApiError(status: 404, message: "That item isn't on the server any more.") }
+        guard let it = r.items.first else { throw ApiError(status: 404, message: "Removed from the library") }
         return it
     }
     static func itemQuery(_ id: String) -> [String: Any?] { ["userId": uid, "Ids": id, "Fields": itemFields] }
     /// the details saved from the last time this item was opened (nil if never)
+    /// A song's details as the server has them now (asked fresh, for a Discover song the server just filed).
+    static func freshSong(_ id: String) async -> Item? {
+        let r: ItemsResult? = try? await get("/Items", ["userId": uid, "Ids": id, "Fields": "AlbumArtist,RunTimeTicks,PrimaryImageAspectRatio,Genres", "EnableUserData": true], quiet: true)
+        guard let it = r?.items.first, !it.title.isEmpty else { return nil }
+        return it
+    }
+
     static func savedItem(_ id: String) -> Item? { (saved("/Items", itemQuery(id)) as ItemsResult?)?.items.first }
     static func children(_ id: String) async throws -> [Item] {
         try await items(["ParentId": id, "SortBy": "ParentIndexNumber,IndexNumber,SortName", "Fields": "RunTimeTicks,AlbumArtist"])
@@ -383,8 +408,35 @@ enum Api {
     static func search(_ text: String) async throws -> [Item] {
         try await items(["searchTerm": text, "Recursive": true, "Limit": 40, "IncludeItemTypes": "Movie,Series,MusicAlbum,Audio,Playlist,MusicArtist", "EnableImageTypes": "Primary"])
     }
-    static func setFavourite(_ id: String, _ on: Bool) async {
-        _ = try? await request("/Users/\(uid)/FavoriteItems/\(id)", method: on ? "POST" : "DELETE")
+    /// False when it didn't reach the server (the person is told; the caller puts the heart back).
+    @discardableResult
+    static func setFavourite(_ id: String, _ on: Bool) async -> Bool {
+        await saved(on ? "Couldn’t add the favourite" : "Couldn’t remove the favourite") {
+            _ = try await request("/Users/\(uid)/FavoriteItems/\(id)", method: on ? "POST" : "DELETE")
+        }
+    }
+
+    @discardableResult
+    static func addToPlaylist(_ pid: String, _ ids: [String]) async -> Bool {
+        await saved("Couldn’t add to the playlist") {
+            _ = try await request("/Playlists/\(pid)/Items", query: ["ids": ids.joined(separator: ","), "userId": uid], method: "POST")
+        }
+    }
+
+    @discardableResult
+    static func createPlaylist(_ name: String, _ ids: [String]) async -> Bool {
+        await saved("Couldn’t make the playlist") {
+            _ = try await request("/Playlists", method: "POST", body: ["Name": name, "Ids": ids, "UserId": uid, "MediaType": "Audio"])
+        }
+    }
+
+    /// Runs a change the person made; if it fails they are told, instead of it looking saved.
+    private static func saved(_ title: String, _ f: () async throws -> Void) async -> Bool {
+        do { try await f(); return true } catch {
+            let msg = !Net.shared.online || error is URLError ? "The server can’t be reached. Try again when you’re back online." : ((error as? ApiError)?.message ?? error.localizedDescription)
+            await MainActor.run { Confirm.shared.ask(Notice(title: title, message: msg)) }
+            return false
+        }
     }
 
     // JellyUI plugin (every call optional)
@@ -427,6 +479,7 @@ enum Pic {
     }
 
     static func poster(_ it: Item, h: Int = 450) -> URL? {
+        if let c = it.cover, let u = URL(string: c) { return u }
         // a song's own picture first (many singles in an album have their own); the album's when it has none
         if let t = it.imageTag("Primary") { return img(it.id, "Primary", h: h, tag: t) }
         if let t = it.primaryImageTag { return img(it.itemId ?? it.id, "Primary", h: h, tag: t) }
@@ -447,6 +500,7 @@ enum Pic {
     static func thumb(_ it: Item, _ px: Int = 132) -> URL? { square(it, px) }
 
     static func square(_ it: Item, _ px: Int) -> URL? {
+        if let c = it.cover, let u = URL(string: c) { return u } // already square, at one size
         guard let u = poster(it, h: px) else { return nil }
         return URL(string: u.absoluteString + "&fillWidth=\(px)&fillHeight=\(px)")
     }
@@ -459,8 +513,25 @@ final class ImageStore {
     private let mem = NSCache<NSURL, UIImage>()
     private var loading: [URL: Task<UIImage?, Never>] = [:]
     private let lock = NSLock()
+    private var absent: Set<URL> = []
 
-    init() { mem.totalCostLimit = 120 * 1_048_576 }
+    /// the server answered, but has no picture there (as opposed to not being reached)
+    func isAbsent(_ url: URL) -> Bool { lock.lock(); defer { lock.unlock() }; return absent.contains(url) }
+    private func setAbsent(_ url: URL, _ on: Bool) { lock.lock(); if on { absent.insert(url) } else { absent.remove(url) }; lock.unlock() }
+
+    private static let limit = 120 * 1_048_576
+
+    init() {
+        mem.totalCostLimit = Self.limit
+        let nc = NotificationCenter.default
+        // decoded pictures are let go when the phone runs short, and mostly when the app is put away: they come back from Disk
+        nc.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [mem] _ in
+            mem.removeAllObjects()
+            DebugLog.log("app", "memory warning")
+        }
+        nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [mem] _ in mem.totalCostLimit = 30 * 1_048_576 }
+        nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [mem] _ in mem.totalCostLimit = Self.limit }
+    }
 
     func cached(_ url: URL) -> UIImage? { mem.object(forKey: url as NSURL) }
 
@@ -483,9 +554,13 @@ final class ImageStore {
                 Disk.touch(Disk.pics, url)
             } else {
                 var r = URLRequest(url: url)
-                r.cachePolicy = .returnCacheDataElseLoad
-                r.setValue(Session.shared.authHeader(), forHTTPHeaderField: "Authorization")
-                guard let (d, resp) = try? await Api.session.data(for: r), let i = UIImage(data: d) else { return nil }
+                // the sign-in token goes only to the person's own server, never to a picture host elsewhere (Deezer, Apple, TMDB)
+                if url.host == URLComponents(string: Session.shared.server)?.host {
+                    r.setValue(Session.shared.authHeader(), forHTTPHeaderField: "Authorization")
+                }
+                guard let (d, resp) = try? await Api.pictures.data(for: r) else { self.setAbsent(url, false); return nil }
+                guard let i = UIImage(data: d) else { self.setAbsent(url, true); return nil }
+                self.setAbsent(url, false)
                 if ((resp as? HTTPURLResponse)?.statusCode ?? 200) < 300 { Disk.write(Disk.pics, url, d) }
                 raw = i
             }
@@ -505,15 +580,49 @@ final class ImageStore {
     }
 }
 
+/// A picture that has not loaded yet: the no-network mark with a light sweeping across it.
+struct PicRetryMark: View {
+    @State private var phase: CGFloat = 0
+    var body: some View {
+        Image(systemName: "wifi.slash").resizable().scaledToFit().foregroundStyle(Color.white.opacity(0.18))
+            .overlay {
+                GeometryReader { g in
+                    LinearGradient(colors: [.white.opacity(0), .white.opacity(0.6), .white.opacity(0)], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: g.size.width * 0.6).offset(x: -g.size.width * 0.6 + phase * g.size.width * 1.6)
+                }
+                .mask(Image(systemName: "wifi.slash").resizable().scaledToFit())
+            }
+            .onAppear { withAnimation(.linear(duration: 1.4).repeatForever(autoreverses: false)) { phase = 1 } }
+            .accessibilityLabel("Picture not loaded")
+    }
+}
+
 struct Pic_: View {
     let url: URL?
     var radius: CGFloat = 8
     var fit: ContentMode = .fill
+    /// a smaller copy of the same picture, shown (when it is in memory) until this one is in
+    var low: URL?
+    /// for a picture that moves about while it may still be loading (the player's cover): the picture is always in the layout, a
+    /// clear square until it is in. Put in only once loaded, one that came in mid-move took its end place and size at once and was
+    /// cut by the moving frame.
+    var steady = false
+    private static let blank = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).image { _ in }
+    /// cut to a square, so the shape in the layout never changes as pictures come and go
+    private static func square(_ i: UIImage) -> UIImage {
+        guard let c = i.cgImage, abs(c.width - c.height) > 2 else { return i }
+        let n = min(c.width, c.height)
+        return c.cropping(to: CGRect(x: (c.width - n) / 2, y: (c.height - n) / 2, width: n, height: n)).map { UIImage(cgImage: $0) } ?? i
+    }
     @State private var image: UIImage?
     @State private var lastPath: String?
+    @State private var failed = false
+    @State private var retryNow = 0
 
-    init(_ url: URL?, radius: CGFloat = 8, fit: ContentMode = .fill) {
+    init(_ url: URL?, radius: CGFloat = 8, fit: ContentMode = .fill, low: URL? = nil, steady: Bool = false) {
         self.url = url
+        self.steady = steady
+        self.low = low
         self.radius = radius
         self.fit = fit
         let c = url.flatMap { ImageStore.shared.cached($0) }
@@ -525,29 +634,59 @@ struct Pic_: View {
         // a fitted picture (a logo) shows the tile under it; a filled one keeps the dark backing while it loads
         (fit == .fit ? Color.clear : Theme.surface)
             .overlay {
-                if let image {
+                if steady {
+                    let i = image ?? low.flatMap { ImageStore.shared.cached($0) }
+                    Image(uiImage: i.map(Self.square) ?? Self.blank).resizable().aspectRatio(contentMode: .fill).opacity(i == nil ? 0 : 1)
+                }
+            }
+            .overlay {
+                if let image = image ?? low.flatMap({ ImageStore.shared.cached($0) }) {
+                    if !steady {
                     Image(uiImage: image).resizable().aspectRatio(contentMode: fit).transition(.opacity)
+                    }
+                } else if failed, let url, ImageStore.shared.isAbsent(url) {
+                    // there is no picture (a song without art): a plain note, not the no-network mark
+                    GeometryReader { g in
+                        Image(systemName: url.query?.contains("fillWidth") == true ? "music.note" : "photo").resizable().scaledToFit()
+                            .foregroundStyle(Color.white.opacity(0.22)).frame(width: min(90, g.size.width * 0.36), height: min(90, g.size.width * 0.36))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .transition(.opacity).accessibilityHidden(true)
+                } else if failed {
+                    // it didn't come: a no-network mark, shimmering while it is tried again
+                    GeometryReader { g in
+                        PicRetryMark().frame(width: min(40, g.size.width * 0.3), height: min(40, g.size.width * 0.3))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .transition(.opacity)
                 }
             }
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-        .task(id: url) {
+        // back online: try a missing picture again at once
+        .onChange(of: Net.shared.online) { _, on in if on && image == nil && failed { retryNow += 1 } }
+        .task(id: "\(url?.absoluteString ?? "")#\(retryNow)") {
             guard let url else { image = nil; return }
             if let c = ImageStore.shared.cached(url) { image = c; lastPath = url.path; return }
             // another item's picture must not stay up while this one loads; the same item's (its address only gained a
             // new version tag, as when saved data is replaced by fresh) stays until the new one is in
-            if url.path != lastPath { image = nil }
+            if url.path != lastPath { image = nil; failed = false }
             // a picture that fails (the server makes mix and playlist covers on request, and can miss one) is asked
             // for again, a few times, instead of leaving the tile blank until the page is refreshed
-            for wait in [0.0, 1.0, 3.0, 8.0, 20.0] {
-                if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1e9)) }
+            // after the quick tries it keeps going, every 30 s, for as long as the tile is on screen
+            var n = 0
+            while !Task.isCancelled {
+                let wait: Double = [0, 1, 3, 8, 20][min(n, 4)] + (n > 4 ? 10 : 0)
+                if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1e9)); await Front.wait() }
                 // a load overtaken by a newer url (the task was cancelled) must not overwrite it
                 guard !Task.isCancelled else { return }
                 if let i = await ImageStore.shared.load(url) {
                     guard !Task.isCancelled else { return }
-                    withAnimation(.easeOut(duration: 0.2)) { image = i }
+                    withAnimation(.easeOut(duration: 0.2)) { image = i; failed = false }
                     lastPath = url.path
                     return
                 }
+                if n == 0 { withAnimation(.easeOut(duration: 0.2)) { failed = true } }
+                n += 1
             }
         }
     }

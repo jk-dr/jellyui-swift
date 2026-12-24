@@ -27,6 +27,9 @@ enum Tour {
         case "music": nav.root(.music)
         case "live": nav.root(.live)
         case "settings": nav.tab = .settings
+        case let x where x.hasPrefix("settings-"): // one of its pages
+            nav.tab = .settings
+            if let p = SettingsPage(rawValue: String(x.dropFirst(9))) { nav.go(.settingsPage(p)) }
         case "search": nav.tab = .search
         case "movie": if let i = await first("Movie") { nav.go(.movie(i.id)) }
         case "video": if let i = await first("Movie") { nav.play = PlayRequest(itemId: i.id) }

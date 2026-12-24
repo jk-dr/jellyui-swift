@@ -13,199 +13,619 @@ private let LANGS: [Option<String>] = [
     .init(value: "ger", label: "Deutsch"), .init(value: "ita", label: "Italiano"), .init(value: "por", label: "Português"), .init(value: "jpn", label: "日本語"), .init(value: "chi", label: "中文"),
 ]
 
-// MARK: - Controls
+// MARK: - Pages
 
-private struct SRow<C: View>: View {
-    let label: String
-    var desc: String?
-    @ViewBuilder var control: () -> C
-    var body: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(label).font(.q(15)).foregroundStyle(Color(hex: 0xe6e6e6))
-                if let desc { Text(desc).font(.q(12)).foregroundStyle(Color.dimText) }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-            control().fixedSize()
+/// The pages of Settings: the first page lists them, each opens on its own.
+enum SettingsPage: String, Hashable, CaseIterable {
+    case account, home, playback, subtitles, music, downloads, photos, storage, about
+
+    var title: String {
+        switch self {
+        case .account: "Account"; case .home: "Home"; case .playback: "Playback"; case .subtitles: "Subtitles"; case .music: "Music"
+        case .downloads: "Downloads"; case .photos: "Photos"; case .storage: "Storage"; case .about: "About"
         }
-        .padding(12).background(Color(hex: 0x121214), in: RoundedRectangle(cornerRadius: 12, style: .continuous)).padding(.bottom, 8)
+    }
+    var icon: String {
+        switch self {
+        case .account: "person.fill"; case .home: "house.fill"; case .playback: "play.fill"; case .subtitles: "captions.bubble.fill"
+        case .music: "music.note"; case .downloads: "arrow.down"; case .photos: "photo.fill"; case .storage: "internaldrive.fill"; case .about: "info"
+        }
+    }
+    /// the icon's tile
+    var tint: Color {
+        switch self {
+        case .account: Color(hex: 0xb8606c); case .home: Color(hex: 0xc47a45); case .playback: Color(hex: 0x4f6fc4); case .subtitles: Color(hex: 0x6a58b8)
+        case .music: Color(hex: 0xc4475f); case .downloads: Color(hex: 0x3f8f6b); case .photos: Color(hex: 0x3d8aa8); case .storage: Color(hex: 0x77777f)
+        case .about: Color(hex: 0x5a5a62)
+        }
     }
 }
 
-/// The web's switch: 46 x 26, pink when on.
-private struct PinkSwitch: View {
-    @Binding var on: Bool
-    var body: some View {
-        Button { withAnimation(.easeOut(duration: 0.15)) { on.toggle() } } label: {
-            ZStack(alignment: on ? .trailing : .leading) {
-                Capsule().fill(on ? Color.pink : Color(hex: 0x2a2a30))
-                Circle().fill(on ? Color.bg : Color(hex: 0xbababa)).frame(width: 20, height: 20).padding(3)
-            }.frame(width: 46, height: 26)
-        }.buttonStyle(.plain)
+/// Every setting by name, for the search field: a hit opens the page it is on.
+private struct SettingHit: Identifiable {
+    let label: String
+    let page: SettingsPage
+    var words = ""
+    var id: String { page.rawValue + label }
+
+    static let all: [SettingHit] = [
+        .init(label: "Password", page: .account, words: "change security"), .init(label: "Quick Connect", page: .account, words: "code sign in device tv"),
+        .init(label: "Server", page: .account, words: "address connection"), .init(label: "Sign out", page: .account, words: "log out logout"),
+        .init(label: "Continue Watching", page: .home, words: "row resume"), .init(label: "Libraries", page: .home, words: "row"), .init(label: "Genres", page: .home, words: "row"),
+        .init(label: "Quality on Wi-Fi", page: .playback, words: "maximum bitrate mbps streaming"), .init(label: "Quality on mobile data", page: .playback, words: "maximum bitrate mbps cellular streaming"), .init(label: "Play next episode", page: .playback, words: "auto autoplay"),
+        .init(label: "Skip back", page: .playback, words: "seconds rewind"), .init(label: "Skip forward", page: .playback, words: "seconds"),
+        .init(label: "Intros", page: .playback, words: "skip segments"), .init(label: "Credits", page: .playback, words: "skip outro segments"),
+        .init(label: "Recaps", page: .playback, words: "skip segments"), .init(label: "Previews", page: .playback, words: "skip segments"),
+        .init(label: "Show subtitles", page: .subtitles, words: "mode captions forced"), .init(label: "Subtitle language", page: .subtitles, words: "captions"),
+        .init(label: "Text size", page: .subtitles, words: "subtitles font"), .init(label: "Bold text", page: .subtitles, words: "subtitles font"),
+        .init(label: "Dark background", page: .subtitles, words: "subtitles box"), .init(label: "Subtitle timing", page: .subtitles, words: "offset delay sync"),
+        .init(label: "Show lyrics", page: .music, words: "hide cover"), .init(label: "Save played songs", page: .music, words: "offline cache"),
+        .init(label: "Songs saved ahead", page: .music, words: "queue offline preload"), .init(label: "Save songs on Wi-Fi only", page: .music, words: "mobile data cellular"),
+        .init(label: "Download quality", page: .downloads, words: "films episodes size"), .init(label: "Download on Wi-Fi only", page: .downloads, words: "mobile data cellular"),
+        .init(label: "Slideshow", page: .photos, words: "delay seconds pictures"),
+        .init(label: "Space for songs", page: .storage, words: "limit gb cache"), .init(label: "Clear saved songs", page: .storage, words: "delete free space"),
+        .init(label: "Remove downloads", page: .storage, words: "delete films episodes free space"), .init(label: "Clear pictures and lyrics", page: .storage, words: "delete cache free space"),
+        .init(label: "Version", page: .about), .init(label: "Debug log", page: .about, words: "share problem report"),
+        .init(label: "iPhone settings", page: .about, words: "permissions mobile data local network"), .init(label: "Reset all settings", page: .about, words: "default restore"),
+    ]
+
+    /// every word typed starts a word of the setting's name, its page or its other words
+    static func find(_ q: String) -> [SettingHit] {
+        func split(_ t: String) -> [Substring] { t.lowercased().split { !$0.isLetter && !$0.isNumber } }
+        let want = split(q)
+        guard !want.isEmpty else { return [] }
+        return all.filter { h in
+            let have = split(h.label + " " + h.page.title + " " + h.words)
+            return want.allSatisfy { w in have.contains { $0.hasPrefix(w) } }
+        }
     }
+}
+
+// MARK: - Controls
+
+private let CARD = Color(hex: 0x161618)
+/// the switches' colour when on: the app's pink is too pale for the system's white knob to show on it
+private let SWITCH = Color(hex: 0xe07f8b)
+
+/// The coloured square with a symbol before a page's name.
+private struct PageIcon: View {
+    let page: SettingsPage
+    var body: some View {
+        Image(systemName: page.icon).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+            .frame(width: 30, height: 30).background(page.tint.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .accessibilityHidden(true)
+    }
+}
+
+/// A group of rows in one card with thin lines between them, a small heading over it and a note under it.
+private struct SGroup<C: View>: View {
+    var title: String?
+    var note: String?
+    /// where the lines between rows start: past the icons on the first page
+    var inset: CGFloat = 16
+    @ViewBuilder var content: () -> C
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let title {
+                Text(title).font(.q(14)).foregroundStyle(Color.dimText).padding(.leading, 16).accessibilityAddTraits(.isHeader)
+            }
+            VStack(spacing: 0) {
+                Group(subviews: content()) { subs in
+                    ForEach(subs.indices, id: \.self) { i in
+                        if i > 0 { Rectangle().fill(Color.white.opacity(0.08)).frame(height: 0.5).padding(.leading, inset) }
+                        subs[i]
+                    }
+                }
+            }
+            .background(CARD).clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            if let note {
+                Text(note).font(.q(13)).foregroundStyle(Color.dimText).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 16)
+            }
+        }
+        .padding(.bottom, 28)
+    }
+}
+
+private struct SRow<C: View>: View {
+    let label: String
+    @ViewBuilder var control: () -> C
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(label).font(.q(16)).foregroundStyle(Color(hex: 0xececec)).frame(maxWidth: .infinity, alignment: .leading)
+            control()
+        }
+        .padding(.horizontal, 16).padding(.vertical, 8).frame(minHeight: 52)
+    }
+}
+
+/// A row that is pressed: it lights up under the finger, as in the system's settings.
+private struct RowPress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.contentShape(Rectangle()).background(Color.white.opacity(configuration.isPressed ? 0.08 : 0))
+    }
+}
+
+private struct Chevron: View {
+    var body: some View { Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Color(hex: 0x5a5a60)).accessibilityHidden(true) }
 }
 
 private struct ToggleRow: View {
     let label: String
-    var desc: String?
     @Binding var value: Bool
-    var body: some View { SRow(label: label, desc: desc) { PinkSwitch(on: $value) } }
+    var body: some View {
+        Toggle(isOn: $value) { Text(label).font(.q(16)).foregroundStyle(Color(hex: 0xececec)) }
+            .tint(SWITCH).padding(.horizontal, 16).padding(.vertical, 8).frame(minHeight: 52)
+    }
 }
 
+/// One choice out of several: the row shows the one picked, the whole row opens the system's menu.
 private struct SelectRow<T: Hashable>: View {
     let label: String
-    var desc: String?
     let options: [Option<T>]
     @Binding var value: T
     var body: some View {
-        let cur = options.first { $0.value == value } ?? options[0]
-        SRow(label: label, desc: desc) {
-            Menu {
-                ForEach(options, id: \.self) { o in
-                    Button { value = o.value } label: { if o.value == value { Label(o.label, systemImage: "checkmark") } else { Text(o.label) } }
+        let cur = options.first { $0.value == value }?.label ?? options[0].label
+        Menu {
+            Picker(label, selection: $value) { ForEach(options, id: \.self) { Text($0.label).tag($0.value) } }
+        } label: {
+            SRow(label: label) {
+                HStack(spacing: 6) {
+                    Text(cur).font(.q(15)).foregroundStyle(Color.pink).lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.pink.opacity(0.7))
                 }
-            } label: {
-                HStack(spacing: 4) { Text(cur.label).font(.q(13)).foregroundStyle(Color.pink); Icon(name: "chevronDown", size: 18, color: .pink) }
-                    .padding(.leading, 14).padding(.trailing, 8).frame(height: 34).background(Color.surfaceHi, in: Capsule())
             }
+            .contentShape(Rectangle())
         }
+        .menuOrder(.fixed).buttonStyle(.plain)
+        .accessibilityLabel(label).accessibilityValue(cur)
     }
 }
 
 private struct StepperRow: View {
     let label: String
-    var desc: String?
     @Binding var value: Double
     let min: Double, max: Double, step: Double
-    let unit: String
+    let text: (Double) -> String
+
+    private func move(_ by: Double) { value = Swift.max(min, Swift.min(max, ((value + by) * 100).rounded() / 100)) }
+
     var body: some View {
-        SRow(label: label, desc: desc) {
-            HStack(spacing: 7) {
-                btn("−") { value = Swift.max(min, Swift.min(max, ((value - step) * 100).rounded() / 100)) }
-                Text("\(value.truncatingRemainder(dividingBy: 1) == 0 ? String(Int(value)) : String(value)) \(unit)").font(.q(14)).foregroundStyle(Color(hex: 0xe6e6e6)).frame(minWidth: 48)
-                btn("+") { value = Swift.max(min, Swift.min(max, ((value + step) * 100).rounded() / 100)) }
+        SRow(label: label) {
+            HStack(spacing: 0) {
+                btn("minus", -step, off: value <= min)
+                Text(text(value)).font(.q(15)).monospacedDigit().foregroundStyle(Color.pink).lineLimit(1).frame(minWidth: 64)
+                btn("plus", step, off: value >= max)
             }
+            .background(Color.white.opacity(0.07), in: Capsule())
         }
+        .accessibilityElement(children: .ignore).accessibilityLabel(label).accessibilityValue(text(value))
+        .accessibilityAdjustableAction { d in if d == .increment { move(step) } else if d == .decrement { move(-step) } }
     }
-    private func btn(_ t: String, _ a: @escaping () -> Void) -> some View {
-        Button(action: a) { Text(t).font(.q(18)).foregroundStyle(Color.pink).frame(width: 30, height: 30).background(Color.surfaceHi, in: Circle()) }.buttonStyle(.plain)
+    private func btn(_ icon: String, _ by: Double, off: Bool) -> some View {
+        Button { UISelectionFeedbackGenerator().selectionChanged(); move(by) } label: {
+            Image(systemName: icon).font(.system(size: 14, weight: .semibold)).foregroundStyle(Color(hex: 0xececec).opacity(off ? 0.25 : 1))
+                .frame(width: 44, height: 36).contentShape(Rectangle())
+        }.buttonStyle(PressStyle()).disabled(off)
     }
 }
 
+/// A row that does something: coloured words, no arrow.
 private struct ActRow: View {
     let label: String
-    var desc: String?
-    let button: String
+    var danger = false
+    var value: String?
+    var disabled = false
     let action: () -> Void
     var body: some View {
-        SRow(label: label, desc: desc) {
-            Button(action: action) {
-                Text(button).font(.q(13)).foregroundStyle(Color.pink)
-                    .padding(.horizontal, 14).frame(height: 34).background(Color.surfaceHi, in: Capsule())
-            }.buttonStyle(.plain)
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Text(label).font(.q(16)).foregroundStyle(danger ? Color.danger : Color.pink).frame(maxWidth: .infinity, alignment: .leading)
+                if let value { Text(value).font(.q(15)).foregroundStyle(Color.dimText) }
+            }
+            .padding(.horizontal, 16).frame(minHeight: 52).opacity(disabled ? 0.4 : 1)
         }
+        .buttonStyle(RowPress()).disabled(disabled)
     }
 }
 
 private struct InfoRow: View {
     let label: String
     let value: String
-    var body: some View { SRow(label: label) { Text(value).font(.q(12)).foregroundStyle(Color.midText).multilineTextAlignment(.trailing).frame(maxWidth: 200, alignment: .trailing) } }
+    var body: some View {
+        SRow(label: label) { Text(value).font(.q(15)).foregroundStyle(Color.dimText).multilineTextAlignment(.trailing).textSelection(.enabled) }
+            .accessibilityElement(children: .combine)
+    }
 }
 
-private func intBinding(_ get: @escaping () -> Int, _ set: @escaping (Int) -> Void) -> Binding<Double> {
+/// A row that opens another page of Settings.
+private struct LinkRow: View {
+    let page: SettingsPage
+    var label: String?
+    var value: String?
+    var icon = true
+    @Environment(Nav.self) private var nav
+    var body: some View {
+        Button { nav.go(.settingsPage(page)) } label: {
+            HStack(spacing: 14) {
+                if icon { PageIcon(page: page) }
+                Text(label ?? page.title).font(.q(16)).foregroundStyle(Color(hex: 0xececec))
+                Spacer(minLength: 8)
+                if let value { Text(value).font(.q(15)).foregroundStyle(Color.dimText).lineLimit(1) }
+                Chevron()
+            }
+            .padding(.horizontal, 16).frame(minHeight: 54)
+        }
+        .buttonStyle(RowPress())
+    }
+}
+
+private func num(_ get: @escaping () -> Int, _ set: @escaping (Int) -> Void) -> Binding<Double> {
     Binding(get: { Double(get()) }, set: { set(Int($0)) })
 }
+private func size(_ b: Int64) -> String { b <= 0 ? "None" : ByteCountFormatter.string(fromByteCount: b, countStyle: .file) }
 
-// MARK: - Screen
-
-private let SECTIONS = ["Profile", "Home", "Playback", "Downloads", "Subtitles", "Music", "Photos", "About"]
+// MARK: - The first page
 
 struct SettingsScreen: View {
     @Environment(Session.self) private var session
+    @Environment(Nav.self) private var nav
     @State private var s = Settings.shared
-    @State private var sec = UserDefaults.standard.string(forKey: "settings.section") ?? "Profile"
-    @State private var pwOpen = false
-    @State private var qcOpen = false
-    @State private var code = ""
-    @State private var signOutAsk = false
-    @State private var stats = SongCache.shared.stats()
-    @State private var clearAsk = false
-    @State private var dlClearAsk = false
-    @State private var message = ""
+    @State private var q = ""
+    @State private var songs: Int64 = 0
+    @FocusState private var typing: Bool
 
     var body: some View {
         Page {
             PageTitle(text: "Settings")
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(SECTIONS, id: \.self) { t in
-                        Button { sec = t; UserDefaults.standard.set(t, forKey: "settings.section") } label: {
-                            Text(t).font(.q(14)).foregroundStyle(t == sec ? Color.pink : Color.midText)
-                                .padding(.horizontal, 16).padding(.vertical, 8).background(t == sec ? Color.surfaceHi : .clear, in: Capsule())
-                        }.buttonStyle(.plain)
-                    }
-                }.padding(.horizontal, 24).padding(.vertical, 4)
-            }.padding(.top, 14)
-
             VStack(alignment: .leading, spacing: 0) {
-                Text(sec).font(.q(20)).foregroundStyle(Color.pink).padding(.horizontal, 0).padding(.bottom, 10)
-                switch sec {
-                case "Profile":
-                    InfoRow(label: "Display name", value: session.userName + (session.isAdmin ? " (admin)" : ""))
-                    ActRow(label: "Profile image", desc: "Shown next to your name.", button: "Change image") {}
-                    ActRow(label: "Password", button: "Change password") { pwOpen = true }
-                    ActRow(label: "Easy PIN code", desc: "A short PIN for signing in on your home network.", button: "Set PIN") {}
-                    ActRow(label: "Quick Connect", desc: "Enter the code shown on another device to sign it in.", button: "Enter code") { qcOpen = true }
-                    ActRow(label: "Sign out", button: "Sign out") { signOutAsk = true }
-                case "Home":
-                    ToggleRow(label: "My Media", desc: "Show your libraries on the Home page.", value: $s.homeLibraries)
-                    ToggleRow(label: "Continue Watching", value: $s.homeContinue)
-                    ToggleRow(label: "Genres", value: $s.homeGenres)
-                case "Playback":
-                    ToggleRow(label: "Auto-play next episode", value: $s.autoNext)
-                    SelectRow(label: "Maximum streaming bitrate", desc: "Lower values make the server convert the video, which uses less data.", options: BITRATES, value: $s.maxBitrate)
-                    StepperRow(label: "Skip back length", value: intBinding({ s.skipBack }, { s.skipBack = $0 }), min: 5, max: 60, step: 5, unit: "s")
-                    StepperRow(label: "Skip forward length", value: intBinding({ s.skipFwd }, { s.skipFwd = $0 }), min: 5, max: 120, step: 5, unit: "s")
-                    SelectRow(label: "Intros", desc: "What to do when an intro is detected.", options: SEG, value: $s.segIntro)
-                    SelectRow(label: "Outros / credits", options: SEG, value: $s.segOutro)
-                    SelectRow(label: "Recaps", options: SEG, value: $s.segRecap)
-                    SelectRow(label: "Previews", options: SEG, value: $s.segPreview)
-                case "Downloads":
-                    SelectRow(label: "Download quality", desc: "Original keeps the file as it is when this iPhone can play it. A lower quality makes the server convert it to a smaller file.",
-                              options: DL_QUALITIES.map { Option(value: $0.value, label: $0.label) }, value: $s.dlBitrate)
-                    ToggleRow(label: "Download on Wi-Fi only", desc: "Never uses mobile data for downloads.", value: $s.dlWifiOnly)
-                    let dl = VideoDownloads.shared
-                    ActRow(label: "Films and episodes on this device", desc: "\(dl.all.filter(\.done).count) downloaded, \(ByteCountFormatter.string(fromByteCount: dl.usedBytes, countStyle: .file))", button: "Remove all") { dlClearAsk = true }
-                case "Subtitles":
-                    SelectRow(label: "Subtitle mode", options: [.init(value: "default", label: "Default"), .init(value: "smart", label: "Smart"), .init(value: "forced", label: "Only forced subtitles"), .init(value: "always", label: "Always"), .init(value: "none", label: "None")], value: $s.subMode)
-                    SelectRow(label: "Preferred subtitle language", options: LANGS, value: $s.subLang)
-                    StepperRow(label: "Text size", value: intBinding({ s.subSize }, { s.subSize = $0 }), min: 12, max: 40, step: 2, unit: "pt")
-                    ToggleRow(label: "Text weight: bold", value: $s.subBold)
-                    ToggleRow(label: "Background", value: $s.subBackground)
-                    StepperRow(label: "Subtitle offset", desc: "Positive values show subtitles later.", value: $s.subOffset, min: -10, max: 10, step: 0.5, unit: "s")
-                case "Music":
-                    ToggleRow(label: "Hide lyrics", desc: "Show the album art instead on the Now Playing screen.", value: $s.lyricsHidden)
-                    ToggleRow(label: "Save played songs on this device", desc: "Each song is downloaded once, kept here and played from this copy, so playing it again uses no data.", value: $s.songCache)
-                    StepperRow(label: "Save ahead", desc: "How many songs after the playing one are saved in advance, so the next starts at once.", value: intBinding({ s.songAhead }, { s.songAhead = $0 }), min: 0, max: 6, step: 1, unit: "songs")
-                    SelectRow(label: "Saved songs: size", options: [.init(value: 512, label: "500 MB"), .init(value: 1024, label: "1 GB"), .init(value: 2048, label: "2 GB"), .init(value: 5120, label: "5 GB"), .init(value: 10240, label: "10 GB"), .init(value: 20480, label: "20 GB"), .init(value: 51200, label: "50 GB")], value: $s.songCacheMb)
-                    ToggleRow(label: "Saved songs: Wi-Fi only", desc: "Never uses mobile data to save songs.", value: $s.songCacheWifi)
-                    let mb = stats.bytes >= 1_073_741_824 ? String(format: "%.2f GB", Double(stats.bytes) / 1_073_741_824) : "\(stats.bytes / 1_048_576) MB"
-                    ActRow(label: "Songs saved on this device", desc: "\(stats.count) \(stats.count == 1 ? "song" : "songs"), \(mb)", button: "Clear") { clearAsk = true }
-                case "Photos":
-                    StepperRow(label: "Slideshow delay", desc: "Time each photo stays on screen.", value: intBinding({ s.slideDelay }, { s.slideDelay = $0 }), min: 2, max: 60, step: 1, unit: "s")
-                default:
-                    InfoRow(label: "App", value: "Monarth")
-                    InfoRow(label: "Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0")
-                    InfoRow(label: "Server", value: session.server)
-                    InfoRow(label: "Device", value: "This iPhone")
-                    ActRow(label: "Debug log", desc: "What the app has been doing (errors, stalls, dropped frames, lyric lines), including the run before this one. Share it to get a problem looked at.", button: "Share log") { shareLog() }
-                    ActRow(label: "Clear the log", button: "Clear") { DebugLog.clear() }
-                }
-                if !message.isEmpty { Text(message).font(.q(13)).foregroundStyle(Color.dimText).padding(.top, 8).padding(.horizontal, 4) }
+                search.padding(.bottom, 22)
+                if q.trimmingCharacters(in: .whitespaces).isEmpty { pages } else { results }
             }
-            .padding(.horizontal, 28).padding(.top, 12)
+            .padding(.horizontal, 20).padding(.top, 14)
         }
-        .sheet(isPresented: $pwOpen) { PasswordSheet(done: { pwOpen = false; message = "Password changed" }) }
+        .scrollDismissesKeyboard(.immediately)
+        .onAppear { songs = Int64(SongCache.shared.stats().bytes) }
+    }
+
+    private var search: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass").font(.system(size: 16, weight: .medium)).foregroundStyle(Color.dimText)
+            TextField("", text: $q, prompt: Text("Search settings").foregroundStyle(Color.dimText)).font(.q(16)).foregroundStyle(Color(hex: 0xececec))
+                .autocorrectionDisabled().textInputAutocapitalization(.never).submitLabel(.done).focused($typing)
+                .accessibilityLabel("Search settings")
+            if !q.isEmpty {
+                Button { q = "" } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 16)).foregroundStyle(Color.dimText).frame(width: 40, height: 44).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).padding(.trailing, -12).accessibilityLabel("Clear")
+            }
+        }
+        .padding(.horizontal, 16).frame(height: 44).background(CARD, in: Capsule())
+        .contentShape(Capsule()).onTapGesture { typing = true }
+    }
+
+    @ViewBuilder private var results: some View {
+        let hits = SettingHit.find(q)
+        if hits.isEmpty {
+            Text("No setting called “\(q)”").font(.q(16)).foregroundStyle(Color.dimText).frame(maxWidth: .infinity).padding(.top, 30)
+        } else {
+            SGroup(inset: 60) {
+                ForEach(hits) { h in LinkRow(page: h.page, label: h.label, value: h.page.title == h.label ? nil : h.page.title) }
+            }
+        }
+    }
+
+    @ViewBuilder private var pages: some View {
+        // who is signed in: opens the account page
+        SGroup {
+            Button { nav.go(.settingsPage(.account)) } label: {
+                HStack(spacing: 14) {
+                    Avatar(name: session.userName, side: 56)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(session.userName).font(.qb(20)).foregroundStyle(Color(hex: 0xf2f2f2)).heavy(0.4).lineLimit(1)
+                        Text((session.isAdmin ? "Administrator" : "Member") + (Net.shared.online ? "" : " · Offline")).font(.q(14)).foregroundStyle(Color.dimText)
+                    }
+                    Spacer(minLength: 0)
+                    Chevron()
+                }
+                .padding(16)
+            }
+            .buttonStyle(RowPress())
+        }
+        SGroup(inset: 60) {
+            LinkRow(page: .home)
+            LinkRow(page: .playback, value: s.maxBitrate == BITRATES[0].value ? nil : BITRATES.first { $0.value == s.maxBitrate }?.label)
+            LinkRow(page: .subtitles, value: s.subMode == "none" ? "Off" : nil)
+            LinkRow(page: .music, value: s.lyricsHidden ? "Lyrics off" : nil)
+            LinkRow(page: .photos)
+        }
+        SGroup(inset: 60) {
+            LinkRow(page: .downloads)
+            LinkRow(page: .storage, value: size(songs + VideoDownloads.shared.usedBytes))
+        }
+        SGroup(inset: 60) { LinkRow(page: .about) }
+    }
+}
+
+private struct Avatar: View {
+    let name: String
+    let side: CGFloat
+    var body: some View {
+        Text(String(name.prefix(1)).uppercased()).font(.qb(side * 0.43)).foregroundStyle(Color.bg)
+            .frame(width: side, height: side).background(Color.pink, in: Circle()).accessibilityHidden(true)
+    }
+}
+
+// MARK: - The other pages
+
+struct SettingsPageScreen: View {
+    let page: SettingsPage
+    var body: some View {
+        Page {
+            PageTitle(text: page.title, plain: true)
+            VStack(alignment: .leading, spacing: 0) {
+                switch page {
+                case .account: AccountPage()
+                case .home: HomePage()
+                case .playback: PlaybackPage()
+                case .subtitles: SubtitlesPage()
+                case .music: MusicPage()
+                case .downloads: DownloadsPage()
+                case .photos: PhotosPage()
+                case .storage: StoragePage()
+                case .about: AboutPage()
+                }
+            }
+            .padding(.horizontal, 20).padding(.top, 18)
+        }
+    }
+}
+
+private struct HomePage: View {
+    @State private var s = Settings.shared
+    var body: some View {
+        SGroup(title: "Show on Home", note: "Rows that are off are only hidden. Nothing is removed.") {
+            ToggleRow(label: "Continue Watching", value: $s.homeContinue)
+            ToggleRow(label: "Libraries", value: $s.homeLibraries)
+            ToggleRow(label: "Genres", value: $s.homeGenres)
+        }
+    }
+}
+
+private struct PlaybackPage: View {
+    @State private var s = Settings.shared
+    var body: some View {
+        SGroup(title: "Films and episodes", note: "A film that starts on Wi-Fi drops to the mobile data quality if the Wi-Fi goes. 4 Mbps is about 1.8 GB an hour.") {
+            SelectRow(label: "Quality on Wi-Fi", options: BITRATES, value: $s.maxBitrate)
+            SelectRow(label: "Quality on mobile data", options: BITRATES, value: $s.dataBitrate)
+            ToggleRow(label: "Play next episode", value: $s.autoNext)
+        }
+        SGroup(title: "Skip buttons") {
+            StepperRow(label: "Skip back", value: num({ s.skipBack }, { s.skipBack = $0 }), min: 5, max: 60, step: 5) { "\(Int($0)) s" }
+            StepperRow(label: "Skip forward", value: num({ s.skipFwd }, { s.skipFwd = $0 }), min: 5, max: 120, step: 5) { "\(Int($0)) s" }
+        }
+        SGroup(title: "When one starts", note: "Works when the server knows where these parts are.") {
+            SelectRow(label: "Intros", options: SEG, value: $s.segIntro)
+            SelectRow(label: "Credits", options: SEG, value: $s.segOutro)
+            SelectRow(label: "Recaps", options: SEG, value: $s.segRecap)
+            SelectRow(label: "Previews", options: SEG, value: $s.segPreview)
+        }
+    }
+}
+
+private struct SubtitlesPage: View {
+    @State private var s = Settings.shared
+    private static let modes: [Option<String>] = [
+        .init(value: "default", label: "Default"), .init(value: "smart", label: "Smart"), .init(value: "forced", label: "Only forced"),
+        .init(value: "always", label: "Always"), .init(value: "none", label: "Never"),
+    ]
+    private var modeNote: String {
+        switch s.subMode {
+        case "smart": "Shown when the audio isn't in the subtitle language. Pick a language for this to work."
+        case "forced": "Only the lines the film itself needs, such as a scene in another language."
+        case "always": "Shown whenever the file has them."
+        case "none": "Not shown unless you turn them on in the player."
+        default: "Follows what the file says to show."
+        }
+    }
+    var body: some View {
+        // how they will look, as the player draws them
+        ZStack(alignment: .bottom) {
+            LinearGradient(colors: [Color(hex: 0x4a5a78), Color(hex: 0x7a5a5e), Color(hex: 0x2a2026)], startPoint: .top, endPoint: .bottom)
+            Text("This is how subtitles look").font(.system(size: CGFloat(s.subSize), weight: s.subBold ? .heavy : .semibold)).foregroundStyle(.white).multilineTextAlignment(.center)
+                .padding(.horizontal, s.subBackground ? 10 : 0).padding(.vertical, s.subBackground ? 3 : 0)
+                .background(s.subBackground ? Color.black.opacity(0.7) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                .shadow(color: s.subBackground ? .clear : .black.opacity(0.95), radius: 4, y: 1)
+                .padding(.horizontal, 12).padding(.bottom, 18)
+        }
+        .frame(height: 170).clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .accessibilityHidden(true)
+        .padding(.bottom, 28)
+
+        SGroup(title: "Look") {
+            StepperRow(label: "Text size", value: num({ s.subSize }, { s.subSize = $0 }), min: 12, max: 40, step: 2) { "\(Int($0))" }
+            ToggleRow(label: "Bold text", value: $s.subBold)
+            ToggleRow(label: "Dark background", value: $s.subBackground)
+        }
+        SGroup(title: "When to show them", note: modeNote) {
+            SelectRow(label: "Show subtitles", options: Self.modes, value: $s.subMode)
+            SelectRow(label: "Language", options: LANGS, value: $s.subLang)
+        }
+        SGroup(title: "Timing", note: "For subtitles that are out of step with the sound.") {
+            StepperRow(label: "Subtitle timing", value: $s.subOffset, min: -10, max: 10, step: 0.5) {
+                $0 == 0 ? "On time" : String(format: "%.1f s %@", abs($0), $0 > 0 ? "later" : "earlier")
+            }
+        }
+    }
+}
+
+private struct MusicPage: View {
+    @State private var s = Settings.shared
+    var body: some View {
+        SGroup(title: "Full screen player", note: "Off shows the cover instead, for every song.") {
+            ToggleRow(label: "Show lyrics", value: Binding(get: { !s.lyricsHidden }, set: { s.lyricsHidden = !$0 }))
+        }
+        SGroup(title: "Saved songs", note: "Songs you play are kept on this iPhone, so they play offline and use no data the next time.") {
+            ToggleRow(label: "Save played songs", value: $s.songCache)
+            if s.songCache {
+                StepperRow(label: "Save ahead", value: num({ s.songAhead }, { s.songAhead = $0 }), min: 0, max: 6, step: 1) { $0 == 0 ? "Off" : $0 == 1 ? "1 song" : "\(Int($0)) songs" }
+                ToggleRow(label: "Wi-Fi only", value: $s.songCacheWifi)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: s.songCache)
+        SGroup { LinkRow(page: .storage, label: "Space used by songs", icon: false) }
+    }
+}
+
+private struct DownloadsPage: View {
+    @State private var s = Settings.shared
+    @Environment(Nav.self) private var nav
+    var body: some View {
+        SGroup(title: "Films and episodes", note: "A lower quality makes smaller files. It applies to new downloads.") {
+            SelectRow(label: "Quality", options: DL_QUALITIES.map { Option(value: $0.value, label: $0.label) }, value: $s.dlBitrate)
+            ToggleRow(label: "Wi-Fi only", value: $s.dlWifiOnly)
+        }
+        SGroup {
+            ActRow(label: "Open downloads") { nav.root(.downloads) }
+            LinkRow(page: .storage, label: "Space used", value: size(VideoDownloads.shared.usedBytes), icon: false)
+        }
+    }
+}
+
+private struct PhotosPage: View {
+    @State private var s = Settings.shared
+    var body: some View {
+        SGroup(title: "Slideshow") {
+            StepperRow(label: "Time per photo", value: num({ s.slideDelay }, { s.slideDelay = $0 }), min: 2, max: 60, step: 1) { "\(Int($0)) s" }
+        }
+    }
+}
+
+private struct StoragePage: View {
+    @State private var s = Settings.shared
+    @State private var songs = SongCache.shared.stats()
+    @State private var pics: Int64 = 0
+    @State private var words: Int64 = 0
+    @State private var ask: Ask?
+    private enum Ask { case songs, films, extras }
+    private static let limits: [Option<Int>] = [
+        .init(value: 512, label: "500 MB"), .init(value: 1024, label: "1 GB"), .init(value: 2048, label: "2 GB"), .init(value: 5120, label: "5 GB"),
+        .init(value: 10240, label: "10 GB"), .init(value: 20480, label: "20 GB"), .init(value: 51200, label: "50 GB"),
+    ]
+
+    var body: some View {
+        let dl = VideoDownloads.shared
+        let films = dl.usedBytes, nFilms = dl.all.filter(\.done).count
+        let parts: [(name: String, detail: String?, bytes: Int64, color: Color)] = [
+            ("Songs", songs.count == 0 ? nil : "\(songs.count)", Int64(songs.bytes), SettingsPage.music.tint),
+            ("Films and episodes", nFilms == 0 ? nil : "\(nFilms)", films, SettingsPage.downloads.tint),
+            ("Pictures", nil, pics, SettingsPage.photos.tint),
+            ("Lyrics", nil, words, SettingsPage.subtitles.tint),
+        ]
+        let total = parts.reduce(Int64(0)) { $0 + $1.bytes }
+
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(size(total)).font(.qb(26)).foregroundStyle(Color(hex: 0xf2f2f2)).heavy(0.6)
+                Spacer()
+                Text(size(VideoDownloads.freeBytes) + " free").font(.q(14)).foregroundStyle(Color.dimText)
+            }
+            GeometryReader { g in
+                let shown = parts.filter { $0.bytes > 0 }
+                let room = g.size.width - CGFloat(max(0, shown.count - 1)) * 2
+                // (every part at least 4 wide, so a small one is still seen)
+                let raw = shown.map { max(4, room * CGFloat($0.bytes) / CGFloat(max(1, total))) }
+                let k = room / max(room, raw.reduce(0, +))
+                HStack(spacing: 2) { ForEach(shown.indices, id: \.self) { i in Rectangle().fill(shown[i].color).frame(width: raw[i] * k) } }
+            }
+            .frame(height: 14).background(Color.white.opacity(0.07)).clipShape(Capsule()).accessibilityHidden(true)
+            VStack(spacing: 10) {
+                ForEach(parts, id: \.name) { p in
+                    HStack(spacing: 10) {
+                        Circle().fill(p.color).frame(width: 10, height: 10)
+                        Text(p.name).font(.q(15)).foregroundStyle(Color(hex: 0xececec))
+                        if let d = p.detail { Text(d).font(.q(13)).foregroundStyle(Color.dimText) }
+                        Spacer()
+                        Text(size(p.bytes)).font(.q(15)).foregroundStyle(Color.dimText)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+        .padding(16).background(CARD, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .padding(.bottom, 28)
+        .animation(.easeOut(duration: 0.25), value: total)
+        .task { await measure() }
+
+        SGroup(title: "Limit", note: "When it is full, the songs you haven't played for the longest go first.") {
+            SelectRow(label: "Space for songs", options: Self.limits, value: $s.songCacheMb)
+        }
+        SGroup(title: "Free up space", note: "This only removes copies on this iPhone. Everything stays on your server.") {
+            ActRow(label: "Clear saved songs", danger: true, disabled: songs.count == 0) { ask = .songs }
+            ActRow(label: "Remove all downloads", danger: true, disabled: dl.all.isEmpty) { ask = .films }
+            ActRow(label: "Clear pictures and lyrics", danger: true, disabled: pics + words == 0) { ask = .extras }
+        }
+        .alert(ask == .songs ? "Clear the saved songs?" : ask == .films ? "Remove all downloads?" : "Clear pictures and lyrics?",
+               isPresented: Binding(get: { ask != nil }, set: { if !$0 { ask = nil } }), presenting: ask) { a in
+            Button("Cancel", role: .cancel) {}
+            Button(a == .films ? "Remove" : "Clear", role: .destructive) { run(a) }
+        } message: { a in
+            switch a {
+            case .songs: Text("They won't play offline until you play them again.")
+            case .films: Text("The films and episodes saved on this iPhone are deleted. They stay on your server.")
+            case .extras: Text("They load again as you need them, so they won't show offline until then.")
+            }
+        }
+    }
+
+    private func run(_ a: Ask) {
+        switch a {
+        case .songs: SongCache.shared.clear()
+        case .films: for e in VideoDownloads.shared.all { VideoDownloads.shared.remove(e.id) }
+        case .extras: break
+        }
+        Task {
+            if a == .extras { await Task.detached { Disk.empty(Disk.pics); LyricsDisk.clear() }.value }
+            await measure()
+        }
+    }
+
+    /// thousands of small files: counted off the main thread
+    private func measure() async {
+        songs = SongCache.shared.stats()
+        let r = await Task.detached { (Disk.size(Disk.pics), LyricsDisk.size()) }.value
+        pics = r.0; words = r.1
+    }
+}
+
+private struct AccountPage: View {
+    @Environment(Session.self) private var session
+    @State private var pwOpen = false
+    @State private var qcOpen = false
+    @State private var code = ""
+    @State private var signOutAsk = false
+    @State private var message = ""
+    @State private var serverName = ""
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Avatar(name: session.userName, side: 84)
+            Text(session.userName).font(.qb(24)).foregroundStyle(Color(hex: 0xf2f2f2)).heavy(0.5)
+            Text(session.isAdmin ? "Administrator" : "Member").font(.q(15)).foregroundStyle(Color.dimText)
+        }
+        .frame(maxWidth: .infinity).padding(.bottom, 28)
+
+        SGroup(title: "Server") {
+            if !serverName.isEmpty { InfoRow(label: "Name", value: serverName) }
+            InfoRow(label: "Address", value: session.server)
+            InfoRow(label: "Status", value: Net.shared.online ? "Connected" : "Offline")
+        }
+        SGroup(title: "Sign in", note: message.isEmpty ? "Quick Connect signs in another device, such as a TV, with the code it shows." : message) {
+            ActRow(label: "Change password", disabled: !Net.shared.online) { pwOpen = true }
+            ActRow(label: "Quick Connect", disabled: !Net.shared.online) { qcOpen = true }
+        }
+        SGroup { ActRow(label: "Sign out", danger: true) { signOutAsk = true } }
+        .task { if let n = try? await Api.probe(session.server) { serverName = n } }
+        .sheet(isPresented: $pwOpen) { PasswordSheet(done: { pwOpen = false; message = "Password changed." }) }
         .alert("Quick Connect", isPresented: $qcOpen) {
             TextField("Code", text: $code)
             Button("Cancel", role: .cancel) { code = "" }
@@ -219,24 +639,46 @@ struct SettingsScreen: View {
                 Mem.clear(); Favs.shared.map = [:]; PlaylistCache.shared.clear()
                 Task { _ = try? await Api.request("/Sessions/Logout", method: "POST", quiet: true); await MainActor.run { session.signOut() } } }
         }
-        .alert("Delete the saved songs?", isPresented: $clearAsk) {
-            Button("Cancel", role: .cancel) {}
-            Button("Delete", role: .destructive) { SongCache.shared.clear(); stats = SongCache.shared.stats() }
-        } message: { Text("They will be saved again as you play them.") }
-        .alert("Remove all downloads?", isPresented: $dlClearAsk) {
-            Button("Cancel", role: .cancel) {}
-            Button("Remove", role: .destructive) { for e in VideoDownloads.shared.all { VideoDownloads.shared.remove(e.id) } }
-        } message: { Text("The films and episodes saved on this iPhone are deleted. They stay on your server.") }
-        .onAppear { stats = SongCache.shared.stats() }
     }
 
     private func quickConnect() async {
         let c = code.trimmingCharacters(in: .whitespaces)
         code = ""
         guard !c.isEmpty else { return }
-        do { _ = try await Api.request("/QuickConnect/Authorize", query: ["code": c, "userId": Api.uid], method: "POST", quiet: true); message = "Device signed in" }
+        do { _ = try await Api.request("/QuickConnect/Authorize", query: ["code": c, "userId": Api.uid], method: "POST", quiet: true); message = "Device signed in." }
         catch let e as ApiError { message = e.status == 404 ? "That code was not found or has expired." : e.message }
         catch { message = error.localizedDescription }
+    }
+}
+
+private struct AboutPage: View {
+    @State private var resetAsk = false
+    @State private var done = ""
+    private var version: String {
+        let i = Bundle.main.infoDictionary
+        return "\(i?["CFBundleShortVersionString"] as? String ?? "1.0.0") (\(i?["CFBundleVersion"] as? String ?? "1"))"
+    }
+    var body: some View {
+        VStack(spacing: 10) {
+            MonarthLogo().frame(width: 72, height: 72)
+            Text("Monarth").font(.qb(24)).foregroundStyle(Color(hex: 0xf2f2f2)).heavy(0.5)
+            Text("Version \(version)").font(.q(15)).foregroundStyle(Color.dimText)
+        }
+        .frame(maxWidth: .infinity).padding(.bottom, 28)
+        .accessibilityElement(children: .combine)
+
+        SGroup(title: "Help", note: "Share the debug log to get a problem looked at.") {
+            ActRow(label: "Share debug log") { shareLog() }
+            ActRow(label: "Clear debug log") { DebugLog.clear(); done = "Debug log cleared." }
+        }
+        SGroup(note: done.isEmpty ? "iPhone settings has Monarth's mobile data and local network permissions." : done) {
+            ActRow(label: "Open iPhone settings") { if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) } }
+            ActRow(label: "Reset all settings", danger: true) { resetAsk = true }
+        }
+        .alert("Reset all settings?", isPresented: $resetAsk) {
+            Button("Cancel", role: .cancel) {}
+            Button("Reset", role: .destructive) { Settings.shared.reset(); done = "All settings are back to how they started." }
+        } message: { Text("Every setting goes back to how it started. You stay signed in, and saved songs and downloads are kept.") }
     }
 
     private func shareLog() {

@@ -148,3 +148,53 @@ up out of the box (22px up, fading out) while the new one slides up from below (
 - Home no longer shows Trending, Popular Movies or Popular Series (they are on Search now). Remove the settings switch for them too.
 - On an artist page the Albums are one row that scrolls sideways (the same tiles and row as Recent Albums on Music), not a grid.
 - Opening an album or artist: ask for the item with `/Items?Ids={id}&Fields=…` and do NOT ask for `RecursiveItemCount` (or use `/Users/{uid}/Items/{id}`, which always includes it): counting every song under an album or artist takes this server 3 to 7 seconds.
+
+## 14. Discover › Music: its own page (songs the server doesn't have yet)
+
+The server now suggests music from each person's listening (full field list in the server's API.md). It gets **its own page, separate from the library**: the Music tile under Search › Discover opens it (it no longer opens the library's Music page). Nothing about it appears on the library's Music page.
+
+Rows: ask `GET /Monarth/Discover/Music/Sections?limit=12` and show its `sections` in the order given, each under its `title`, as one sideways-scrolling row. Each section has an `id`, a `kind` (`songs`, `artists` or `albums`), a `total` and `items`.
+- Two looks for song rows. **List rows** (`sounds-like`, `more-from`, `popular-now`, and every `genre-…` / `top-…` row) are songs in columns of five, paged sideways: the same look as "You'll Enjoy" on Music (56 px cover, title, artist, ⋮ menu). **Tile rows** (`for-you`, `new-releases`, `because-…`) use the big square tiles of "Recent Albums". Artists and albums are always tiles.
+- When a row is scrolled to its end and has fewer items than `total`, show a skeleton tile there and load the next page: `GET /Monarth/Discover/Music/Sections/{id}?offset={shown}&limit=12`.
+- While `building` is true (the first build for a person takes about 2.5 minutes), show skeleton rows and a short line ("Finding music for you. The first time takes a couple of minutes."), and ask again after `retryAfter`. While `pending` > 0, ask again too. When asking again, keep any extra pages already loaded.
+- **Artists** tiles: a round picture (`picture`), the name, and the `reason` underneath. Tapping one opens an artist page built from `GET /Monarth/Discover/Music/Artist/{deezerId}`: the round picture, the name, a Play button, and the songs (`items`) as a list. Pending songs are dimmed with a spinner; ask again while `pending` > 0.
+- **Albums** tiles: a square cover, the title, and "artist · year · EP/Single" underneath. Tapping one opens an album page built from `GET /Monarth/Discover/Music/Album/{deezerId}`: the cover, the title, "artist · year · n songs", Play, and the numbered `tracks`. Tracks with `inLibrary` say "In library".
+- Not interested on an artist or album tile sends its `key` (`artist:{id}` or `album:{id}`) to Dismiss.
+- A person with no history gets Popular Now and the Top genre rows from the server, so there is no special empty page beyond "Nothing to suggest yet."
+
+Song tiles:
+- Square tiles, the same size as the album tiles: the cover from the song's `artwork` (Deezer; else `catalogArtwork`), the title (with a small "E" badge if `explicit`), the artist underneath.
+- Leave out `status: "notfound"`. A song that isn't `ok` (`pending` or `unresolved`) is shown dimmed with a small spinner and can't be played.
+- Tapping a ready song plays it, queuing that row's other ready songs after it, like any song (its `id` is a normal Jellyfin id). Show a short note: "Finding it online: the first play can take up to a minute."
+- The menu (right-click, or long-press on touch) shows the `reason` text, **Preview** (plays the 30 s `preview` MP3 straight from its address, pausing the main player), **Play**, and **Not interested** (`POST /Monarth/Discover/Music/Dismiss` with `{ "key" }`; remove the tile at once).
+- Pulling to refresh, or a refresh button, sends `refresh=true`; keep the old tiles up until the new list is built. Don't send it on every open.
+- Only send the Jellyfin token to the Jellyfin server. Load Deezer and Apple covers and previews with no Authorization header.
+
+## 15. Notifications: header stays put
+
+- The "Notifications" title and the close (×) button stay fixed at the top of the panel on its own background. Only the list below them scrolls, so the panel can be closed from anywhere in the list. Pulling the list down from its top still closes it too.
+
+## 16. Discover page titles
+
+- The pages the Discover tiles open are titled **Movie Discovery**, **TV Discovery** and **Music Discovery** (not "Movies", "TV" and "Music").
+
+## 17. Discover › Music: instant play (server live 2026-12-19)
+
+The server now downloads the Discover songs a person will probably tap ahead of time. The first ~30 s are ready almost at once, and the rest downloads while it plays. Full reference: the server's tools/discover/API.md, section "Instant play".
+- Every song has `ready`: `instant`, `fetching` or `online`. Show "Finding it online: the first play can take up to a minute" only for songs that aren't `instant` (a song with `inLibrary: true` counts as instant).
+- Follow `retryAfter` on every Discover reply (main page, row pages, artist and album pages). While it's present, ask the same address again after that many seconds and update the songs in place, without reordering or reloading the rows. Stop when it's missing or null.
+- As songs that aren't `instant` scroll into view, collect their `key`s and send them together, at most every 4 s and up to 60 keys: `POST /Monarth/Discover/Music/Warm` with `{ "keys": [...] }`. Ignore failures.
+- A tapped song plays with the rest of its row queued after it, in the order shown (the server pre-fetches the next 3 of the row).
+- Play the file as it is: ask `/Audio/{id}/universal` with `m4a|aac` among the direct-play containers and no low bitrate cap. The cached files are AAC .m4a, and transcoding would bring the wait back. (Checked: the app's current settings already get `audio/mp4` straight through.)
+- About 15 s after a Discover song starts (and again at about 40 s if it still has no picture), fetch its details again (`/Items?Ids={id}`) and update the queue, the now-playing screen and the media session. The server files it into the library under the same id, and the album and picture arrive a few seconds later.
+- Songs saved with a file name (`ct-…`, `yt-…`, `sc-…`) instead of a title: fetch them again once and replace the saved copy.
+- A played song (`inLibrary: true`) stays in its row as a normal song.
+
+## 18. Search: where the cloud tile goes in a row
+
+- In a results row that has the cloud ("External") tile, put the results whose name, artist, album artist or series contains **every word typed** first, then the cloud tile (and anything it found), then the looser results. Searching "2023" gives "2023 Summer", then the cloud, then the rest.
+- With no close result the cloud comes first; when every result is close it comes last. The match ignores case and apostrophes, and treats other marks as spaces, as before.
+
+## 19. (Note only) The iPhone app now matches the web's "looking for more" on artist and album pages
+
+No change for the web. The app now copies the web's behaviour: artist songs are asked first with `local=1` (library only, about 0.25 s against 0.95 s), then without it for the online songs. Album gaps are asked with `ParentId={album}`. Two skeleton rows show under the list while the second request runs.

@@ -11,6 +11,8 @@ struct JellyUIApp: App {
 
     init() {
         DebugLog.start()
+        Front.start()
+        StreamTee.sweep()
         Disk.trim() // keep the saved answers and pictures within their limits
     }
 
@@ -23,7 +25,11 @@ struct JellyUIApp: App {
             .environment(player)
             .onChange(of: session.isSignedIn) { _, on in if !on { PlayerModel.shared.stop() } }
             // places watched in downloads with no connection go to the server when the app comes back
-            .onChange(of: scenePhase) { _, p in if p == .active && session.isSignedIn { Task { await VideoDownloads.shared.sync() } } }
+            .onChange(of: scenePhase) { _, p in
+                if p == .active && session.isSignedIn { Task { await VideoDownloads.shared.sync() }; Task { await LyricsStore.shared.syncSaved() }; PlayerModel.shared.fixFileNames(); LiveSocket.shared.start() }
+                if p == .background { LiveSocket.shared.stop() }
+            }
+            .task { if session.isSignedIn { LiveSocket.shared.start() } }
             .preferredColorScheme(.dark)
             .tint(Color.pink)
             .background(Color.bg.ignoresSafeArea())

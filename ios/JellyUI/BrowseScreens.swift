@@ -9,14 +9,34 @@ extension Api {
 
 /// The page title the web shows: 36 pink, left, under the search bar, with a shadow.
 /// On the Libraries tab a library's title is the native menu that switches library.
-struct PageTitle: View {
-    let text: String
-    var top: CGFloat = 90 // the web: about 45 between the search bar and the title's letters
+/// A quiet link to the downloads page from a library's own page.
+struct DownloadsLink: View {
     @Environment(Nav.self) private var nav
     var body: some View {
+        Button { nav.go(.library(.downloads)) } label: {
+            HStack(spacing: 7) {
+                Image(systemName: "arrow.down.circle").font(.system(size: 15, weight: .semibold))
+                Text("Downloads").font(.q(15))
+                Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold)).opacity(0.6)
+            }
+            .foregroundStyle(Color.pink).padding(.horizontal, 14).frame(height: 34)
+            .background(Color.surface, in: Capsule())
+        }
+        .buttonStyle(PressStyle())
+    }
+}
+
+struct PageTitle: View {
+    let text: String
+    /// a page that shares its name with a library (Settings › Music) but isn't one
+    var plain = false
+    var top: CGFloat = 90 // the web: about 45 between the search bar and the title's letters
+    @Environment(Nav.self) private var nav
+    @Environment(\.rootPage) private var rootPage
+    var body: some View {
         // a library's own page: its name and switcher are in the top bar instead
-        if nav.tab == .libraries, nav.path.isEmpty, Lib.titled(text) != nil {
-            Color.clear.frame(height: 6)
+        if !plain, Lib.titled(text) != nil {
+            Color.clear.frame(height: rootPage ? 6 : 32) // a pushed page starts higher, under the back button's row
         } else {
             Text(text).font(.qb(36)).foregroundStyle(Color.pink).heavy(1.1)
                 .shadow(color: .black, radius: 4, y: 1)
@@ -137,20 +157,23 @@ private func posterGrid<Content: View>(width w: CGFloat, @ViewBuilder _ content:
 
 /// A poster with the web's 12 pt corners; the type badge shows only in the All view.
 private struct BrowsePoster: View {
+    @Environment(\.zoomRow) private var zoomRow
     let card: Card
     let width: CGFloat
     var badge = false
     @Environment(Nav.self) private var nav
     var body: some View {
-        Button { nav.go(card.route) } label: {
+        Button { nav.open(card.route, title: card.title, img: card.img, row: zoomRow) } label: {
             ZStack(alignment: .topTrailing) {
                 if card.img != nil { Pic_(card.img, radius: 12) } else { placeholder }
                 if badge { TypeBadge(t: card.t) }
             }
             .frame(width: width, height: width * 1.5)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .zoomSource(card.route)
         }
         .buttonStyle(PressStyle())
+        .offline(Local.has(route: card.route))
     }
     private var placeholder: some View {
         ZStack {
@@ -205,13 +228,17 @@ struct LibraryListScreen: View {
 
         Page(refresh: { await load(force: true) }) {
             PageTitle(text: kind.title)
+            // this library's downloads (they are no longer a library of their own in the switcher)
+            if !VideoDownloads.shared.all.isEmpty {
+                DownloadsLink().padding(.horizontal, 28).padding(.top, 6)
+            }
             if lib.isEmpty && (!loaded || failed) {
                 LoadGate(failed: failed, retry: { await load(force: true) }) {
                     VStack(alignment: .leading, spacing: 0) {
                         SectionHead(text: "Recommended", top: 36)
-                        PosterRow { ForEach(0..<5, id: \.self) { _ in Skeleton(width: 210, height: 315, radius: 12) } }
+                        cardRow([], loading: true, skeletons: 8)
                         SectionHead(text: "Recently Added", top: 34)
-                        PosterRow { ForEach(0..<8, id: \.self) { _ in Skeleton(width: 210, height: 315, radius: 12) } }
+                        cardRow([], loading: true, skeletons: 8)
                     }
                 }
             } else {
@@ -237,10 +264,12 @@ struct LibraryListScreen: View {
         .task { await load(force: false) }
     }
 
+    // the small posters of Search's "Recent movies & TV", with their names under them
     @ViewBuilder private func cardRow(_ items: [Item], loading: Bool, skeletons: Int) -> some View {
-        if items.isEmpty && loading { PosterRow { ForEach(0..<skeletons, id: \.self) { _ in Skeleton(width: 210, height: 315, radius: 12) } } }
+        let w = HomeTile.small
+        if items.isEmpty && loading { HomeRow(height: HomeTile.rowH(w), gap: 10) { ForEach(0..<skeletons, id: \.self) { _ in Skeleton(width: w, height: w * 1.5, radius: 9) } } }
         else if items.isEmpty { browseEmpty("Nothing here yet") }
-        else { PosterRow { ForEach(items.map { $0.card }) { BrowsePoster(card: $0, width: 210) } } }
+        else { HomeRow(height: HomeTile.rowH(w), gap: 10) { ForEach(items.map { $0.card }) { HomeTile(card: $0, width: w) } } }
     }
 
     private func load(force: Bool) async {
@@ -311,9 +340,29 @@ struct WordFlowGrid: Layout {
 
 // MARK: - Genre / service collection
 
+/// A genre's colour washing down from the top of the screen (the page and its header draw the same one)
+struct PageTint: View {
+    let color: Color
+    var body: some View {
+        LinearGradient(colors: [color.opacity(0.75), color.opacity(0.3), .clear], startPoint: .top, endPoint: .bottom)
+            .frame(height: UIScreen.main.bounds.height * 0.75)
+            .frame(maxHeight: .infinity, alignment: .top)
+    }
+}
+
 struct CollectionScreen: View {
+    @Environment(Nav.self) private var nav
     let id: String
     let service: Bool
+    /// what the Home tile already showed for a genre (name, picture, colour): the page opens with them at once, the same picture
+    /// the tile loaded (already in memory), instead of waiting for the page's own answer and a sharper copy
+    @MainActor static var seeds: [String: HomeGenre] = [:]
+    init(id: String, service: Bool) {
+        self.id = id; self.service = service
+        if !service, let g = Self.seeds[id] {
+            _name = State(initialValue: g.name); _backdrop = State(initialValue: g.backdrop); _tint = State(initialValue: g.tint)
+        }
+    }
     @State private var name = ""
     @State private var logo: String?
     @State private var logoKind: String?
@@ -334,9 +383,9 @@ struct CollectionScreen: View {
         let n = mode == "all" ? counts.all : (mode == "s" ? counts.s : counts.m)
         let logoURL = Pic.tmdb(logo, logoKind == "provider" ? "w154" : "w300")
 
-        Page {
+        Page(bg: .clear) {
             // a genre with a picture: a wide banner with its name and count on it
-            if let b = Pic.tmdb(backdrop, "w1280"), logoURL == nil {
+            if let b = Pic.tmdb(backdrop, "w780"), logoURL == nil {
                 ZStack(alignment: .bottomLeading) {
                     Pic_(b, radius: 0)
                     let t = Color(hexString: tint) ?? .black
@@ -379,7 +428,20 @@ struct CollectionScreen: View {
                 if !finished { Text("Loading more…").font(.q(15)).foregroundStyle(Color.dimText).padding(.top, 12).padding(.horizontal, 28) }
             }
         }
+        // the genre's colour washes down from the top of the page behind everything
+        .background {
+            ZStack(alignment: .top) {
+                Color.bg
+                if let t = Color(hexString: tint), !service { PageTint(color: t) }
+            }
+            .ignoresSafeArea()
+            .animation(.easeOut(duration: 0.3), value: tint)
+        }
         .task { if tiles.isEmpty { await load() } }
+        // the header takes on the genre's colour too
+        .onChange(of: tint, initial: true) { _, t in
+            if !service, let c = Color(hexString: t) { nav.tints[.genre(id)] = c }
+        }
     }
 
     private func load() async {
@@ -390,8 +452,8 @@ struct CollectionScreen: View {
             let r: Collection = try await (service ? Plugin.service(id) : Plugin.genre(id))
             name = r.name ?? ""
             if let l = r.logo { logo = l; logoKind = r.kind }
-            backdrop = r.backdrop
-            tint = r.tint
+            if backdrop == nil { backdrop = r.backdrop } // keep the tile's picture (a change would load and flash a new one)
+            if tint == nil { tint = r.tint }
             var seen = Set<String>()
             tiles = (r.items ?? []).filter { seen.insert($0.id).inserted }
             nextPage = (r.pages ?? 1) + 1

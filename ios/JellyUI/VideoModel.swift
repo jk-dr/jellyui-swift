@@ -120,13 +120,57 @@ final class VideoModel {
     var prevId: String?
     var nextId: String?
     var favourite = false
+    /// the show's episodes, in order (only the ones on the phone when a download plays)
+    var eps: [VEp] = []
+    var next: VEp? { nextId.flatMap { n in eps.first { $0.id == n } } }
+    var chapters: [VChapter] = []
+    var cast: [CastPerson] = []
+    var trick: TrickSheets?
+    /// the item the pictures were read from, kept to pick again once the file that plays is known
+    @ObservationIgnored private var trickItem: Item?
+    /// the title already being asked about again
+    @ObservationIgnored private var trickAsked = ""
+
+    /// The server makes a title's pictures when it starts playing, if it has none yet (seconds for an episode, about a minute for a
+    /// film): it is asked again three times, then left alone.
+    private func awaitTrick() {
+        let id = itemId
+        guard trick == nil, !isLive, !id.isEmpty, trickAsked != id else { return }
+        trickAsked = id
+        tasks.append(Task { [weak self] in
+            for wait in [30, 30, 60] as [UInt64] {
+                try? await Task.sleep(nanoseconds: wait * 1_000_000_000)
+                guard !Task.isCancelled, let s = self, !s.gone, s.itemId == id, s.trick == nil else { return }
+                let r: ItemsResult? = try? await Api.get("/Items", ["userId": Api.uid, "Ids": id, "Fields": "Trickplay"])
+                guard !Task.isCancelled, s.itemId == id, let it = r?.items.first, let t = TrickSheets(it, playing: s.ms?.id) else { continue }
+                s.trickItem = it; s.trick = t
+                return
+            }
+        })
+    }
+    /// pictures the phone takes from the file itself, for one the server has made none for
+    var frames: FrameStills?
+    var stills: (any StillSource)? { trick ?? frames }
+    /// titles like this one (nil: not asked for yet)
+    var similar: [Item]?
+    @ObservationIgnored private var similarTo = ""
+    func loadSimilar() async {
+        guard similar == nil, !similarTo.isEmpty else { return }
+        let id = similarTo
+        let r: ItemsResult? = try? await Api.get("/Items/\(id)/Similar", ["userId": Api.uid, "limit": 20])
+        if id == similarTo { similar = r?.items.filter { $0.type == "Movie" || $0.type == "Series" } ?? [] }
+    }
     var gate: GateInfo?
+    /// the stream waited on the server's first chunk: its checklist stays up until the picture starts (the web's)
+    var hadGate = false
+    /// the picture has started playing (the checklist's last step, "Begin streaming on client")
+    var clientStarted = false
     var elapsed: Double = 0
     var busy = false
     var downloaded: Double = 0
     var subIndex = -1
     var audioIndex = -1
-    var maxBitrate = Settings.shared.maxBitrate
+    var maxBitrate = Settings.shared.videoBitrate
     /// playing a film or episode saved on the phone (no stream; the place watched is kept on the phone too)
     var local: DLItem?
 
@@ -152,6 +196,8 @@ final class VideoModel {
         request = PlayRequest(itemId: id)
         source = nil; ms = nil; subIndex = -1; audioIndex = -1; downloaded = 0
         prevId = nil; nextId = nil; gate = nil; error = ""
+        chapters = []; cast = []; trick = nil; trickItem = nil; trickAsked = ""; frames = nil; similar = nil
+        maxBitrate = Settings.shared.videoBitrate // the network may have changed since the last one
         phase = .loading; message = "Opening the stream…"
         do { try await startItem(id); if request.itemId == id { pendingId = nil } }
         catch {
@@ -193,7 +239,7 @@ final class VideoModel {
             let st = stName(low["status"])
             let g = low["gate"] as? [String: Any]
             if let g, (g["open"] as? Bool) != true, st != "InLibrary" {
-                phase = .gate
+                phase = .gate; hadGate = true
                 gate = gateInfo(st, low)
                 try await waitForGate(tm)
             }
@@ -217,11 +263,14 @@ final class VideoModel {
         if !dl.needsSync, let it = await VideoDownloads.quickItem(dl.id), let ud = it.userData {
             pos = ud.played == true ? 0 : Double(ud.playbackPositionTicks ?? 0) / 1e7
             favourite = it.isFavourite
+            if !stale(dl.id) { extras(it) }
         }
         if stale(dl.id) || gone { return }
         startSec = (duration > 0 && pos / duration > 0.95) ? 0 : pos
         let n = VideoDownloads.shared.neighbours(dl)
         prevId = n.prev; nextId = n.next
+        eps = dl.isEpisode ? VideoDownloads.shared.items.values.filter { $0.seriesId == dl.seriesId && $0.done }.map { VEp($0) }
+            .sorted { ($0.season, $0.number ?? 0) < ($1.season, $1.number ?? 0) } : []
         openLocal(dl, at: startSec)
     }
 
@@ -237,11 +286,22 @@ final class VideoModel {
         startSec = start
         keyN += 1
         source = VSource(url: VideoDownloads.abs(f), transcode: false, key: keyN)
+        frames = FrameStills(VideoDownloads.abs(f))
         subIndex = -1; audioIndex = -1
         phase = .ready
     }
 
+    private func extras(_ it: Item) {
+        // a single chapter is only the start of the file
+        let ch = (it.chapters ?? []).enumerated().map { VChapter(start: Double($1.startPositionTicks ?? 0) / 1e7, name: $1.name ?? "Chapter \($0 + 1)") }
+        chapters = ch.count > 1 ? ch : []
+        cast = (it.people ?? []).filter { $0.type == "Actor" || $0.type == "GuestStar" }.prefix(30).map { CastPerson(name: $0.name ?? "", role: $0.role, img: Pic.person($0)) }
+        trickItem = it; trick = TrickSheets(it)
+        similarTo = it.type == "TvChannel" ? "" : it.seriesId ?? it.id
+    }
+
     private func fromItem(_ it: Item) {
+        extras(it)
         let pos = it.userData?.playbackPositionTicks ?? 0
         poster = Pic.poster(it, h: 700)
         if it.type == "TvChannel" {
@@ -268,6 +328,7 @@ final class VideoModel {
                 // a lookup cancelled by a switch to another episode must not write its neighbours onto this one
                 if let r: ItemsResult = try? await Api.get("/Shows/\(sid)/Episodes", ["userId": Api.uid]), !Task.isCancelled {
                     let list = r.items
+                    eps = list.map { VEp($0) }
                     if let i = list.firstIndex(where: { $0.id == it.id }) {
                         prevId = i > 0 ? list[i - 1].id : nil
                         nextId = i < list.count - 1 ? list[i + 1].id : nil
@@ -287,7 +348,7 @@ final class VideoModel {
         duration = (Double(td.runtime ?? "") ?? 0) * 60
         tmdb = t
         poster = Pic.tmdb(td.poster, "w500")
-        phase = .gate
+        phase = .gate; hadGate = true
         gate = GateInfo(status: "Requested")
         // the plugin only recognises a not-yet-in-library film's id after it has appeared in a search: search first
         _ = try? await Api.items(["searchTerm": td.title, "IncludeItemTypes": "Movie", "Recursive": true, "Limit": 20])
@@ -447,10 +508,14 @@ final class VideoModel {
             if b > -1 { try await open(id, at: start, sub: b); return }
         }
         phase = .ready
+        // the file that plays may not be the one the pictures were picked for
+        if ms.id != self.ms?.id, let it = trickItem, it.id == id { trick = TrickSheets(it, playing: ms.id) }
         self.ms = ms; itemId = id; playSession = pi["PlaySessionId"] as? String ?? ""
         startSec = start
         keyN += 1
         source = VSource(url: src.0, transcode: src.1, key: keyN)
+        // (not one still being fetched on demand: what a finger reaches for may not be there yet)
+        frames = src.1 || isLive || src.0.path.contains("/OnDemand/") ? nil : FrameStills(src.0)
         subIndex = o.sub; audioIndex = o.audio; maxBitrate = o.bitrate
     }
 
@@ -485,6 +550,7 @@ final class VideoModel {
         let path = kind == "Playing" ? "/Sessions/Playing" : kind == "Stopped" ? "/Sessions/Playing/Stopped" : "/Sessions/Playing/Progress"
         let body = reportBody(position: position, paused: paused)
         Task { _ = try? await Api.request(path, method: "POST", body: body, quiet: true) }
+        if kind == "Playing" { awaitTrick() }
     }
 }
 

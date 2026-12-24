@@ -7,8 +7,24 @@ import SwiftUI
 //  - Only the sung row sits in a TimelineView. The other rows are Equatable and static.
 //  - Which row is sung is not polled per frame: LyricsClock sleeps until the next row's start (or a seek / pause).
 
+/// The playing time of ONE song. Once another song is on, it stays where it was: lyrics fading out after a skip keep still
+/// instead of jumping back to their first line with the new song's 0:00.
+@MainActor
+final class SongTime {
+    let song: String?
+    let player: PlayerModel
+    private var last = 0.0
+    init(_ song: String?, _ player: PlayerModel) { self.song = song; self.player = player; last = player.now }
+    private var on: Bool { song == nil || player.current?.id == song }
+    var now: Double { if on { last = player.now }; return last }
+    var isPlaying: Bool { on && player.isPlaying }
+    /// (lines left behind keep their brightness: they are not dimmed as paused ones are)
+    var dimmed: Bool { on && !player.isPlaying }
+}
+
 // MARK: - Clock: the current and scroll-target row, changed only at row boundaries
 
+@MainActor
 @Observable
 final class LyricsClock {
     private(set) var idx = -1
@@ -17,10 +33,16 @@ final class LyricsClock {
     private(set) var fill = -1
     /// the last change of the sung row was a jump (back, or past more than one row: a seek), not the song moving on
     private(set) var jumped = false
+    /// the line that last finished filling by itself: it shrinks and blurs as always, even just after a seek (when the others are set at once)
+    private(set) var filled = -1
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var ends: [Double] = []
+    /// the line that was tapped, and the time the song was sent to (a second before it): it is the sung line from the tap on, so the
+    /// line above doesn't light up and the column doesn't move up for that second
+    @ObservationIgnored private var pin: (i: Int, from: Double, at: Date)?
+    func hold(_ i: Int, from: Double) { pin = (i, from, Date()); filled = -1 }
 
-    func run(starts: [Double], sstarts: [Double], ends: [Double], player: PlayerModel) {
+    func run(starts: [Double], sstarts: [Double], ends: [Double], player: SongTime) {
         task?.cancel()
         self.ends = ends
         step(starts, sstarts, player) // the current row now, before the first frame, so an opening screen can scroll to it
@@ -35,17 +57,26 @@ final class LyricsClock {
 
     /// Updates the sung row and the scroll target; returns how long to sleep before the next boundary.
     @discardableResult
-    private func step(_ starts: [Double], _ sstarts: [Double], _ player: PlayerModel) -> Double {
+    private func step(_ starts: [Double], _ sstarts: [Double], _ player: SongTime) -> Double {
         let t = player.now + Lyr.ahead
-        let i = Lyr.indexAt(starts, t)
-        let s = max(i, Lyr.indexAt(sstarts, t))
+        var i = Lyr.indexAt(starts, t)
+        // (over once the song has reached the line, or was moved somewhere else)
+        if let p = pin, i >= p.i || (t < p.from - 0.3 && Date().timeIntervalSince(p.at) > 0.6) { pin = nil }
+        if let p = pin { i = p.i }
+        let s = max(i, pin == nil ? Lyr.indexAt(sstarts, t) : i)
+        let moved = i != idx
         if i != idx { let j = i < idx || i > idx + 1; if j != jumped { jumped = j }; idx = i }
         if s != sidx { sidx = s }
-        // the line before still filling (its last word ends after now)
+        // the line before still filling (its last word ends after now); also above a tapped line, whose song starts a second before it
         var f = -1
         var k = i - 1
         while k >= 0 && k >= i - 2 { if ends.indices.contains(k), ends[k] > t { f = k; break }; k -= 1 }
-        if f != fill { fill = f }
+        if f != fill {
+            let own = !moved && fill >= 0 && ends.indices.contains(fill) && ends[fill] <= t && ends[fill] > t - 0.5 // its words ran out (not a seek past them)
+            let done = own ? fill : -1
+            if done != filled { filled = done }
+            fill = f
+        }
         // sleep until the next boundary (either list, or the filling line's end), capped so a seek or pause is noticed within 0.25 s
         let nextA = i + 1 < starts.count ? starts[i + 1] : .infinity
         let nextS = s + 1 < sstarts.count ? sstarts[s + 1] : .infinity
@@ -67,7 +98,20 @@ private func rowText(_ words: [LyricWord], base: Int, size: CGFloat) -> Text {
     for (k, w) in words.enumerated() {
         out = out + Text(w.w).customAttribute(WordTag(i: base + k))
     }
-    return out.font(.lato(size))
+    return out.font(.lyric(size))
+}
+
+private struct RowWords: View, Equatable {
+    let words: [LyricWord]
+    let base: Int
+    let size: CGFloat
+    let ink: Color
+    static func == (a: RowWords, b: RowWords) -> Bool {
+        a.base == b.base && a.size == b.size && a.ink == b.ink && a.words.count == b.words.count && zip(a.words, b.words).allSatisfy { $0.w == $1.w }
+    }
+    var body: some View {
+        rowText(words, base: base, size: size).foregroundStyle(ink).lineSpacing(6).fixedSize(horizontal: false, vertical: true)
+    }
 }
 
 /// The web's letter jump: a word of n letters sung for at least max(360, 240 + 40 n) ms has its letters rise one after another.
@@ -158,11 +202,15 @@ private struct WipeRenderer: TextRenderer {
     func draw(layout: Text.Layout, in ctx: inout GraphicsContext) {
         if t == .infinity { for line in layout { for run in line { ctx.draw(run) } }; return } // not sung: plain, fully lit
         let edge = Double(size) * 0.9 // the soft edge's width
+        var dimmed = ctx; dimmed.opacity = dim
         for line in layout {
             for run in line {
                 guard let tag = run[WordTag.self], let w = word(tag.i) else { ctx.draw(run); continue }
                 let r = run.typographicBounds.rect
                 let dur = max(0.05, wordEnd(w) - w.t)
+                // most words of the row are well past or well ahead: plainly lit or plainly dim, with nothing to work out
+                if t - w.t < -0.5 { dimmed.draw(run); continue }
+                if t - w.t > max(dur, 0.3) + 0.5 { ctx.draw(run); continue }
                 // the middle of the soft edge, in px from the word's left: crosses the word while it is sung (through its syllables' times)
                 let sweep = Sweep(w, run: run, rect: r, dur: dur)
                 let rel = t - w.t
@@ -245,12 +293,13 @@ private struct LyricRow: View, Equatable {
     let active: Bool
     let level: Double // brightness: 1 current, .3 next, .15 others
     let playing: Bool
-    let player: PlayerModel
+    let player: SongTime
     var dimmed = false // paused: every row at 7 %, faded in and out
     var soft = false // out of focus (the web's blur of the lines not being sung)
     var tick = 0 // changes on a seek while paused, so the sung row redraws at the new place
     var snap = false // a seek: every row takes its new look at once (no fades, no grow, no blur easing)
-    var onTap: () -> Void = {}
+    var onTap: (CGFloat) -> Void = { _ in }
+    static let blurIn = Animation.easeInOut(duration: 0.7).delay(0.84)
 
     static func == (a: LyricRow, b: LyricRow) -> Bool {
         a.ink == b.ink && a.line.id == b.line.id && a.size == b.size && a.active == b.active && a.level == b.level && a.playing == b.playing && a.tick == b.tick && a.soft == b.soft && a.dimmed == b.dimmed
@@ -260,16 +309,17 @@ private struct LyricRow: View, Equatable {
         VStack(alignment: .leading, spacing: 0) {
             if line.brk {
                 if active {
-                    TimelineView(.animation(minimumInterval: Power.shared.low ? 1.0 / 60.0 : nil, paused: !playing)) { _ in
+                    TimelineView(.animation(minimumInterval: Power.shared.low ? 1.0 / 30.0 : nil, paused: !playing)) { _ in
                         Dots(ink: ink, line: line, t: player.now + Lyr.ahead, size: size)
                     }
+                    .modifier(FadeIn())
                 } else {
                     Dots(ink: ink, line: line, t: 0, size: size)
                 }
             } else if let words = line.words {
                 timed(words)
             } else {
-                Text(line.text).font(.lato(size)).foregroundStyle(ink.color())
+                Text(line.text).font(.lyric(size)).foregroundStyle(ink.color())
                     .lineSpacing(6).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -284,21 +334,19 @@ private struct LyricRow: View, Equatable {
         .animation(.easeInOut(duration: 0.4), value: dimmed)
         // out of focus: sharp at once when it comes into focus; going out, it first finishes shrinking (0.8 s), then blurs over 0.7 s
         .blur(radius: soft ? size * 0.1 : 0)
-        .animation(snap ? nil : (soft ? .easeInOut(duration: 0.7).delay(0.84) : .easeOut(duration: 0.25)), value: soft)
+        .animation(snap ? nil : (soft ? Self.blurIn : .easeOut(duration: 0.25)), value: soft)
         .scaleEffect(active && !line.brk ? 1.08 : 1, anchor: .leading)
         // growing: done in 0.5 s, so the line is at full size (it turns current 0.65 s ahead) before its first word is sung; shrinking keeps the slow 0.8 s
         .animation(snap ? nil : (active ? .timingCurve(0.25, 0.1, 0.25, 1, duration: 0.5) : .timingCurve(0.45, 0.05, 0.15, 1, duration: 0.8)), value: active)
         .contentShape(Rectangle())
-        .onTapGesture(perform: onTap)
+        .onTapGesture { p in onTap(p.y) }
     }
 
     @ViewBuilder private func timed(_ words: [LyricWord]) -> some View {
         let back = line.back ?? []
         // same Text whether sung or not: only the renderer's time changes, never the layout
         if active {
-            TimelineView(.animation(minimumInterval: Power.shared.low ? 1.0 / 60.0 : nil, paused: !playing)) { _ in
-                face(words, back, t: player.now + Lyr.ahead)
-            }
+            Sung(words: words + back, playing: playing, player: player) { t in face(words, back, t: t) }
         } else {
             // a row that is not sung is drawn fully lit (its level dims it), with no per-frame work
             face(words, back, t: .infinity)
@@ -307,19 +355,79 @@ private struct LyricRow: View, Equatable {
 
     private func face(_ words: [LyricWord], _ back: [LyricWord], t: Double) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            rowText(words, base: 0, size: size)
-                .foregroundStyle(ink.color())
-                .lineSpacing(6)
-                .textRenderer(WipeRenderer(t: t, words: words, back: [], size: size))
-                .fixedSize(horizontal: false, vertical: true)
+            // the text itself is its own unchanging view, laid out once: only the renderer over it changes from frame to frame
+            // (built here, the whole line was put together and laid out again sixty times a second)
+            RowWords(words: words, base: 0, size: size, ink: ink.color()).equatable()
+                .textRenderer(WipeRenderer(t: t, words: words, back: [], size: size, dim: ink.dim))
             if !back.isEmpty {
-                rowText(back, base: 10_000, size: size * 0.7)
-                    .foregroundStyle(ink.color(0.7))
-                    .textRenderer(WipeRenderer(t: t, words: [], back: back, size: size * 0.7))
-                    .fixedSize(horizontal: false, vertical: true)
+                RowWords(words: back, base: 10_000, size: size * 0.7, ink: ink.color(0.7)).equatable()
+                    .textRenderer(WipeRenderer(t: t, words: [], back: back, size: size * 0.7, dim: ink.dim))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Redraws the sung row every frame, but only while one of its words is moving (coming in, being filled, settling). In the
+/// pauses between words, and after the last one until the next line, nothing changes and nothing is drawn.
+private struct Sung<Content: View>: View {
+    let words: [LyricWord]
+    let playing: Bool
+    let player: SongTime
+    @ViewBuilder let content: (Double) -> Content
+    @State private var moving = true
+
+    /// whether anything moves at `t`, and how long until that may change
+    private func look(_ t: Double) -> (Bool, Double) {
+        var next = Double.infinity, end = -Double.infinity
+        for w in words {
+            let a = w.t - 0.5, b = wordEnd(w) + 0.55
+            if t < a { next = min(next, a) } else if t < b { end = max(end, b) }
+        }
+        return end > t ? (true, end - t) : (false, next - t)
+    }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: Power.shared.low ? 1.0 / 30.0 : nil, paused: !playing || !moving)) { _ in
+            content(player.now + Lyr.ahead)
+        }
+        .task(id: playing) {
+            guard playing else { return }
+            while !Task.isCancelled {
+                let (m, wait) = look(player.now + Lyr.ahead)
+                if m != moving { moving = m }
+                // looked at again within 0.15 s whatever happens: a seek can land anywhere
+                try? await Task.sleep(for: .seconds(max(0.01, min(0.15, wait))))
+            }
+        }
+    }
+}
+
+/// The lyrics column's soft top and bottom: eased curves (no visible band where a straight ramp would end). `top`: the soft top is on.
+private struct LyricsFade: View {
+    let top: Bool
+    var body: some View {
+        LinearGradient(gradient: Self.gradient, startPoint: .top, endPoint: .bottom)
+            .overlay(alignment: .top) {
+                // off: the top fifth is filled in
+                GeometryReader { g in Color.black.frame(height: g.size.height * 0.21).opacity(top ? 0 : 1) }
+            }
+    }
+
+    private static let gradient: Gradient = {
+        func ss(_ u: Double) -> Double { let x = max(0, min(1, u)); return x * x * (3 - 2 * x) }
+        var stops: [Gradient.Stop] = []
+        for k in 0...10 { let u = Double(k) / 10; stops.append(.init(color: .black.opacity(ss(u)), location: 0.2 * u)) }
+        for k in 0...10 { let u = Double(k) / 10; stops.append(.init(color: .black.opacity(ss(1 - u)), location: 0.68 + 0.32 * u)) }
+        return Gradient(stops: stops)
+    }()
+}
+
+/// Comes up softly each time it appears.
+private struct FadeIn: ViewModifier {
+    @State private var up = false
+    func body(content: Content) -> some View {
+        content.opacity(up ? 1 : 0).onAppear { withAnimation(.easeInOut(duration: 0.6)) { up = true } }
     }
 }
 
@@ -359,9 +467,31 @@ private struct SeekWatch: View {
 
 // MARK: - The column
 
+/// How far the lines have slid by themselves in the last fifth of a second (nothing is redrawn for it).
+@MainActor
+private final class Slide {
+    private var past: [(at: Double, y: CGFloat)] = []
+    func at(_ y: CGFloat, own: Bool) {
+        if own { past = []; return } // moved by the person's own finger
+        let now = CACurrentMediaTime()
+        past.removeAll { now - $0.at > 0.5 }
+        past.append((now, y))
+    }
+    func moved() -> CGFloat {
+        let now = CACurrentMediaTime()
+        guard let last = past.last, now - last.at < 0.2 else { return 0 } // at rest since
+        let then = past.last { now - $0.at >= 0.2 } ?? past[0]
+        let d = last.y - then.y
+        return d > 0 && d < 120 ? d : 0 // (a jump after a seek is not a slide)
+    }
+}
+
 struct LyricsView: View {
     let lines: [LyricLine]
     let player: PlayerModel
+    @State private var time: SongTime
+    /// covered (the full queue) or fading out: the words stop being drawn
+    var unseen = false
     var topInset: CGFloat = 40
     var bottomInset: CGFloat = 200
     /// where the sung line rests, down the column (0.4; higher while the small queue covers the lower part)
@@ -369,17 +499,22 @@ struct LyricsView: View {
 
     @Environment(\.ink) private var ink
     @State private var clock = LyricsClock()
+    @State private var slide = Slide()
     @State private var hold = Date.distantPast
     @State private var seekTick = 0
     @State private var placed = false
+    @State private var openedAt = Date.distantPast // just opened: put at the sung line, never slid to it
+    @State private var scrolled = false // moved off the top (for the soft top while the person scrolls)
     @State private var browsing = false // the person is scrolling the lyrics: every row is drawn
     @State private var seekedAt = Date.distantPast // a seek (the bar let go, a line tapped, the lock screen) just landed
 
     // written out (not the memberwise one): the private state above would make that initializer private
-    init(lines: [LyricLine], player: PlayerModel, topInset: CGFloat = 40, bottomInset: CGFloat = 200, anchor: CGFloat = 0.4) {
+    init(lines: [LyricLine], player: PlayerModel, song: String? = nil, unseen: Bool = false, topInset: CGFloat = 40, bottomInset: CGFloat = 200, anchor: CGFloat = 0.4) {
         self.anchor = anchor
         self.lines = lines
         self.player = player
+        _time = State(initialValue: SongTime(song, player))
+        self.unseen = unseen
         self.topInset = topInset
         self.bottomInset = bottomInset
     }
@@ -387,13 +522,17 @@ struct LyricsView: View {
     var body: some View {
         let idx = clock.idx
         let synced = lines.contains { $0.t != nil }
-        let playing = player.isPlaying
+        let playing = time.isPlaying
         // a seek: rows ahead go dark and rows behind lit at once, as if the song had always been there
         let snap = clock.jumped || Date().timeIntervalSince(seekedAt) < 1.0
+        // the soft top: off while the first line is in focus, so close under the title it is whole; it comes in as that line blurs
+        let first = lines.firstIndex { !$0.brk } ?? 0
+        let past = synced && idx > first && clock.fill != first
+        let byHand = (browsing || !synced) && scrolled
         ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
-                    Color.clear.frame(height: topInset)
+                    Color.clear.frame(height: max(0, topInset))
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(lines.enumerated()), id: \.element.id) { i, l in
                             let isActive = synced && i == idx
@@ -406,14 +545,22 @@ struct LyricsView: View {
                             LyricRow(
                                 ink: ink, line: l, size: 30,
                                 active: isActive || filling || !synced,
-                                level: !synced ? 0.9 : (isActive || filling || (i < idx && l.words != nil) ? 1 : (upcoming ? 0.3 : 0.15)),
-                                playing: playing && (isActive || filling),
-                                player: player,
-                                dimmed: !playing,
+                                level: !synced ? 0.9 : (isActive || filling || (i < idx && l.words != nil) ? 1 : (upcoming ? ink.dim : ink.dim / 2)),
+                                playing: playing && !unseen && (isActive || filling),
+                                player: time,
+                                dimmed: time.dimmed,
                                 soft: synced && !l.brk && !isActive && !filling && !near,
                                 tick: seekTick,
-                                snap: snap,
-                                onTap: { if let lt = l.t { player.seek(to: max(0, lt - 0.05)); hold = .distantPast; Task { try? await Task.sleep(for: .milliseconds(60)); start() } } }
+                                snap: snap && i != clock.filled,
+                                onTap: { y in
+                                    // the lines were sliding up as the finger came down: it is taken for the line that was there
+                                    // when it was aimed, a fifth of a second before, not the one that slid under it
+                                    let i = y < slide.moved() && i > 0 && !lines[i - 1].brk ? i - 1 : i
+                                    if let lt = lines[i].t {
+                                    let to = max(0, lt - 1)
+                                    clock.hold(i, from: to)
+                                    if clock.sidx == i { browsing = false; withAnimation(.timingCurve(0.45, 0.05, 0.15, 1, duration: 0.4)) { proxy.scrollTo(i, anchor: UnitPoint(x: 0.5, y: anchor)) } }
+                                    player.seek(to: to); hold = .distantPast; Task { try? await Task.sleep(for: .milliseconds(60)); start() } } }
                             )
                             .equatable()
                             // culling: rows well away from the sung line are not drawn (no text, no blur), only kept for the layout.
@@ -428,6 +575,8 @@ struct LyricsView: View {
                     }
                     Color.clear.frame(height: bottomInset)
                 }
+                // (below 0: into the first row's own empty 25 points)
+                .padding(.top, min(0, topInset))
                 // the same margin both sides: a line scrolled to is centred, and uneven margins put its centre off the column's,
                 // which slid every line sideways a little at each line change
                 .padding(.horizontal, 18)
@@ -439,11 +588,24 @@ struct LyricsView: View {
                 if new < old {
                     var t = Transaction(); t.disablesAnimations = true
                     withTransaction(t) { proxy.scrollTo(max(0, new), anchor: UnitPoint(x: 0.5, y: anchor)) }
+                    // a slide to the next line that was still running could win over it, and left the tapped line above its place: put
+                    // there once more by a short slide of its own (which takes the running one over), and checked when both are over
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(50))
+                        guard clock.sidx == new, Date() > hold else { return }
+                        withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(max(0, new), anchor: UnitPoint(x: 0.5, y: anchor)) }
+                        try? await Task.sleep(for: .milliseconds(850))
+                        guard clock.sidx == new, Date() > hold else { return }
+                        proxy.scrollTo(max(0, new), anchor: UnitPoint(x: 0.5, y: anchor))
+                    }
                     return
                 }
                 guard new >= 0 else { return }
-                // just after a seek: straight there (no glide)
-                if Date().timeIntervalSince(seekedAt) < 1.0 {
+                // just opened, just after a seek, or further on than the next lines (back from the background): straight there (no glide).
+                // Opened: only while the lines are being put at their place; the song then moving on to its next line glides as always
+                // (coming back to the app opens them afresh, and a line changing in that moment jumped)
+                let opening = Date().timeIntervalSince(openedAt) < 0.8 && (!placed || old < 0 || new > old + 1)
+                if Date().timeIntervalSince(seekedAt) < 1.0 || opening || new > old + 3 {
                     var t = Transaction(); t.disablesAnimations = true
                     withTransaction(t) { proxy.scrollTo(new, anchor: UnitPoint(x: 0.5, y: anchor)) }
                     return
@@ -452,14 +614,30 @@ struct LyricsView: View {
                     proxy.scrollTo(new, anchor: UnitPoint(x: 0.5, y: anchor))
                 }
             }
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in slide.at(y, own: browsing) }
+            .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > 24 } action: { _, on in scrolled = on }
+            .mask {
+                LyricsFade(top: past || byHand)
+                    // with the first line's own blur (LyricRow); by hand at once, so no line runs over the title
+                    .animation(byHand ? .easeOut(duration: 0.25) : (snap && clock.filled != first ? nil : (past ? LyricRow.blurIn : .easeOut(duration: 0.25))), value: past || byHand)
+            }
             .opacity(placed ? 1 : 0)
             .onAppear {
+                openedAt = Date()
                 start()
+                // (with no animation: this happens inside the sheet's own opening animation, which slid the lines from the top to the
+                // sung one as the screen came up)
+                @MainActor func place() {
+                    guard synced, clock.sidx >= 0 else { return }
+                    var t = Transaction(); t.disablesAnimations = true
+                    withTransaction(t) { proxy.scrollTo(clock.sidx, anchor: UnitPoint(x: 0.5, y: anchor)) }
+                }
                 // the lazy column has no layout yet on the first pass: place it, then place it again once it has, then show it
-                if synced, clock.sidx >= 0 { proxy.scrollTo(clock.sidx, anchor: UnitPoint(x: 0.5, y: anchor)) }
+                place()
                 DispatchQueue.main.async {
-                    if synced, clock.sidx >= 0 { proxy.scrollTo(clock.sidx, anchor: UnitPoint(x: 0.5, y: anchor)) }
-                    withAnimation(.easeOut(duration: 0.2)) { placed = true }
+                    place()
+                    // shown at once (a fade let a slow first open slide the sheet up with the lyrics still hidden)
+                    withAnimation(.easeOut(duration: 0.06)) { placed = true }
                 }
             }
             .onChange(of: lines.first?.id) { _, _ in start() }
@@ -475,6 +653,8 @@ struct LyricsView: View {
             // a seek (a row tap or the bar) while paused: the paused sung row is redrawn, as it is not on a timeline
             // only this tiny view reads the position (it changes twice a second): the column itself is not redrawn for it
             .background { if !playing { SeekWatch(player: player) { seekTick += 1 } } }
+            // nobody sees them in the background: the lines rest (NowPlaying puts them up afresh on the way back)
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in clock.stop() }
             .onDisappear { clock.stop() }
         }
     }
@@ -491,6 +671,6 @@ struct LyricsView: View {
             let ws = (l.words ?? []) + (l.back ?? [])
             return ws.map { ($0.e ?? 0) > $0.t ? $0.e! : $0.t + 0.25 }.max() ?? -.infinity
         }
-        clock.run(starts: Lyr.activeStarts(lines), sstarts: Lyr.scrollStarts(lines), ends: ends, player: player)
+        clock.run(starts: Lyr.activeStarts(lines), sstarts: Lyr.scrollStarts(lines), ends: ends, player: time)
     }
 }

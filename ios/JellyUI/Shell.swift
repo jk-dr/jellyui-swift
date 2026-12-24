@@ -7,15 +7,30 @@ enum Insets {
     static var window: UIWindow? {
         UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.windows.first(where: { $0.isKeyWindow }) }.first
     }
-    /// every window of the app: a web view playing video (the trailer) can briefly become the key window, with no insets of
-    /// its own, and the header must not jump up under the status bar when it does
-    private static var windows: [UIWindow] {
-        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap { $0.windows }
+    /// the upright phone's margins (status bar, home indicator), measured by the root view. They were read from the window
+    /// while a page was being laid out, which made the system lay the page out again inside itself ("cycle detected").
+    /// The last measured ones are kept, so the first page of a launch is right at once.
+    @Observable final class Margins {
+        static let shared = Margins()
+        var top: CGFloat = 62
+        var bottom: CGFloat = 34
+        private init() {
+            if let v = UserDefaults.standard.array(forKey: "margins") as? [Double], v.count == 2 { top = v[0]; bottom = v[1] }
+        }
+        /// sideways (a film) or with the keyboard up the numbers mean something else: they are left as they were
+        func measured(_ e: EdgeInsets) {
+            guard e.top > 15, e.bottom < 60, e.top != top || e.bottom != bottom else { return }
+            top = e.top; bottom = e.bottom
+            UserDefaults.standard.set([Double(top), Double(bottom)], forKey: "margins")
+        }
     }
-    static var top: CGFloat { let v = windows.map { $0.safeAreaInsets.top }.max() ?? 0; return v > 0 ? v : 62 }
+    static var top: CGFloat { Margins.shared.top }
     /// the MONARTH bar under the status bar, on every page
     static let head: CGFloat = 50
-    static var bottom: CGFloat { let v = windows.map { $0.safeAreaInsets.bottom }.max() ?? 0; return v > 0 ? v : 34 }
+    static var bottom: CGFloat {
+        let s = UIScreen.main.bounds.size
+        return s.width > s.height ? 21 : Margins.shared.bottom // sideways the home indicator takes 21
+    }
     static let mini: CGFloat = 88 // the floating player bar (one row, no progress) and its gap
     /// the native tab bar's height above the home indicator (iOS 26 floating glass bar)
     static let bar: CGFloat = 56
@@ -31,9 +46,14 @@ enum Route: Hashable {
     case artist(String)
     case genre(String)
     case service(String)
-    case photos(String)
+    case photos(String) // a library with no section of its own (books, photos), or a folder in one
+    case book(String)
     case settings
-    case discover(String) // "movie" or "tv": the trending and popular rows for one kind
+    case settingsPage(SettingsPage) // one of its pages
+    case discoverArtist(Int) // Discover › Music: an artist not in the library, by Deezer id
+    case discoverAlbum(Int) // Discover › Music: an album not in the library, by Deezer id
+    case discover(String) // "movie" or "tv": the trending and popular rows for one kind; "music": songs not in the library yet
+    case library(Lib) // a library's page opened from Home (slides in like any page)
 }
 
 /// What to play in the video player: a library item, or an on-demand title by its TMDB id.
@@ -66,6 +86,9 @@ final class Nav {
     }
     var paths: [RootTab: [Route]] = [.home: [], .libraries: [], .search: [], .settings: []]
     var play: PlayRequest?
+    /// the photo viewer, and the book being read: both over everything, like a film
+    var photos: PhotoShow?
+    var reading: SavedBook?
 
     /// the open tab's stack
     var path: [Route] {
@@ -73,9 +96,38 @@ final class Nav {
         set { paths[tab] = newValue }
     }
 
+    /// pages opened from a tile: they grow out of it (and shrink back into it on a swipe down) instead of sliding in
+    var zoomed: Set<Route> = []
+    /// which tile each page was opened from (a title can be in two rows at once): the page grows out of that one
+    var zoomFrom: [Route: String] = [:]
+    /// what the tile already showed (its name and picture): the page's loading state draws them instead of grey blocks
+    struct Seed { var title: String; var img: URL? }
+    @ObservationIgnored var seeds: [Route: Seed] = [:]
+    /// a page's own colour (a genre's), which the header takes on while that page is on top
+    var tints: [Route: Color] = [:]
+    func open(_ r: Route, title: String? = nil, img: URL? = nil, row: String = "") {
+        switch r { case .movie, .show, .album, .playlist, .discoverAlbum, .discoverArtist, .genre: zoomed.insert(r); zoomFrom[r] = "\(r)|\(row)"; default: break }
+        if let title { seeds[r] = Seed(title: title, img: img) }
+        // a second tap while the first page is still opening is dropped: its page waited for the first to finish, then tried to
+        // grow out of a tile that was no longer on screen, which crashed the app
+        guard Date().timeIntervalSince(openedAt) > 0.6 else { return }
+        openedAt = Date()
+        go(r)
+    }
+    @ObservationIgnored private var openedAt = Date.distantPast
+    /// Waits out a page that is just opening from its tile, so new data doesn't replace the tile under it.
+    @MainActor func settled() async {
+        while true {
+            let left = 0.7 - Date().timeIntervalSince(openedAt)
+            if left <= 0 { return }
+            try? await Task.sleep(nanoseconds: UInt64(left * 1e9))
+        }
+    }
+
     func go(_ r: Route) {
         FrameMonitor.event("go", String(describing: r))
         if r == .settings { tab = .settings; paths[.settings] = []; return }
+        if path.last == r { return } // already on it
         path.append(r)
     }
     /// open a library in the Libraries tab, at its root
@@ -93,6 +145,7 @@ extension Item {
         case "Playlist": return .playlist(id)
         case "Audio": return .album(albumId ?? id)
         case "MusicArtist": return .artist(id)
+        case "Book": return .book(id)
         default: return .photos(id)
         }
     }
@@ -110,13 +163,21 @@ struct RootView: View {
         @Bindable var n = nav
         ZStack {
             Color.bg.ignoresSafeArea()
-            TabView(selection: $n.tab) {
+            Color.clear.ignoresSafeArea(.keyboard).onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { Insets.Margins.shared.measured($0) }
+                .allowsHitTesting(false).accessibilityHidden(true)
+            // coming back to Home from another tab keeps the page left open there (a genre, a film…); tapping Home while
+            // already on it goes back to the Home page itself
+            TabView(selection: Binding(get: { n.tab }, set: { t in
+                if t == .home && n.tab == .home { n.paths[.home] = [] }
+                if t == .settings && n.tab == .settings { n.paths[.settings] = [] } // Settings again: back to its first page
+                n.tab = t
+            })) {
                 Tab("Home", systemImage: "house.fill", value: RootTab.home) {
-                    TabStack(tab: .home) { if net.online { HomeScreen() } else { OfflineScreen() } }
+                    TabStack(tab: .home) { HomeScreen() } // offline: the same pages, with what isn't on the phone greyed out
                 }
                 Tab("Libraries", systemImage: "books.vertical.fill", value: RootTab.libraries) {
                     // offline, a library that needs the server shows the offline page (Downloads still opens from its menu)
-                    TabStack(tab: .libraries) { if net.online || nav.lib == .downloads { LibraryRoot() } else { OfflineScreen() } }
+                    TabStack(tab: .libraries) { LibraryRoot() }
                 }
                 Tab("Search", systemImage: "magnifyingglass", value: RootTab.search) {
                     TabStack(tab: .search) { SearchScreen() }
@@ -126,14 +187,35 @@ struct RootView: View {
                 }
             }
             .tint(Color.pink)
+            // under the full screen its moving parts stop, and VoiceOver leaves it alone. (It isn't hidden: its glass bars then had
+            // to be built again as the full screen closed, and the slide stuttered.)
+            .environment(\.still, p.covered)
+            .accessibilityHidden(p.covered)
         }
+        // the lyrics' font, drawn once (unseen) at launch, so the first full-screen open isn't the one that loads it
+        .background { Text("Aa").font(.lato(30)).opacity(0.01).frame(width: 1, height: 1).allowsHitTesting(false).accessibilityHidden(true) }
         .overlay { if p.showFull { NowPlaying().ignoresSafeArea() } }
         .overlay { NotificationsLayer() }
+        .overlay {
+            ZStack {
+                if let s = n.photos { PhotoViewer(show: s) { n.photos = nil }.id(s.id).transition(.opacity) }
+                if let b = n.reading { BookReader(saved: b) { n.reading = nil }.id(b.id).transition(.opacity) }
+            }
+            .ignoresSafeArea().animation(.easeInOut(duration: 0.22), value: n.photos?.id).animation(.easeInOut(duration: 0.22), value: n.reading?.id)
+        }
+        // the film or episode: over everything, faded in (not slid up from the bottom), and the screen turns sideways at once,
+        // so opening and leaving it is one movement instead of a slide followed by a rotation
+        .overlay {
+            if let r = n.play {
+                VideoScreen(request: r).id(r.id).ignoresSafeArea().transition(.opacity).zIndex(20)
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: n.play?.id)
         .environment(nav)
         .modifier(ConfirmHost())
+        .sheet(item: Binding(get: { Editor.shared.target }, set: { Editor.shared.target = $0 })) { EditScreen(id: $0.id) }
         .task { PlayerModel.shared.restore() } // the player bar as it was left
-        // a full-screen cover does not inherit the environment: the film's screen read Nav and crashed
-        .fullScreenCover(item: $n.play) { VideoScreen(request: $0).environment(nav).environment(player) }
+        .task(id: net.online) { if net.online { await SongCache.shared.repairMissing() } }
         #if DEBUG
         .task { await Tour.apply(nav: nav, player: player) }
         #endif
@@ -146,6 +228,7 @@ private struct TabStack<Root: View>: View {
     let tab: RootTab
     @ViewBuilder var root: () -> Root
     @Environment(Nav.self) private var nav
+    @Namespace private var zoomNS
 
     var body: some View {
         let path = Binding<[Route]>(get: { nav.paths[tab] ?? [] }, set: { nav.paths[tab] = $0 })
@@ -154,9 +237,16 @@ private struct TabStack<Root: View>: View {
                 .environment(\.rootPage, true)
                 .toolbar(.hidden, for: .navigationBar)
                 .navigationDestination(for: Route.self) { r in
-                    Destination(route: r).toolbar(.hidden, for: .navigationBar)
+                    if nav.zoomed.contains(r) {
+                        Destination(route: r).toolbar(.hidden, for: .navigationBar)
+                            .environment(\.closeOnPull, CloseAction { nav.back() })
+                            .navigationTransition(.zoom(sourceID: nav.zoomFrom[r] ?? "\(r)|", in: zoomNS))
+                    } else {
+                        Destination(route: r).toolbar(.hidden, for: .navigationBar)
+                    }
                 }
         }
+        .environment(\.zoomNS, zoomNS)
         .overlay(alignment: .top) { TabHeader(tab: tab) }
         .overlay(alignment: .bottom) { MiniSlot() } // pages make their own room for it (PageEnd)
     }
@@ -167,8 +257,27 @@ private struct TabStack<Root: View>: View {
 private struct TabHeader: View {
     let tab: RootTab
     @Environment(Nav.self) private var nav
+    /// on Home: the library a page was opened from (the last library page in the stack), else Home
+    /// the Libraries tab: one of its own sections, or another library (home videos, books…) opened as a page
+    private var libPlace: LibrarySwitcher.Place {
+        if let first = nav.paths[.libraries]?.first, case .photos(let id) = first,
+           let v = LibrarySwitcher.others().first(where: { $0.id == id }) { return .other(v.id, v.title) }
+        return .lib(nav.lib)
+    }
+    private var homePlace: LibrarySwitcher.Place {
+        for r in (nav.paths[.home] ?? []).reversed() { if case .library(let l) = r { return .lib(l) } }
+        return .home
+    }
     var body: some View {
-        let pushed = !(nav.paths[tab] ?? []).isEmpty
+        // a library's own page (Movies, Music…) is a place, not a step: no back button (the switcher and the Home tab lead out)
+        let path = nav.paths[tab] ?? []
+        let pushed: Bool = {
+            guard let last = path.last else { return false }
+            if case .library = last { return false }
+            // a library opened from the switcher (home videos, books…) is a place too
+            if tab == .libraries, path.count == 1, case .photos = last { return false }
+            return true
+        }()
         // fixed over every page: the status bar's band, then MONARTH (with the back button before it on a pushed page),
         // the library switcher in the middle on a library's own page, and the notifications bell on the right
         VStack(spacing: 0) {
@@ -181,25 +290,51 @@ private struct TabHeader: View {
                     .buttonStyle(.plain).accessibilityLabel("Back")
                     .transition(.move(edge: .leading).combined(with: .opacity))
                 }
-                // the wordmark: small pink letters on the app's deep red (the Favourites tile's)
-                Text("MONARTH").font(.custom("MuktaMahee-Bold", size: 15)).tracking(1.8).foregroundStyle(Color.pink)
-                    .padding(.top, 2) // the font sits high in its line
-                    .padding(.horizontal, 10).frame(height: 28)
-                    .background(Color(hex: 0x6b1f2e), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .accessibilityAddTraits(.isHeader)
+                // the Monarth logo on every page, after the back button on a pushed one
+                MonarthLogo().frame(width: 32, height: 32).padding(.leading, pushed ? 4 : 0)
+                    .accessibilityLabel("Monarth").accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 BellButton()
             }
             .overlay {
-                if tab == .libraries, !pushed { LibrarySwitcher(lib: nav.lib, size: 19) }
+                // where you are, on every page of Home and of the Libraries tab (a film, an album... opened from a library keeps its name)
+                Group {
+                    if tab == .libraries { LibrarySwitcher(place: libPlace, size: 19) }
+                    else if tab == .home { LibrarySwitcher(place: homePlace, size: 19) }
+                }
+                .padding(.horizontal, pushed ? 80 : 40) // a long library name stops short of the logo
             }
             .padding(.leading, pushed ? 12 : 20).padding(.trailing, 12)
             .frame(height: Insets.head)
-            .background(Color.bg.ignoresSafeArea(edges: .top))
-            LinearGradient(colors: [Color.bg, Color.bg.opacity(0)], startPoint: .top, endPoint: .bottom).frame(height: 10).allowsHitTesting(false)
+            .background {
+                if let t = (nav.paths[tab] ?? []).last.flatMap({ nav.tints[$0] }) {
+                    // the page's colour wash, drawn exactly as the page draws it, so the two meet without a line; the
+                    // plain background fades into it from the top, so the logo and buttons stay readable
+                    // (sized by the plain backing, the header's own size: the wash is taller and is cut to it. In a ZStack the
+                    // wash made the backing three quarters of the screen tall, a black block over the page)
+                    Color.bg
+                        .overlay(alignment: .top) { PageTint(color: t).frame(height: UIScreen.main.bounds.height * 0.75).allowsHitTesting(false) }
+                        .overlay { LinearGradient(colors: [Color.bg, Color.bg.opacity(0)], startPoint: .top, endPoint: .bottom) }
+                        .clipped()
+                        // clipping hides the taller wash but doesn't stop it catching touches: only the header itself takes them
+                        .contentShape(Rectangle())
+                        .ignoresSafeArea(edges: .top)
+                } else {
+                    Color.bg.ignoresSafeArea(edges: .top)
+                }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .top)
         .animation(.easeOut(duration: 0.2), value: pushed)
+    }
+}
+
+/// The Monarth mark (the app's logo), loaded once.
+struct MonarthLogo: View {
+    private static let img = UIImage(contentsOfFile: Bundle.main.path(forResource: "logo", ofType: "png") ?? "")
+    var body: some View {
+        if let i = Self.img { Image(uiImage: i).resizable().interpolation(.high).scaledToFit() }
+        else { Text("MONARTH").font(.custom("MuktaMahee-Bold", size: 15)).foregroundStyle(Color.pink) }
     }
 }
 
@@ -228,9 +363,14 @@ private struct Destination: View {
         case .artist(let id): ArtistScreen(id: id)
         case .genre(let id): CollectionScreen(id: id, service: false)
         case .service(let id): CollectionScreen(id: id, service: true)
-        case .photos(let id): PhotosScreen(id: id)
+        case .photos(let id): OtherLibrary(id: id).id(id) // one library swapped for another in the switcher is a new page
+        case .book(let id): BookScreen(id: id).id(id)
         case .settings: SettingsScreen()
-        case .discover(let k): DiscoverScreen(kind: k)
+        case .settingsPage(let p): SettingsPageScreen(page: p)
+        case .discoverArtist(let id): DiscoverArtistScreen(id: id)
+        case .discoverAlbum(let id): DiscoverAlbumScreen(id: id)
+        case .discover(let k): if k == "music" { MusicDiscoverScreen() } else { DiscoverScreen(kind: k) }
+        case .library(let l): LibraryRoot.page(l)
         }
     }
 }
@@ -245,7 +385,7 @@ struct LibraryRoot: View {
         ZStack {
             ForEach(Lib.allCases, id: \.self) { l in
                 if visited.contains(l) || nav.lib == l {
-                    page(l).opacity(nav.lib == l ? 1 : 0).allowsHitTesting(nav.lib == l).zIndex(nav.lib == l ? 1 : 0)
+                    Self.page(l).opacity(nav.lib == l ? 1 : 0).allowsHitTesting(nav.lib == l).zIndex(nav.lib == l ? 1 : 0)
                 }
             }
         }
@@ -253,7 +393,7 @@ struct LibraryRoot: View {
         .onChange(of: nav.lib) { _, l in visited.insert(l) }
     }
 
-    @ViewBuilder private func page(_ l: Lib) -> some View {
+    @ViewBuilder static func page(_ l: Lib) -> some View {
         switch l {
         case .movies: LibraryListScreen(kind: .movies)
         case .shows: LibraryListScreen(kind: .shows)
@@ -302,6 +442,9 @@ struct Page<Content: View>: View {
     var bg: Color = .bg
     @ViewBuilder var content: () -> Content
     @Environment(\.rootPage) private var rootPage
+    @Environment(\.closeOnPull) private var closeOnPull
+    @State private var closing = false
+    @State private var touching = false // a finger is on the page (a flick that bounces past the top doesn't close it)
     /// how far the page is pulled past its top, and whether a refresh is running: they drive the spinner under the
     /// MONARTH bar (the system's own spinner sits at the very top of the screen, hidden behind the bar)
     @State private var pull: CGFloat = 0
@@ -316,6 +459,8 @@ struct Page<Content: View>: View {
                 // under the fixed MONARTH bar (a pushed page already left room for its back button)
                 // (a pushed page brings its own room at the top)
                 Color.clear.frame(height: Insets.top + Insets.head + (rootPage ? 4 : -22))
+                // while the page reloads, room for the spinner above the first row (it no longer sits over the page's buttons)
+                Color.clear.frame(height: refreshing ? 38 : 0)
                 content()
                 PageEnd()
             }
@@ -325,11 +470,21 @@ struct Page<Content: View>: View {
         scroll
             .onScrollGeometryChange(for: CGFloat.self) { g in max(0, -(g.contentOffset.y + g.contentInsets.top)) } action: { old, v in
                 pull = v
+                // a page that grew out of a tile: pulling down from its top always shrinks it back into the tile
+                // (the system's own swipe often lost to the scroll view, which only bounced)
+                if let c = closeOnPull, touching, !closing, old < 56, v >= 56 {
+                    closing = true
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    c.run()
+                    return
+                }
                 if refresh != nil, !refreshing, old < Self.line, v >= Self.line { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
             }
             .onScrollPhaseChange { old, new in
-                guard let refresh, !refreshing, old == .interacting, new != .interacting, pull >= Self.line else { return }
-                withAnimation(.easeOut(duration: 0.15)) { refreshing = true }
+                touching = new == .interacting
+                guard closeOnPull == nil, let refresh, !refreshing, old == .interacting, new != .interacting, pull >= Self.line else { return }
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                withAnimation(.easeOut(duration: 0.25)) { refreshing = true }
                 // its own task, so a redraw of the page can't cancel the reload half way
                 Task { @MainActor in
                     let started = Date()
@@ -337,11 +492,12 @@ struct Page<Content: View>: View {
                     // long enough to be seen, even when the answer is instant
                     let left = 0.6 - Date().timeIntervalSince(started)
                     if left > 0 { try? await Task.sleep(nanoseconds: UInt64(left * 1e9)) }
+                    UIImpactFeedbackGenerator(style: .soft).impactOccurred()
                     withAnimation(.easeOut(duration: 0.3)) { refreshing = false }
                 }
             }
         .overlay(alignment: .top) {
-            if refresh != nil && (refreshing || pull > 6) {
+            if refresh != nil && closeOnPull == nil && (refreshing || pull > 6) {
                 PullSpinner(progress: refreshing ? 1 : min(1, pull / Self.line), spinning: refreshing)
                     .padding(.top, Insets.top + Insets.head + 10)
                     .transition(.opacity)
@@ -355,21 +511,49 @@ struct Page<Content: View>: View {
 
 /// The library page title. On the Libraries tab it is a native menu that switches library.
 struct LibrarySwitcher: View {
-    let lib: Lib
+    enum Place: Hashable { case home, lib(Lib), other(String, String) }
+    let place: Place
     var size: CGFloat = 36
     @Environment(Nav.self) private var nav
+    @State private var extra: [Item] = LibrarySwitcher.others()
+    private var title: String {
+        switch place { case .lib(let l): l.title; case .other(_, let n): n; case .home: "Home" }
+    }
+    /// the server's libraries the switcher has no section of its own for (home videos, books, photos…)
+    static func others() -> [Item] {
+        let all: [Item] = Mem.stale("views") ?? []
+        return all.filter { !["movies", "tvshows", "music", "livetv", "playlists"].contains($0.collectionType ?? "") }
+    }
     var body: some View {
         Menu {
-            Picker("Library", selection: Binding(get: { nav.lib }, set: { nav.root($0) })) {
-                ForEach(Lib.allCases, id: \.self) { l in Label(l.title, systemImage: l.icon).tag(l) }
+            // Home, then the libraries (downloads live inside each library's own page, not here)
+            Picker("Library", selection: Binding(get: { place }, set: { p in
+                switch p {
+                case .home: nav.paths[.home] = []; nav.tab = .home
+                case .lib(let l): nav.root(l)
+                // opened as a page in the Libraries tab, so the tab bar moves there too
+                case .other(let id, _): nav.paths[.libraries] = [.photos(id)]; nav.tab = .libraries
+                }
+            })) {
+                Label("Home", systemImage: "house").tag(Place.home)
+                ForEach(Lib.allCases.filter { $0 != .downloads }, id: \.self) { l in Label(l.title, systemImage: l.icon).tag(Place.lib(l)) }
+                ForEach(extra) { v in
+                    Label(v.title, systemImage: LibraryTile.symbol(v.collectionType ?? "")).tag(Place.other(v.id, v.title))
+                }
             }
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(lib.title).font(.qb(size)).foregroundStyle(Color.pink).heavy(size > 24 ? 1.1 : 0.6)
+                Text(title).font(.qb(size)).foregroundStyle(Color.pink).heavy(size > 24 ? 1.1 : 0.6).lineLimit(1).minimumScaleFactor(0.7)
                 Image(systemName: "chevron.down").font(.system(size: size * 0.45, weight: .semibold)).foregroundStyle(Color.pink.opacity(0.7))
             }
         }
         .buttonStyle(.plain)
+        // the list of libraries, if Home hasn't fetched it yet
+        .task {
+            guard extra.isEmpty, let v = try? await Api.views() else { return }
+            Mem.set("views", v)
+            extra = LibrarySwitcher.others()
+        }
     }
 }
 
@@ -381,10 +565,42 @@ extension UINavigationController: @retroactive UIGestureRecognizerDelegate {
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool { viewControllers.count > 1 }
 }
 
+private struct StillKey: EnvironmentKey { static let defaultValue = false }
+private struct ZoomNSKey: EnvironmentKey { static let defaultValue: Namespace.ID? = nil }
 private struct RootPageKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {
+    /// true where nothing can be seen (under the full screen, in the closed queue): endless animations stop
+    var still: Bool { get { self[StillKey.self] } set { self[StillKey.self] = newValue } }
     /// true on a tab's first page (no back button above it)
     var rootPage: Bool { get { self[RootPageKey.self] } set { self[RootPageKey.self] = newValue } }
+    /// the open tab's namespace for pages that grow out of their tile
+    var zoomNS: Namespace.ID? { get { self[ZoomNSKey.self] } set { self[ZoomNSKey.self] = newValue } }
+    /// set on a page that grew out of a tile: a pull down from its top closes it
+    var closeOnPull: CloseAction? { get { self[CloseOnPullKey.self] } set { self[CloseOnPullKey.self] = newValue } }
+}
+
+/// Marks a tile's picture as the place its page grows out of.
+/// A tile's id is its title and its row, so the same title in two rows grows from the one that was tapped.
+private struct ZoomSource: ViewModifier {
+    let route: Route
+    @Environment(\.zoomNS) private var ns
+    @Environment(\.zoomRow) private var row
+    func body(content: Content) -> some View {
+        if let ns { content.matchedTransitionSource(id: "\(route)|\(row)", in: ns) } else { content }
+    }
+}
+private struct ZoomRowKey: EnvironmentKey { static let defaultValue = "" }
+/// goes up by one when a page is refreshed: its sideways rows scroll back to their first column
+private struct RowsResetKey: EnvironmentKey { static let defaultValue = 0 }
+struct CloseAction { let run: () -> Void }
+private struct CloseOnPullKey: EnvironmentKey { static let defaultValue: CloseAction? = nil }
+extension EnvironmentValues {
+    /// the sideways row a tile is in (empty in a grid)
+    var zoomRow: String { get { self[ZoomRowKey.self] } set { self[ZoomRowKey.self] = newValue } }
+    var rowsReset: Int { get { self[RowsResetKey.self] } set { self[RowsResetKey.self] = newValue } }
+}
+extension View {
+    func zoomSource(_ r: Route) -> some View { modifier(ZoomSource(route: r)) }
 }
 
 /// The pull-to-refresh mark: an arc that grows as the page is pulled, then turns while the page reloads.

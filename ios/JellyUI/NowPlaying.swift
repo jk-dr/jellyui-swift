@@ -1,6 +1,12 @@
 import SwiftUI
 import UIKit
 
+/// How far a swipe had got at its furthest (kept without redrawing anything).
+@MainActor private final class Swipe { var start: CGPoint?; var peak: CGFloat = 0; var at = Date.distantPast }
+/// A swipe that opens or closes the full screen had turned round when the finger let go: moving back, or already a good part of the
+/// way back. `speed`: how much further it would have gone on its way (negative: back).
+private func turnedBack(_ now: CGFloat, peak: CGFloat, speed: CGFloat) -> Bool { speed < -30 || (speed < 90 && now < peak * 0.7) }
+
 func timeText(_ s: Double) -> String {
     guard s.isFinite, s >= 0 else { return "0:00" }
     let t = Int(s)
@@ -15,37 +21,57 @@ struct MarqueeText: View {
     var font: Font
     var color: Color
     var center = false
+    /// above 0: thickened by this much (the font has no bold)
+    var bold: CGFloat = 0
+    /// not on screen just now (the title of the other view): it doesn't slide
+    var hidden = false
+    @Environment(\.still) private var still
     @State private var box: CGFloat = 0
     @State private var w: CGFloat = 0
-    @State private var start = Date()
+    @State private var x: CGFloat = 0
     private let HOLD = 3.0, SPEED: CGFloat = 38, GAPX: CGFloat = 36
+
+    @ViewBuilder private var line: some View {
+        let t = Text(text).font(font).foregroundStyle(color).lineLimit(1).contentTransition(.identity) // (a new name is there at once, not mixed with the last)
+        // (a new name is a new view, at its full width at once: the old one's width grew into it, cutting it short on the way)
+        Group { if bold > 0 { t.heavy(bold).accessibilityElement(children: .ignore).accessibilityLabel(text) } else { t } }
+            .id(text).transition(.identity)
+    }
 
     var body: some View {
         let over = box > 0 && w > box + 2
         let d = w + GAPX
         let cruise = max(0.01, Double(d / SPEED))
-        let cycle = HOLD + cruise
         ZStack(alignment: center && !over ? .center : .leading) {
             if over {
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { tl in
-                    let t = tl.date.timeIntervalSince(start).truncatingRemainder(dividingBy: cycle)
-                    let x: CGFloat = t < HOLD ? 0 : -CGFloat((t - HOLD) / cruise) * d
-                    HStack(spacing: GAPX) {
-                        Text(text).font(font).foregroundStyle(color).lineLimit(1).fixedSize()
-                        Text(text).font(font).foregroundStyle(color).lineLimit(1).fixedSize()
-                    }.offset(x: x).frame(width: box, alignment: .leading)
+                // one slide a cycle, handed to the system to draw (no redraw at all during the 3 s hold)
+                HStack(spacing: GAPX) {
+                    line.fixedSize()
+                    line.fixedSize()
+                }.offset(x: x).frame(width: box, alignment: .leading)
+                .task(id: "\(text)|\(d)|\(hidden || still)") {
+                    if hidden || still { var t = Transaction(); t.disablesAnimations = true; withTransaction(t) { x = 0 }; return }
+                    while !Task.isCancelled {
+                        var t = Transaction(); t.disablesAnimations = true
+                        withTransaction(t) { x = 0 }
+                        try? await Task.sleep(nanoseconds: UInt64(HOLD * 1e9))
+                        if Task.isCancelled { return }
+                        withAnimation(.linear(duration: cruise)) { x = -d }
+                        try? await Task.sleep(nanoseconds: UInt64(cruise * 1e9))
+                        await Front.wait()
+                    }
                 }
             } else {
-                Text(text).font(font).foregroundStyle(color).lineLimit(1)
+                line
             }
         }
         .frame(maxWidth: .infinity, alignment: center ? .center : .leading).clipped()
+        .geometryGroup() // a new name put in while the line is moving moves with it, instead of waiting at its end place
         .background(GeometryReader { g in Color.clear.onAppear { box = g.size.width }.onChange(of: g.size.width) { _, v in box = v } })
         .background(alignment: .leading) {
             Text(text).font(font).lineLimit(1).fixedSize().hidden()
                 .background(GeometryReader { g in Color.clear.onAppear { w = g.size.width }.onChange(of: g.size.width) { _, v in w = v } })
         }
-        .onChange(of: text) { _, _ in start = Date() }
     }
 }
 
@@ -58,6 +84,7 @@ struct MiniPlayer: View {
     @Environment(Nav.self) private var nav
     @State private var closeAsk = false
     @State private var opening = false
+    @State private var swipe = Swipe()
     @State private var tint = Color(hex: 0x1c1c1f)
 
     var body: some View {
@@ -66,12 +93,14 @@ struct MiniPlayer: View {
             // the web's phone player bar: cover, name and artist, then Back / Play / Next on one row; times and the bar under it
             VStack(spacing: 2) {
                 HStack(spacing: 12) {
-                    Button { open() } label: {
+                    Button { tap { open() } } label: {
                         HStack(spacing: 12) {
                             Pic_(Pic.square(it, 160), radius: 8).frame(width: 52, height: 52)
                             VStack(alignment: .leading, spacing: 1) {
                                 MarqueeText(text: it.title, font: .q(15), color: .pink)
-                                MarqueeText(text: it.artistLine, font: .q(12), color: Color.dimText)
+                                // lighter than the usual dim grey, with a soft shadow: readable over any cover's colour
+                                MarqueeText(text: it.artistLine, font: .q(12), color: Color.white.opacity(0.68))
+                                    .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -79,12 +108,12 @@ struct MiniPlayer: View {
                     }
                     .buttonStyle(.plain)
                     HStack(spacing: 4) {
-                        mini("skipPrev") { pm.previous() }
-                        Button { pm.toggle() } label: {
-                            RoundIcon(name: pm.isPlaying || pm.loading ? "pause" : "play", color: .bg).frame(width: 22, height: 22)
+                        mini("skipPrev") { tap { pm.previous() } }
+                        Button { tap { pm.toggle() } } label: {
+                            RoundIcon(name: pm.isPlaying || pm.loading || pm.stalled ? "pause" : "play", color: .bg).frame(width: 22, height: 22)
                                 .frame(width: 46, height: 46).background(Color.pink, in: Circle())
                         }.buttonStyle(PressStyle()).accessibilityLabel(pm.isPlaying ? "Pause" : "Play")
-                        mini("skipNext") { pm.nextSong() }
+                        mini("skipNext") { tap { pm.nextSong() } }
                     }
                 }
             }
@@ -99,11 +128,18 @@ struct MiniPlayer: View {
             .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .task(id: it.id) {
                 // the cover's average colour, darkened, as the web's bar does
-                guard let u = Pic.square(it, 160), let c = await CoverColours.load(u) else { return }
+                guard let u = Pic.square(it, 160), let c = await CoverColours.load(u) else {
+                    if !Task.isCancelled { withAnimation(.easeInOut(duration: 0.3)) { tint = Color(red: 0.19, green: 0.05, blue: 0.07) } } // no cover: Monarth's own
+                    return
+                }
                 _ = await CoverInk.load(u) // ready for the full screen's first frame
                 var r: Float = 0, g: Float = 0, b: Float = 0
                 for k in stride(from: 0, to: c.count, by: 3) { r += c[k]; g += c[k + 1]; b += c[k + 2] }
-                let n = Float(max(1, c.count / 3)), dim: Float = 0.55
+                let n = Float(max(1, c.count / 3))
+                // darkened as the web's bar is, and never lighter than a dark grey: a white or grey cover used to give a
+                // mid-grey bar that the grey artist name disappeared into
+                let lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / n
+                let dim: Float = min(0.55, 0.24 / max(0.01, lum))
                 let c2 = Color(red: Double(r / n * dim), green: Double(g / n * dim), blue: Double(b / n * dim))
                 // a skip changes the bar's colour at once; a song that ended fades into the next one's
                 if pm.smoothChange { withAnimation(.easeInOut(duration: 0.6)) { tint = c2 } } else { tint = c2 }
@@ -118,8 +154,14 @@ struct MiniPlayer: View {
                 Button(role: .destructive) { closeAsk = true } label: { Label("Close playback", systemImage: "xmark") }
             }
             // a swipe up from anywhere on the bar (its buttons too) opens the full screen
-            .simultaneousGesture(DragGesture(minimumDistance: 10).onEnded { v in
-                if v.translation.height < -36 && abs(v.translation.width) < abs(v.translation.height) { open() }
+            // (not one that had turned back down when the finger let go)
+            .simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { v in
+                if v.startLocation != swipe.start { swipe.start = v.startLocation; swipe.peak = 0 }
+                swipe.peak = max(swipe.peak, -v.translation.height)
+                if swipe.peak > 20 { swipe.at = Date() }
+            }.onEnded { v in
+                let up = -v.translation.height
+                if up > 36 && abs(v.translation.width) < up && !turnedBack(up, peak: swipe.peak, speed: v.translation.height - v.predictedEndTranslation.height) { open() }
             })
             .alert("Close playback?", isPresented: $closeAsk) {
                 Button("Cancel", role: .cancel) {}
@@ -127,6 +169,9 @@ struct MiniPlayer: View {
             } message: { Text("This stops the music and removes everything from the queue.") }
         }
     }
+
+    /// a button's action, unless the finger had swiped up and come back: let go near the button, that still counted as a tap on it
+    private func tap(_ action: () -> Void) { if Date().timeIntervalSince(swipe.at) > 0.3 { action() } }
 
     private func open() {
         FrameMonitor.event("player", "open")
@@ -199,15 +244,15 @@ struct MiniProgress: View {
     let duration: Double
     @Environment(PlayerModel.self) private var pm
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { _ in
-            let f = duration > 0 ? max(0, min(1, pm.now / duration)) : 0
-            GeometryReader { g in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.3))
-                    Capsule().fill(Color.pink).frame(width: g.size.width * CGFloat(f))
-                }
-            }.frame(height: 6)
-        }.frame(height: 20)
+        // redrawn as the player's clock moves (twice a second), not 20 times a second: on a bar this short a step is under a point
+        let f = duration > 0 ? max(0, min(1, pm.now / duration)) : 0
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.3))
+                Capsule().fill(Color.pink).frame(width: g.size.width * CGFloat(f))
+            }
+        }.frame(height: 6)
+        .frame(height: 20)
     }
 }
 
@@ -216,14 +261,65 @@ struct MiniProgress: View {
 private let SHEET = Animation.timingCurve(0.22, 0.61, 0.36, 1, duration: 0.17)
 private let FAR: CGFloat = 90
 
+/// The cover with its names, one moving piece: the large name under it, the small one beside it, all placed from the same numbers in
+/// the same frame. Moved each by itself, the names trailed behind the cover.
+private struct ArtStage<Cover: View, Under: View, Beside: View>: View, Animatable {
+    /// 0 in its small place, 1 in its large one
+    var v: CGFloat
+    /// how far off the line between the two a finger has it
+    var drift: CGSize
+    var lift: CGFloat
+    var small: CGRect, large: CGRect
+    @ViewBuilder var cover: Cover
+    @ViewBuilder var under: Under
+    @ViewBuilder var beside: Beside
+
+    typealias Two<A: VectorArithmetic, B: VectorArithmetic> = AnimatablePair<A, B>
+    var animatableData: Two<Two<Two<CGFloat, CGFloat>, CGSize.AnimatableData>, Two<CGRect.AnimatableData, CGRect.AnimatableData>> {
+        get { .init(.init(.init(v, lift), drift.animatableData), .init(small.animatableData, large.animatableData)) }
+        set {
+            v = newValue.first.first.first; lift = newValue.first.first.second; drift.animatableData = newValue.first.second
+            small.animatableData = newValue.second.first; large.animatableData = newValue.second.second
+        }
+    }
+
+    var body: some View {
+        let W = UIScreen.main.bounds.width
+        let side = (small.width + (large.width - small.width) * v) * (1 + 0.04 * lift)
+        let x = small.midX + (large.midX - small.midX) * v + drift.width - side / 2
+        let y = small.midY + (large.midY - small.midY) * v + drift.height - side / 2
+        let shrink = max(0.01, side / max(1, large.width))
+        // one name hands over to the other around half way (never neither)
+        let u = max(0, min(1, (v - 0.3) / 0.4)), big = u * u * (3 - 2 * u)
+        ZStack(alignment: .topLeading) {
+            under.frame(width: W - 36)
+                .scaleEffect(max(0.01, shrink), anchor: .top)
+                .opacity(Double(big))
+                .offset(x: x + side / 2 - (W - 36) / 2, y: y + side)
+            beside.frame(width: W - 90, alignment: .leading).frame(minHeight: 44)
+                .opacity(Double(1 - big))
+                .offset(x: x + side + 14, y: y)
+            // laid out at its large size and scaled down, never resized: under a finger, a new layout for every step dropped frames
+            cover.frame(width: large.width, height: large.width)
+                .clipShape(RoundedRectangle(cornerRadius: (8 + 4 * v) / shrink, style: .continuous))
+                .scaleEffect(shrink, anchor: .topLeading)
+                .offset(x: x, y: y)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
 struct NowPlaying: View {
     @Environment(PlayerModel.self) private var pm
     private let settings = Settings.shared
     @State private var sheetY: CGFloat = UIScreen.main.bounds.height
     /// the queue: 0 closed, 1 small (the controls risen, the list under them), 2 full (the list fills the screen); in between while a finger moves it
     @State private var qp: CGFloat = 0
+    private var keepAwake: Bool { !coverOnly && !settings.lyricsHidden && !lines.isEmpty && pm.isPlaying && qp < 1.5 }
     @State private var zoneDrag = false // a swipe from the controls is moving the queue: the list under it must not scroll
     @State private var qBase: CGFloat = 0 // the level when the drag began
+    @State private var qPeak: CGFloat = 0 // the highest it was pulled in this drag
+    @State private var pull = Swipe()
     @State private var qFromButton = false // the full queue was opened by the queue button (its close button then closes it altogether)
     @State private var mode = 0 // 0 undecided, 1 closing the sheet, 2 moving the queue
     @State private var edge = false
@@ -234,15 +330,59 @@ struct NowPlaying: View {
     @State private var shown = false
     @State private var lines: [LyricLine] = []
     @State private var loading = true
-    @State private var coverOnly = false
+    @State private var lyricsOffline = false // no connection and no saved lyrics for this song
+    /// lyrics turned off with the lyrics button: remembered when the screen is closed and opened again, and from song to song
+    @State private var coverOnly = UserDefaults.standard.bool(forKey: "player.coverOnly")
     @State private var look = CoverLook()
     @State private var leaving = false
+    /// when a finger last moved the sheet or the queue. The buttons ride along under it, so letting go counted as a tap on the
+    /// one the swipe began on (it switched repeat on)
+    private final class Moved { var at = Date.distantPast }
+    @State private var moved = Moved()
+    private func press(_ action: () -> Void) { if Date().timeIntervalSince(moved.at) > 0.3 { action() } }
+    /// the cover held by a finger: how far it is from its small place (0) to its large one (1), and how far off the line between
+    /// them. nil when it isn't held: it is at one end or the other
+    @State private var grab: CGFloat?
+    @State private var drift: CGSize = .zero
+    @State private var lift: CGFloat = 0 // 1 while it is held: a touch larger
+    @State private var grabbed: (from: CGRect, to: CGRect, wasLarge: Bool)? // where it was picked up, and the place it can be taken to
+    /// a finger resting on the large cover has picked it up: any way it moves now takes the cover along (a quick swipe there still
+    /// raises the queue or closes the screen)
+    @GestureState private var armed = false
+    @GestureState private var touching = false
+    /// the lyrics can be shown for this song (there are some, or they are on their way)
+    private var canLyrics: Bool { !settings.lyricsHidden && (loading || !lines.isEmpty) }
+    /// the cover's two places: small in the header over the lyrics, large in the middle without them
+    private var places: (small: CGRect, large: CGRect) {
+        let W = UIScreen.main.bounds.width, H = UIScreen.main.bounds.height, top = Insets.top
+        let L = qg.lifted(qp), up = max(0, L - qg.lift)
+        let room = H - (top + 64) - (222 + Insets.bottom + min(L, qg.lift))
+        let side = max(72, min(420, W * 0.82, room - 90))
+        return (CGRect(x: 16, y: top + 14 - up, width: 44, height: 44),
+                CGRect(x: (W - side) / 2, y: top + 64 + (room - nameH - side) / 2 - up, width: side, height: side))
+    }
+    /// the lyrics stay up a moment after they are turned off, to fade out (then they are taken down: nothing is drawn unseen)
+    @State private var lyricsUp = false
+    /// the song whose name and cover are up: set together with its lyrics, so the name never changes in the old layout first
+    @State private var cur: Item? = PlayerModel.shared.current
+    /// one more when a skip also changes the layout (a song with lyrics, then one without, or back): the cover glides to its other
+    /// place and turns into the new song's on the way; the old layout's lines fade out still the old song's
+    @State private var turn = 0
+    /// one more each time the app comes back to the screen: nothing is drawn while it is away, and lines that changed meanwhile came
+    /// back stuck half way through their fades (all blurred and dark), so the lyrics are put up afresh
+    @State private var woke = 0
+    /// the song before, for that moment: the name that is leaving stays its own, the one coming in is the new song's
+    @State private var old: Item?
+    @State private var nameH: CGFloat = 81 // the height of the large name under the cover
+    private var showsLyrics: Bool { !coverOnly && !settings.lyricsHidden && (loading || !lines.isEmpty) }
+    private static let swap = Animation.spring(response: 0.45, dampingFraction: 0.88)
 
     private var qg: QGeo { QGeo(H: UIScreen.main.bounds.height, top: Insets.top, bottom: Insets.bottom) }
 
     init() {
         // lyrics (or the knowledge that there are none) loaded ahead are there from the first frame: no spinner swapped for the cover after the opening
-        if let c = PlayerModel.shared.current, let m = LyricsMemo.map[c.id] {
+        if let c = PlayerModel.shared.current, let m = LyricsMemo.map[c.id] ?? LyricsStore.savedLines(c) {
+            LyricsMemo.map[c.id] = m // (read from the phone's copy when not in memory yet: the first open after launch)
             _lines = State(initialValue: m); _loading = State(initialValue: false); _lyricsFor = State(initialValue: c.id)
             _early = State(initialValue: true) // the column is there from the first frame, so it slides up with the sheet (and down with it on closing)
         }
@@ -255,8 +395,13 @@ struct NowPlaying: View {
         let g = qg
         let L = g.lifted(qp)
         let up = max(0, L - g.lift) // how far past the small queue: the header, lyrics and controls ride up with the list
-        let artist = it?.artistLine ?? ""
-        let showLyrics = !coverOnly && !settings.lyricsHidden && (loading || !lines.isEmpty)
+        let named = cur == nil || cur?.id == it?.id ? it : cur
+        let smallName = showsLyrics ? named : old ?? named
+        let largeName = showsLyrics ? old ?? named : named
+        let showLyrics = showsLyrics
+        // the cover's place, 0 small to 1 large: everything that rides or fades with it goes by this
+        let v = grab ?? (showLyrics ? 0 : 1)
+        let spots = places
         let noLyrics = !loading && lines.isEmpty
         let cover = it.flatMap { Pic.square($0, 160) }
         let ink = look.ink
@@ -268,15 +413,35 @@ struct NowPlaying: View {
             if late, let g = Grain.image { Image(uiImage: g).resizable(resizingMode: .tile).allowsHitTesting(false) }
 
             // the lyrics column: 76 under the safe area, 222 above the bottom; the sung line rests in its middle
-            if showLyrics {
+            ZStack { if showLyrics || lyricsUp || (grab != nil && canLyrics) {
                 ZStack {
                     if early && !lines.isEmpty {
-                        LyricsView(lines: lines, player: pm, topInset: 25, bottomInset: UIScreen.main.bounds.height * 0.4, anchor: qp > 0.5 ? 0.25 : 0.4)
-                            .mask(LinearGradient(gradient: LyricsFade.gradient, startPoint: .top, endPoint: .bottom))
-                            .id(lyricsFor) // a new song gets a new column: it starts at its own first line, with no glide from the last song's place
-                            .transition(pm.smoothChange ? .opacity.animation(.easeIn(duration: 0.22)) : .identity)
+                        LyricsView(lines: lines, player: pm, song: lyricsFor, unseen: qp > 1.98 || v > 0.98, topInset: -12, bottomInset: UIScreen.main.bounds.height * 0.4, anchor: qp > 0.5 ? 0.25 : 0.4)
+                            .transaction(value: showLyrics) { $0.animation = nil } // it fades in at its place, it doesn't scroll there
+                            .id("\(lyricsFor ?? "")|\(woke)") // (and a fresh one on coming back to the app) a new song gets a new column: it starts at its own first line, with no glide from the last song's place
+                            // the last song's lines stay, still, and fade out as the new ones come up: taken away at once, the column
+                            // was empty for the moment the new one needed to find its place
+                            .transition(.asymmetric(insertion: pm.smoothChange ? .opacity.animation(.easeIn(duration: 0.22)) : .identity, removal: .opacity.animation(.easeOut(duration: 0.22))))
                     }
-                    if loading && lines.isEmpty { Spinner() }
+                    if loading && lines.isEmpty {
+                        // centred in the lyrics column, in the lyrics' own type, with a light sweeping across it
+                        ShimmerText(text: "Loading lyrics", font: .lato(30), color: ink.color())
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                            .offset(x: 23) // the column leaves 46 on the right for the side strip: centred on the screen, not the column
+                            // the risen controls cover the column's lower part: centred in what is still seen
+                            .offset(y: -min(L, g.lift) / 2)
+                            // (only if they take a moment: lyrics that are nearly there don't flash it first)
+                            .transition(.asymmetric(insertion: .opacity.animation(.easeIn(duration: 0.2).delay(0.3)), removal: .opacity.animation(.easeOut(duration: 0.15))))
+                    }
+                    if lyricsOffline && lines.isEmpty {
+                        VStack(spacing: 12) {
+                            Image(systemName: "wifi.slash").font(.system(size: 26, weight: .medium))
+                            Text("Lyrics need a connection").font(.lato(22))
+                        }
+                        .foregroundStyle(ink.color().opacity(0.55))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity).offset(x: 23, y: -min(L, g.lift) / 2)
+                        .transition(.opacity)
+                    }
                 }
                 .padding(.top, top + 76).padding(.bottom, 222 + bottom).padding(.trailing, 46)
                 .mask(alignment: .top) {
@@ -284,26 +449,37 @@ struct NowPlaying: View {
                     VStack(spacing: 0) {
                         Rectangle()
                         LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 0.2 * g.lift * min(1, qp))
-                        Color.clear.frame(height: (qp > 0 ? 222 + bottom : 0) + min(L, g.lift))
+                        Color.clear.frame(height: 222 + bottom + min(L, g.lift))
                     }
                 }
-                .offset(y: -up).opacity(qp > 1 ? Double(2 - qp) : 1)
-            } else {
+                .offset(y: -up).opacity((qp > 1 ? Double(2 - qp) : 1) * Double(max(0, 1 - 1.3 * v)))
+                .allowsHitTesting(showLyrics)
+                .id(turn)
+                .transition(.opacity)
+            } }
+            do {
                 // no lyrics (or hidden): the cover and the name fill the space, centred
                 // the column sits between the header room and the controls; as the controls rise over the small queue only the cover
                 // shrinks to fit (the title and artist keep their size and stay under it)
                 let room = H - (top + 64) - (222 + bottom + min(L, g.lift))
                 let side = max(72, min(420, UIScreen.main.bounds.width * 0.82, room - 90))
                 VStack(spacing: 0) {
-                    if let it { Pic_(Pic.square(it, 700), radius: 12).frame(width: side, height: side) }
-                    MarqueeText(text: it?.title ?? "", font: .q(26), color: ink.color(), center: true).padding(.top, 24).shadow(color: .black.opacity(0.75), radius: 4, y: 1)
-                    MarqueeText(text: artist, font: .q(17), color: ink.color(), center: true).padding(.top, 6).shadow(color: .black.opacity(0.75), radius: 4, y: 1)
-                    if loading { Spinner().padding(.top, 20) }
+                    if it != nil {
+                        // the large cover's place (the cover itself is drawn over it). Rested on, it is picked up
+                        Color.clear.frame(width: side, height: side).contentShape(Rectangle())
+                            .simultaneousGesture(LongPressGesture(minimumDuration: 0.18, maximumDistance: 8).sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
+                                .updating($armed) { s, a, _ in if case .second = s, qp < 1.2 { a = true } }
+                                // (the finger is this gesture's from here on: the swipes under it hear no more of it)
+                                .onChanged { s in if case .second(_, let d?) = s, armed, mode == 0 || mode == 3 { mode = 3; moved.at = Date(); hold(d) } }
+                                .onEnded { s in if case .second(_, let d?) = s, mode == 3 { letGo(d) }; mode = 0 })
+                    }
+                    Color.clear.frame(height: nameH) // the name under it (drawn with the cover)
                 }
                 .padding(.horizontal, 18).frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.top, top + 64).padding(.bottom, 222 + bottom + min(L, g.lift))
                 .offset(y: -up)
                 .contentShape(Rectangle()).gesture(zone(H))
+                .allowsHitTesting(!showLyrics).accessibilityHidden(showLyrics)
             }
 
             EdgeFades(look: look).opacity(pm.isPlaying ? 1 : 0.4).animation(.easeInOut(duration: 0.7), value: pm.isPlaying)
@@ -318,13 +494,18 @@ struct NowPlaying: View {
                     .gesture(zone(H))
             }
 
-            if showLyrics, let it {
+            if let it {
+                // around the small cover (the header row's own touch area ends right under it)
+                let near = reach(spots.small)
+                Color.clear.contentShape(Rectangle()).frame(width: near.width, height: near.height).gesture(zone(H))
+                    .offset(y: near.minY).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .allowsHitTesting(showLyrics).accessibilityHidden(true)
                 HStack(spacing: 14) {
-                    Button { requestClose() } label: { Pic_(Pic.square(it, 160), radius: 8).frame(width: 44, height: 44) }.buttonStyle(.plain)
-                    VStack(alignment: .leading, spacing: 0) {
-                        MarqueeText(text: it.title, font: .q(15), color: ink.color())
-                        MarqueeText(text: artist, font: .q(12), color: ink.color())
-                    }.frame(minHeight: 44)
+                    // (a button kept the touch to itself until late in a drag, and the cover didn't follow the finger)
+                    Color.clear.frame(width: 44, height: 44).contentShape(Rectangle())
+                        .onTapGesture { press { requestClose() } }
+                        .highPriorityGesture(zone(H)) // a short drag is a drag, not a tap
+                        .accessibilityElement().accessibilityAddTraits(.isButton).accessibilityLabel("Close the player")
                 }
                 .padding(.horizontal, 16).padding(.vertical, 6)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -332,10 +513,43 @@ struct NowPlaying: View {
                 .contentShape(Rectangle()).gesture(zone(H))
                 .frame(maxHeight: .infinity, alignment: .top).padding(.top, top + 8)
                 .offset(y: -up)
+                .allowsHitTesting(showLyrics).accessibilityHidden(!showLyrics)
             }
 
-            // the fade under the risen controls (the cover's bottom colour), half strength
-            if qp > 0 {
+            // the cover itself: always the same view, so turning the lyrics off never waits for a picture (it flashed grey). Until the
+            // large picture is in, it shows the small one.
+            if let it = named {
+                ArtStage(v: v, drift: drift, lift: lift, small: spots.small, large: spots.large) {
+                    // two covers in it, taking turns: when a skip changes the layout, the old song's fades into the new one's on the
+                    // way. Both are always there (a view put in or taken out mid-glide doesn't scale with the frame).
+                    ZStack {
+                        ForEach(0..<2, id: \.self) { k in
+                            let up = turn % 2 == k, s = up ? it : old ?? it
+                            Pic_(Pic.square(s, 700), radius: 0, low: Pic.square(s, 160), steady: true).opacity(up ? 1 : 0)
+                        }
+                    }
+                } under: {
+                    VStack(spacing: 0) {
+                        MarqueeText(text: largeName?.title ?? "", font: .qb(26), color: ink.color(), center: true, bold: 1, hidden: showLyrics).padding(.top, 24).shadow(color: .black.opacity(0.75), radius: 4, y: 1)
+                        MarqueeText(text: largeName?.artistLine ?? "", font: .q(17), color: ink.color(), center: true, hidden: showLyrics).padding(.top, 6).shadow(color: .black.opacity(0.75), radius: 4, y: 1)
+                        if loading { Spinner().padding(.top, 20) }
+                    }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { nameH = $0 }
+                    .accessibilityHidden(showLyrics)
+                } beside: {
+                    VStack(alignment: .leading, spacing: 0) {
+                        MarqueeText(text: (smallName ?? it).title, font: .qb(15), color: ink.color(), bold: 0.7, hidden: !showLyrics)
+                        MarqueeText(text: (smallName ?? it).artistLine, font: .q(12), color: ink.color(), hidden: !showLyrics)
+                    }
+                    .accessibilityHidden(!showLyrics)
+                }
+                .animation(.easeOut(duration: 0.25), value: nameH) // (the spinner under the name going)
+                .allowsHitTesting(false)
+            }
+
+            // the fade under the risen controls (the cover's bottom colour), half strength. Always there, at nothing while the queue
+            // is closed: put in only once the queue opened, it snapped into view
+            do {
                 let c = look.bottom
                 LinearGradient(stops: [.init(color: Color(red: c.0 * 0.62 / 255, green: c.1 * 0.62 / 255, blue: c.2 * 0.62 / 255).opacity(0), location: 0),
                                        .init(color: Color(red: c.0 * 0.62 / 255, green: c.1 * 0.62 / 255, blue: c.2 * 0.62 / 255), location: 150 / (g.lift + 294 + bottom))],
@@ -346,21 +560,36 @@ struct NowPlaying: View {
             }
 
             // the queue: always as tall as the full queue, moved (never resized) with the finger
-            QueuePanel(level: qp, set: { setQ($0) }, zone: zone(H, noQueue: true), top: top, bottom: bottom, locked: zoneDrag)
+            QueuePanel(level: qp, set: { setQ($0) }, zone: zone(H, noQueue: true), top: top, bottom: bottom, locked: zoneDrag, below: g.range)
                 .frame(height: H - g.qtop).frame(maxHeight: .infinity, alignment: .bottom)
                 .offset(y: g.listY(qp))
                 .opacity(late ? Double(min(1, qp * 5)) : 0)
+                .environment(\.still, qp < 0.1)
                 .allowsHitTesting(qp > 0.5)
+
+            // with no queue: an up arrow at the very bottom, under the controls, that opens the small queue
+            Button { setQ(1) } label: {
+                Image(systemName: "chevron.up").font(.system(size: 17, weight: .semibold)).foregroundStyle(look.ink.color().opacity(0.7))
+                    .frame(width: 64, height: 30).contentShape(Rectangle())
+            }
+            .buttonStyle(PressStyle())
+            .accessibilityLabel("Show the queue")
+            .opacity(Double(max(0, 1 - qp * 3)))
+            .allowsHitTesting(qp < 0.3)
+            .padding(.bottom, max(4, bottom - 18))
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            .zIndex(4)
 
             // the full queue's close button: on top of everything, sliding in from the right once the queue is full
             let fullQ = qp > 1.5
-            Button { setQ(qFromButton ? 0 : 1) } label: {
+            // closes the queue altogether (not back to the small one)
+            Button { setQ(0) } label: {
                 Image(systemName: "xmark").font(.system(size: 20, weight: .semibold)).foregroundStyle(Color(hex: 0xf2f2f2))
-                    .frame(width: 52, height: 52).background(Color(hex: 0x26262b), in: Circle())
-                    .shadow(color: .black.opacity(0.45), radius: 9, y: 4)
+                    .frame(width: 52, height: 52)
                     .contentShape(Circle().inset(by: -12))
             }
-            .buttonStyle(PressStyle())
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: Circle())
             // (labelled on the button itself: on the full-screen frame below it covered the whole screen for VoiceOver)
             .accessibilityLabel("Close the queue")
             .accessibilityHidden(!fullQ)
@@ -382,15 +611,35 @@ struct NowPlaying: View {
 
             controls(it, noLyrics: noLyrics, bottom: bottom, H: H)
                 .offset(y: -L)
-                // no fade on the way to the full queue: they slide up and are cut off at the status bar's edge
-                .mask { VStack(spacing: 0) { Color.clear.frame(height: top); Color.black } }
+                // no fade on the way to the full queue: they slide up and are cut off at the status bar's edge (cut, not masked: a
+                // mask had the whole screen of controls drawn aside and blended back every time the bar moved)
+                .padding(.top, -top).frame(height: H - top, alignment: .bottom).clipped().frame(maxHeight: .infinity, alignment: .bottom)
                 .allowsHitTesting(qp < 1.5)
+        }
+        // lyrics on or off, by the button or because the next song has none: the cover glides between its places, the rest fades
+        .animation(Self.swap, value: showLyrics)
+        .onChange(of: armed || grab != nil) { _, on in withAnimation(.spring(response: on ? 0.25 : 0.42, dampingFraction: on ? 0.7 : 0.8)) { lift = on ? 1 : 0 } }
+        .sensoryFeedback(trigger: armed || grab != nil) { _, on in on ? .impact(weight: .light) : nil }
+        // (a drag the system cut short never says it ended: the cover goes back)
+        .onChange(of: touching || armed) { _, on in if !on { DispatchQueue.main.async { if !touching, !armed, grab != nil { settle(large: grabbed?.wasLarge ?? !showsLyrics) } } } }
+        .task(id: showLyrics) {
+            if showLyrics { lyricsUp = true; return }
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            if !Task.isCancelled { lyricsUp = false }
+        }
+        .task(id: turn) {
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            if !Task.isCancelled { old = nil }
         }
         .environment(\.ink, ink)
         .frame(width: UIScreen.main.bounds.width, height: H)
         .clipped()
+        // one geometry for the whole sheet: a view that appears while it slides (a cover that finishes loading, "Loading lyrics",
+        // the header) moves with it, instead of being put at its end place and uncovered by the moving edge
+        .geometryGroup()
         .offset(y: sheetY)
-        .opacity(shown ? 1 - 0.5 * Double(max(0, min(1, sheetY / H))) : 0)
+        // it slides, solid, and is never faded: see-through, the whole screen (its lava, masks and lyrics) had to be drawn aside and
+        // blended for every frame, and the slide ran at 10 to 20 frames a second
         .ignoresSafeArea()
         .onAppear {
             FrameMonitor.event("player", "sheet mounted")
@@ -402,39 +651,91 @@ struct NowPlaying: View {
                 try? await Task.sleep(nanoseconds: 180_000_000); early = true
                 try? await Task.sleep(nanoseconds: 300_000_000); FrameMonitor.event("player", "heavy parts mount now"); withAnimation { late = true }
             }
-            UIApplication.shared.isIdleTimerDisabled = true
         }
-        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+        // the screen stays on only while lyrics are being sung along to (lines up, playing, not under the full queue);
+        // otherwise it locks after the usual time, as any other app
+        .onChange(of: keepAwake, initial: true) { _, a in UIApplication.shared.isIdleTimerDisabled = a }
+        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false; pm.covered = false }
+        // fully up and not being dragged: what is behind it stops moving (it carries on the moment the sheet moves)
+        .task(id: sheetY == 0 && shown && !leaving) {
+            guard sheetY == 0, shown, !leaving else { pm.covered = false; return }
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            if !Task.isCancelled { pm.covered = true }
+        }
         #if DEBUG
         .onReceive(NotificationCenter.default.publisher(for: .tourQueue)) { _ in setQ(1) } // the CI tour's "queue" screen: the small queue
         #endif
         // the song changed: its lines are put up in this same update (a task would run a frame later)
-        .onChange(of: it?.id) { _, _ in if let c = pm.current, let m = LyricsMemo.map[c.id] { coverOnly = false; lines = m; loading = false; lyricsFor = c.id } }
-        .task(id: it?.id) { await loadSong(it) }
-        .task(id: cover) {
-            if let u = cover, let l = await CoverInk.load(u) {
-                if pm.smoothChange { withAnimation(.easeInOut(duration: 0.5)) { look = l } } else { look = l }
+        .onChange(of: it?.id) { _, _ in
+            guard let c = pm.current else { return }
+            let on = !coverOnly && !settings.lyricsHidden
+            let before = on && (loading || !lines.isEmpty)
+            var after = on
+            if let m = LyricsMemo.map[c.id] ?? LyricsStore.savedLines(c), !m.isEmpty || !pm.isNewToServer(c.id) {
+                LyricsMemo.map[c.id] = m
+                lines = m; loading = false; after = on && !m.isEmpty
+            } else { lines = []; loading = true }
+            lyricsFor = c.id
+            // a cover held while its song ends is let go of
+            if grab != nil { mode = 4; withAnimation(Self.swap) { grab = nil; drift = .zero } }
+            if before != after { turn += 1; old = cur }
+            cur = c
+        }
+        .task(id: "\(it?.id ?? "")|\(Net.shared.online)") { await loadSong(it) }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            var t = Transaction(); t.disablesAnimations = true
+            withTransaction(t) { woke += 1 }
+        }
+        // the server re-timed the lyrics on screen: the new lines go up in their place
+        .onReceive(NotificationCenter.default.publisher(for: .lyricsChanged)) { n in
+            guard let id = n.object as? String, let c = pm.current, c.id == id else { return }
+            Task {
+                let r = lines.isEmpty ? await LyricsStore.shared.loadFresh(c) : await LyricsStore.shared.load(c)
+                guard pm.current?.id == id else { return }
+                if r == nil && loading { return } // still waiting for a new song's lyrics: the wait below goes on
+                lines = r ?? []; loading = false; lyricsFor = id
             }
+        }
+        .task(id: cover) {
+            var l: CoverLook?
+            if let u = cover { l = await CoverInk.load(u) }
+            if Task.isCancelled { return }
+            // (no cover: Monarth's own dark red at the edges, as the backdrop behind them)
+            withAnimation(.easeInOut(duration: pm.smoothChange ? 0.5 : 0.3)) { look = l ?? .monarth }
         }
         .task(id: pm.next?.id) { if let n = pm.next, let u = Pic.square(n, 160) { _ = await CoverInk.load(u); _ = await CoverColours.load(u) } }
         .onChange(of: pm.current == nil) { _, none in if none { requestClose() } }
     }
 
     private func loadSong(_ it: Item?) async {
-        coverOnly = false
         // lines loaded ahead (the next song's always are) go up at once; otherwise the last song's go and the new ones load
-        if let it, let m = LyricsMemo.map[it.id] { lines = m; loading = false; lyricsFor = it.id; return }
+        // (a new song's remembered "none" isn't trusted: its lyrics may be on their way)
+        if let it, let m = LyricsMemo.map[it.id], !m.isEmpty || !pm.isNewToServer(it.id) { lines = m; loading = false; lyricsFor = it.id; return }
         lines = []; loading = true; lyricsFor = it?.id
         guard let it else { loading = false; return }
         // an answer for a song that is no longer the current one must not overwrite the new song's lyrics
+        lyricsOffline = false
         if let c = await LyricsStore.shared.cached(it.id) {
             guard !Task.isCancelled, it.id == pm.current?.id else { return }
             lines = c; loading = false; return
         }
+        // offline, lyrics that weren't saved can't be fetched (they are when the connection is back)
+        if !Net.shared.online { loading = false; lyricsOffline = true; return }
         var r = await LyricsStore.shared.load(it)
         if r == nil, await LyricsStore.shared.didFail(it.id) { try? await Task.sleep(nanoseconds: 1_200_000_000); if Task.isCancelled { return }; r = await LyricsStore.shared.load(it) }
+        // a song new to the server (online, or filed moments ago): its lyrics are looked up once it is saved, so "none" now
+        // usually means "not yet". Asked again every 3 s for 90 s, "Loading lyrics" up meanwhile.
+        if r == nil, pm.isNewToServer(it.id) {
+            let until = Date().addingTimeInterval(90)
+            while r == nil, Date() < until {
+                // the live connection says when they are ready: then this is only a slow fallback
+                try? await Task.sleep(nanoseconds: LiveSocket.shared.connected ? 10_000_000_000 : 3_000_000_000)
+                if Task.isCancelled || it.id != pm.current?.id { return }
+                r = await LyricsStore.shared.loadFresh(it)
+            }
+        }
         guard it.id == pm.current?.id else { return }
-        lines = r ?? []; loading = false
+        withAnimation(.easeOut(duration: 0.25)) { lines = r ?? []; loading = false }
     }
 
     // MARK: sheet and queue
@@ -442,47 +743,154 @@ struct NowPlaying: View {
     private func requestClose() {
         if leaving { return }
         leaving = true
+        pm.covered = false
         let H = UIScreen.main.bounds.height
         withAnimation(.timingCurve(0.4, 0, 0.6, 1, duration: 0.3)) { sheetY = H; shown = false }
         Task { try? await Task.sleep(nanoseconds: 310_000_000); pm.showFull = false }
     }
 
     /// the web's --qease: .27 s, cubic-bezier(.5, 0, .2, 1)
-    private func setQ(_ level: CGFloat) {
+    private func setQ(_ level: CGFloat, elastic: Bool = false) {
         zoneDrag = false
         if level < 1.5 && level > 0.5 { qFromButton = false } // the small queue: from here the full one returns to it
-        withAnimation(.timingCurve(0.5, 0, 0.2, 1, duration: 0.27)) { qp = level }
+        // a short spring: snappy, and it carries on smoothly from wherever the finger let go. A quick flick up into the
+        // small queue overshoots a little and springs back into place, and so does the small queue reached from above (the full one
+        // lowered, or let go on the way up to it).
+        withAnimation(elastic || (level == 1 && qp > 1.03) ? .spring(response: 0.42, dampingFraction: 0.6) : .spring(response: 0.3, dampingFraction: 0.92)) { qp = level }
         qBase = level
+    }
+
+    /// Where a drag takes the small cover: twice its size, from the screen's left edge to the first letters of the name, down to the lyrics.
+    private func reach(_ small: CGRect) -> CGRect { CGRect(x: 0, y: small.minY - 14, width: small.maxX + 28, height: small.height + 36) }
+
+    /// The spot of the cover a drag has hold of (0...1 across and down), and that spot on the screen: the finger's own, or the nearest
+    /// on the cover when it set off beside it.
+    private func grip(_ d: DragGesture.Value, _ r: CGRect) -> (x: CGFloat, y: CGFloat, at: CGPoint) {
+        let at = CGPoint(x: max(r.minX, min(r.maxX, d.startLocation.x)), y: max(r.minY, min(r.maxY, d.startLocation.y)))
+        return ((at.x - r.minX) / r.width, (at.y - r.minY) / r.height, at)
+    }
+
+    /// A drag that began on the cover, and goes the way of its other place, takes the cover with it.
+    private func takesCover(_ d: DragGesture.Value) -> Bool {
+        guard qp < 1.2, sheetY == 0, !leaving else { return false }
+        let x = d.translation.width, y = d.translation.height, spots = places
+        if showsLyrics { return reach(spots.small).contains(d.startLocation) && y > -abs(x) }
+        guard spots.large.contains(d.startLocation) else { return false }
+        // anything that leans left; only a clear swipe up (within 14 degrees of straight, or leaning right) is the queue, straight
+        // down closes the screen
+        return armed || (x < 0 && (y < 0 ? -x > 0.25 * -y : -x > 1.5 * y))
+    }
+
+    /// a swipe up on the large cover that has not come far enough to tell which way it goes (its first few points are unsteady)
+    private func unsure(_ d: DragGesture.Value) -> Bool {
+        let t = d.translation
+        return !showsLyrics && qp < 1.2 && t.height < 0 && hypot(t.width, t.height) < 16 && places.large.contains(d.startLocation)
+    }
+
+    /// The held cover, with the finger at this point: along the way to its other place, the same spot of the cover stays under it.
+    private func hold(_ d: DragGesture.Value) {
+        if grabbed == nil || grab == nil { let s = places, big = !showsLyrics; grabbed = big ? (s.large, s.small, true) : (s.small, s.large, false) }
+        guard let h = grabbed else { return }
+        var done = max(0, min(1, along(d, d.translation)))
+        // no lyrics to go to: it sets off that way, but on a short rubber band, and springs back when let go of
+        if h.wasLarge, !canLyrics { done = 0.14 * (1 - 1 / (1 + done * 0.5 / 0.14)) }
+        let v = h.wasLarge ? 1 - done : done
+        let side = h.from.width + (h.to.width - h.from.width) * done
+        let g = grip(d, h.from)
+        let c = CGPoint(x: g.at.x + d.translation.width + (0.5 - g.x) * side, y: g.at.y + d.translation.height + (0.5 - g.y) * side)
+        // off the line between its two places it pulls back like a rubber band: the further the finger strays, the less the cover
+        // goes with it, never more than 56 points (24 with no
+        // lyrics to go to)
+        let dx = c.x - (h.from.midX + (h.to.midX - h.from.midX) * done), dy = c.y - (h.from.midY + (h.to.midY - h.from.midY) * done)
+        let far = hypot(dx, dy), most: CGFloat = h.wasLarge && !canLyrics ? 24 : 56, give = 0.55 / (1 + far * 0.55 / most)
+        let off = CGSize(width: dx * give, height: dy * give)
+        withAnimation(.interactiveSpring(response: 0.13, dampingFraction: 0.9)) { grab = v; drift = off }
+    }
+
+    /// how much of the way to the cover's other place a movement of the finger is (1: all of it)
+    private func along(_ d: DragGesture.Value, _ t: CGSize) -> CGFloat {
+        guard let h = grabbed else { return 0 }
+        let g = grip(d, h.from)
+        let x = h.to.minX + g.x * h.to.width - g.at.x, y = h.to.minY + g.y * h.to.height - g.at.y
+        return (t.width * x + t.height * y) / max(1, x * x + y * y)
+    }
+
+    /// A third of the way is enough, and a flick counts for where it would have gone; moving back as it is let go, it goes back.
+    private func letGo(_ d: DragGesture.Value) {
+        guard let h = grabbed, grab != nil else { return }
+        let now = along(d, d.translation), then = along(d, d.predictedEndTranslation)
+        settle(large: then > 0.35 && then > now - 0.1 ? !h.wasLarge : h.wasLarge)
+    }
+
+    /// The cover let go of: it glides into the place it was taken to (the lyrics go off or on with it), or back.
+    private func settle(large: Bool) {
+        let change = large == showsLyrics && (large || canLyrics)
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.8)) {
+            grab = nil; drift = .zero
+            if change { coverOnly = large }
+        }
+        grabbed = nil
+        if change { UserDefaults.standard.set(large, forKey: "player.coverOnly") }
     }
 
     /// A swipe DOWN drags the whole screen down (queue closed) or lowers the queue a level; a swipe UP raises the queue a level.
     /// Everything follows the finger; letting go settles on the nearest level (a flick goes on to the next one).
     private func zone(_ H: CGFloat, noQueue: Bool = false) -> AnyGesture<DragGesture.Value> {
         AnyGesture(DragGesture(minimumDistance: 8, coordinateSpace: .global)
+            .updating($touching) { _, t, _ in t = true }
             .onChanged { v in
                 // a new drag has a new start point. A cancelled drag never reaches onEnded, so this is what clears its mode.
-                if v.startLocation != gestureStart { gestureStart = v.startLocation; mode = 0; edge = v.startLocation.y > H - 44; qBase = qp.rounded() }
+                if v.startLocation != gestureStart { gestureStart = v.startLocation; mode = 0; edge = v.startLocation.y > H - 44; qBase = qp.rounded(); qPeak = qBase }
+                if mode == 4 { moved.at = Date(); return } // the cover's song changed under the finger
+                if !noQueue, mode == 0 {
+                    if unsure(v) { return }
+                    if takesCover(v) { mode = 3 }
+                } else if !noQueue, mode == 2, v.translation.height < 0, abs(v.translation.height) < 110, -v.translation.width > 0.4 * -v.translation.height, takesCover(v) {
+                    // it set off as a swipe up and turned towards the corner: the queue goes back down, the cover comes along
+                    mode = 3; zoneDrag = false
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.92)) { qp = qBase }
+                }
+                if mode == 3 { moved.at = Date(); hold(v); return }
                 let dy = v.translation.height
                 if abs(v.translation.width) > abs(dy) * 1.5 && mode == 0 { return }
                 if mode == 0 {
-                    if dy > 0 && qBase == 0 { mode = 1 }
+                    // over the small queue, only a swipe down from the very top (above the large cover, beside the small one) closes
+                    // the player; from the cover, the lyrics or lower, it puts the queue away
+                    if dy > 0 && (qBase == 0 || (qBase == 1 && v.startLocation.y < Insets.top + 64)) { mode = 1 }
                     else if dy < 0 && edge { return }
                     else { mode = 2 }
                 }
-                if mode == 1 { sheetY = max(0, dy) }
-                else { if !zoneDrag { zoneDrag = true }; qp = qg.level(qg.lifted(qBase) - dy) }
+                moved.at = Date()
+                if mode == 1 { if pm.covered { pm.covered = false }; if dy < 12 || pull.start != v.startLocation { pull.start = v.startLocation; pull.peak = 0 }; pull.peak = max(pull.peak, dy); sheetY = max(0, dy) }
+                else {
+                    if !zoneDrag { zoneDrag = true }
+                    // on a tight spring, not set outright: a fast flick is over in three or four touches, and the queue jumped open
+                    // in as many steps with nothing left to glide. A slow drag still stays under the finger.
+                    withAnimation(.interactiveSpring(response: 0.13, dampingFraction: 0.9)) { qp = qg.level(qg.lifted(qBase) - dy) }
+                    qPeak = max(qPeak, qg.level(qg.lifted(qBase) - dy))
+                }
             }
             .onEnded { v in
                 let dy = v.translation.height
-                let flick = abs(v.predictedEndTranslation.height - dy) > 90
+                let speed = v.predictedEndTranslation.height - dy // how much further it would have gone: down is positive
+                let flick = abs(speed) > 90
                 gestureStart = nil
                 zoneDrag = false
-                if mode == 1 {
-                    if dy > FAR || (flick && dy > 30) { requestClose() } else { withAnimation(SHEET) { sheetY = 0 } }
+                if mode == 3 { letGo(v) } else if mode == 1 {
+                    // brought back up before letting go: it stays open, however far down it had been
+                    if !turnedBack(dy, peak: pull.peak, speed: speed), dy > FAR || (flick && dy > 30) { requestClose() } else { withAnimation(SHEET) { sheetY = 0 } }
                 } else if mode == 2 {
-                    var to = qp.rounded()
-                    if flick { to = dy < 0 ? min(2, qBase + 1) : max(0, qBase - 1) }
-                    setQ(to)
+                    // a flick goes on the way the finger was moving as it let go (not by where the drag began: pulled up from the
+                    // small queue and flicked back down, it still opened the full one)
+                    let at = qg.level(qg.lifted(qBase) - dy)
+                    let up = v.predictedEndTranslation.height < dy
+                    var to = at.rounded()
+                    if flick { to = up ? min(2, qBase + 1, at.rounded(.up)) : max(0, qBase - 1, at.rounded(.down)) }
+                    // let go while moving back to where it came from: it goes there, at any speed
+                    if (at > qBase + 0.02 && speed > 30) || (at < qBase - 0.02 && speed < -30) { to = qBase }
+                    // on the way to the full queue and brought back: the small queue, however far down the finger ends
+                    if qBase == 1, qPeak > 1.08, !(flick && up) { to = max(1, to) }
+                    setQ(to, elastic: to == 1 && ((flick && up) || (qBase == 1 && qPeak > 1.08)))
                 }
                 mode = 0
             })
@@ -497,7 +905,7 @@ struct NowPlaying: View {
                 ZStack {
                     HStack(spacing: 0) {
                         fs("skipPrev", "Previous") { pm.previous() }
-                        fs(pm.isPlaying || pm.loading ? "pause" : "play", pm.isPlaying || pm.loading ? "Pause" : "Play", main: true) { pm.toggle() }
+                        fs(pm.isPlaying || pm.loading || pm.stalled ? "pause" : "play", pm.isPlaying || pm.loading || pm.stalled ? "Pause" : "Play", main: true) { pm.toggle() }
                         fs("skipNext", "Next") { pm.nextSong() }
                     }
                     .padding(.horizontal, 38) // the web's grid: the three sit over columns 2-7, centred over the four below
@@ -513,11 +921,16 @@ struct NowPlaying: View {
                 }
                 HStack(spacing: 0) {
                     // the lyrics button (new in the Swift app): shows or hides the lyrics
-                    cell { Button { if !noLyrics { withAnimation(.easeInOut(duration: 0.3)) { coverOnly.toggle() } } } label: {
-                        SVGPath(d: "M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z").fill(ink.color()).frame(width: 22, height: 22).frame(width: 46, height: 46)
+                    cell { Button { press { if !noLyrics { withAnimation(Self.swap) { coverOnly.toggle() }; UserDefaults.standard.set(coverOnly, forKey: "player.coverOnly") } } } label: {
+                        // two lines of words in a speech bubble (our own drawing, the same on the web)
+                        SVGPath(d: "M7 3.5h10a4 4 0 0 1 4 4v6a4 4 0 0 1-4 4h-5.2L8.1 20.6c-.5.42-1.1.1-1.1-.5v-2.6a4 4 0 0 1-4-4v-6a4 4 0 0 1 4-4z")
+                            .stroke(ink.color(), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+                            .overlay(SVGPath(d: "M7.4 8.8h9.2M7.4 12.3h5").stroke(ink.color(), style: StrokeStyle(lineWidth: 1.8, lineCap: .round)))
+                            .frame(width: 24, height: 24).frame(width: 46, height: 46)
                     }.buttonStyle(.plain).opacity(noLyrics ? 0.3 : 1).accessibilityLabel("Lyrics") }
-                    fs("queueAdd", "Open queue") { qFromButton = qp < 0.5; setQ(qp > 0.5 ? 0 : 2) }
-                    cell { Button { if let it { Favs.toggle(it) } } label: {
+                    // opens the small queue (a swipe up from there opens the full one); closes the queue when it is open
+                    fs("queueAdd", qp > 0.5 ? "Close queue" : "Open queue") { qFromButton = false; setQ(qp > 0.5 ? 0 : 1) }
+                    cell { Button { press { if let it { Favs.toggle(it) } } } label: {
                         let on = it.map { Favs.isFav($0) } ?? false
                         SVGPath(d: "M16.5 3c-1.74 0-3.41.81-4.5 2.09C10.91 3.81 9.24 3 7.5 3 4.42 3 2 5.42 2 8.5c0 3.78 3.4 6.86 8.55 11.54L12 21.35l1.45-1.32C18.6 15.36 22 12.28 22 8.5 22 5.42 19.58 3 16.5 3z").fill(on ? ink.color() : .clear)
                             .overlay(SVGPath(d: "M16.5 3c-1.74 0-3.41.81-4.5 2.09C10.91 3.81 9.24 3 7.5 3 4.42 3 2 5.42 2 8.5c0 3.78 3.4 6.86 8.55 11.54L12 21.35l1.45-1.32C18.6 15.36 22 12.28 22 8.5 22 5.42 19.58 3 16.5 3z").stroke(ink.color(), style: StrokeStyle(lineWidth: 2, lineJoin: .round)))
@@ -528,10 +941,13 @@ struct NowPlaying: View {
                 .frame(width: 304)
             }
             // full width, so the shuffle and loop buttons at the screen's edges take taps
-            .frame(maxWidth: .infinity).padding(.bottom, 18 + bottom).contentShape(Rectangle()).simultaneousGesture(zone(H))
+            .frame(maxWidth: .infinity)
+            // (their touch area ends where the small queue's list begins: it hung over the first 38 points of it, and a song showing
+            // only that much couldn't be tapped)
+            .padding(.bottom, 14).contentShape(Rectangle()).simultaneousGesture(zone(H)).padding(.bottom, 4 + bottom)
             // no contentShape here: the padding below the bar is part of this view, and a shape over it swallowed every tap on the buttons under it
             // no layout animation inside the bar: the sheet's opening animation slid the times in from the top-left corner
-            PlayBar(duration: pm.duration, ink: ink).geometryGroup().padding(.horizontal, 14).padding(.bottom, 138 + bottom)
+            PlayBar(duration: pm.duration, ink: ink).geometryGroup().padding(.horizontal, 16).padding(.bottom, 131 + bottom)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }
@@ -541,7 +957,7 @@ struct NowPlaying: View {
     /// shuffle / repeat: full colour with a dot under it when on, faint when off
     private func modeButton(_ d: String?, loop: String? = nil, on: Bool, label: String, _ action: @escaping () -> Void) -> some View {
         let ink = look.ink
-        return Button(action: action) {
+        return Button { press(action) } label: {
             VStack(spacing: 3) {
                 Group {
                     // the loop is drawn as even 2 pt lines with round ends: the same weight as the shuffle beside it, both halves alike
@@ -549,6 +965,8 @@ struct NowPlaying: View {
                     else if let d { SVGPath(d: d).fill(ink.color(on ? 1 : 0.45)) }
                 }
                 .frame(width: 22, height: 22)
+                // shuffle doesn't stay on: it pulses, a little bigger for a moment then back
+                .scaleEffect(on && label == "Shuffle" ? 1.18 : 1)
                 Circle().fill(ink.color()).frame(width: 4, height: 4).opacity(on ? 1 : 0)
             }
             .frame(width: 46, height: 46)
@@ -560,7 +978,7 @@ struct NowPlaying: View {
         let size: CGFloat = main ? 54 : 46
         let ink = look.ink
         return cell {
-            Button(action: action) {
+            Button { press(action) } label: {
                 RoundIcon(name: name, color: main ? Color(red: look.bottom.0 / 255, green: look.bottom.1 / 255, blue: look.bottom.2 / 255) : ink.color())
                     .frame(width: main ? 24 : 22, height: main ? 24 : 22).frame(width: size, height: size)
                     .background(main ? ink.color() : .clear, in: Circle())
@@ -570,6 +988,28 @@ struct NowPlaying: View {
 }
 
 /// The web's loading spinner: 26 px, shown only when the lyrics take longer than 0.3 s.
+/// A line of text with a light sweeping across it, over and over: something is on its way.
+struct ShimmerText: View {
+    let text: String
+    let font: Font
+    let color: Color
+    @State private var phase: CGFloat = 0
+    var body: some View {
+        Text(text).font(font).foregroundStyle(color.opacity(0.28))
+            .overlay {
+                GeometryReader { g in
+                    let w = max(60, g.size.width * 0.45)
+                    LinearGradient(colors: [color.opacity(0), color.opacity(0.95), color.opacity(0)], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: w)
+                        .offset(x: -w + phase * (g.size.width + w))
+                }
+                .mask(Text(text).font(font))
+            }
+            .onAppear { withAnimation(.linear(duration: 1.5).repeatForever(autoreverses: false)) { phase = 1 } }
+            .accessibilityLabel(text)
+    }
+}
+
 struct Spinner: View {
     @State private var show = false
     @State private var rot = 0.0
@@ -611,14 +1051,35 @@ struct PlayBar: View {
     @GestureState private var drag: Double?
 
     var body: some View {
-        let _ = pm.position // a seek while paused redraws the bar (the timelines below are paused then)
-        HStack(spacing: 8) {
-            TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !pm.isPlaying && drag == nil)) { _ in
-                Text(timeText(drag.map { $0 * duration } ?? min(pm.now, duration > 0 ? duration : pm.now))).font(.system(size: 11)).monospacedDigit()
-                    .foregroundStyle(ink.color()).frame(minWidth: 34, alignment: .leading)
+        let _ = (pm.position, pm.seeks) // a seek while paused redraws the bar (the timelines below are paused then)
+        if compact {
+            HStack(spacing: 8) { now; bar; total }
+        } else {
+            // the full screen: the bar across the whole width, the times under its two ends
+            VStack(spacing: -6) {
+                bar
+                HStack { now; Spacer(minLength: 0); total }.padding(.horizontal, 6)
             }
+        }
+    }
+
+    private var now: some View {
+        // (the label changes once a second)
+        TimelineView(.animation(minimumInterval: 0.2, paused: !pm.isPlaying && drag == nil)) { _ in
+            Text(timeText(drag.map { $0 * duration } ?? min(pm.now, duration > 0 ? duration : pm.now))).font(.system(size: 11)).monospacedDigit()
+                .foregroundStyle(ink.color()).frame(minWidth: 34, alignment: .leading)
+        }
+    }
+
+    private var total: some View {
+        Text(timeText(duration)).font(.system(size: 11)).monospacedDigit().foregroundStyle(ink.color()).frame(minWidth: 34, alignment: .trailing)
+    }
+
+    private var bar: some View {
             GeometryReader { g in
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !pm.isPlaying && drag == nil)) { _ in
+                // ten times a second: on a three-minute song the bar moves two points a second, so a step is a fifth of a point
+                TimelineView(.animation(minimumInterval: 0.1, paused: !pm.isPlaying && drag == nil)) { _ in
+                    let _ = pm.position // read here too: a seek while paused moves the bar, not only the time under it
                     let f: CGFloat = CGFloat(drag ?? (duration > 0 ? max(0, min(1, pm.now / duration)) : 0))
                     ZStack(alignment: .leading) {
                         Capsule().fill(ink.color(0.3)).frame(height: 6)
@@ -635,8 +1096,6 @@ struct PlayBar: View {
                         pm.seek(to: f * duration)
                     })
             }.frame(height: compact ? 20 : 40).padding(.horizontal, 6)
-            Text(timeText(duration)).font(.system(size: 11)).monospacedDigit().foregroundStyle(ink.color()).frame(minWidth: 34, alignment: .trailing)
-        }
     }
 }
 
@@ -644,7 +1103,7 @@ struct PlayBar: View {
 
 /// The web's phone queue: no title; the songs (the playing one at the top). In the full queue a chevron at the top lowers it
 /// and a close button slides in at the bottom right. Swipe a song to the right to take it out (the red deepens as it goes);
-/// hold one for its menu. Pulling the list down at its top lowers the queue; scrolling it up from the small queue opens the full one.
+/// hold one for its menu. Pulling the list down at its top lowers the queue; a long, fast swipe up in the small queue opens the full one.
 struct QueuePanel: View {
     var level: CGFloat
     var set: (CGFloat) -> Void
@@ -652,8 +1111,12 @@ struct QueuePanel: View {
     var top: CGFloat
     var bottom: CGFloat
     var locked = false
+    /// how far the small queue's list runs past the bottom of the screen
+    var below: CGFloat = 0
     @Environment(PlayerModel.self) private var pm
-    @State private var touching = false // the person's finger is scrolling the list (programmatic scrolls never change the level)
+    @State private var touching = false
+    @State private var wentDown = false // this touch moved the list down at some point
+    @State private var from: CGFloat = 0 // where the list was when this touch began
     @State private var viewH: CGFloat = UIScreen.main.bounds.height // the list's visible height
 
     /// scrolls a row to 40 under the list's top (the room kept above the first row), not to the very top: a row's point at y = f * 66
@@ -676,8 +1139,10 @@ struct QueuePanel: View {
                         }
                         // room at the end so the playing song can always reach the top, even near the end of the queue:
                         // the rows from it down plus this fill the list below the 40 kept above it
+                        // In the small queue the list (always the full queue's height) runs past the bottom of the screen by
+                        // `below`: that much more room, so the last songs can still be scrolled up into view.
                         let left = CGFloat(max(0, pm.queue.count - pm.index)) * 66
-                        Color.clear.frame(height: max(90 + bottom, viewH - 40 - left))
+                        Color.clear.frame(height: max(90 + bottom + (full ? 0 : below), viewH - 40 - left))
                     }
                     .padding(.horizontal, 12).padding(.top, 40)
                 }
@@ -693,12 +1158,22 @@ struct QueuePanel: View {
                 }
                 .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { _, h in viewH = h }
                 .scrollDisabled(locked)
-                .onScrollPhaseChange { _, p in touching = p == .interacting || p == .tracking }
+                .onScrollPhaseChange { o, p, c in
+                    let was = o == .interacting || o == .tracking, y = c.geometry.contentOffset.y + c.geometry.contentInsets.top
+                    let lifted = was && touching
+                    touching = p == .interacting || p == .tracking
+                    if touching && !was { wentDown = false; from = y } // a new touch
+                    // the finger let go: a long, hard swipe up (over about three songs, still fast) opens the full queue. Anything less only
+                    // scrolls: judged from one frame to the next, a small quick scroll was enough to open it.
+                    // (the speed comes in points per millisecond; taken as per second should that ever change)
+                    let raw = abs(c.velocity?.dy ?? 0), speed = raw < 50 ? raw * 1000 : raw
+                    if lifted, !touching, !wentDown, from >= 0, level > 0.5, level < 1.5, y - from > 190, speed > 2000 { set(2) }
+                }
                 .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { old, y in
-                    // only the person's own scrolling moves the queue: pulled down past the top, down a level; scrolled up from the small queue, the full queue
+                    // only the person's own scrolling moves the queue: pulled down past the top, down a level
                     guard touching else { return }
+                    if y < old - 2 { wentDown = true }
                     if y < -60 { touching = false; set(max(0, level.rounded() - 1)) }
-                    else if y > old + 24 && level > 0.5 && level < 1.5 { touching = false; set(2) }
                 }
                 // the web's: in the small queue the list is lifted by the 40 kept for the chevron, so it starts right under the buttons
                 .offset(y: -40 * (1 - max(0, min(1, level - 1))))
@@ -738,16 +1213,16 @@ private struct QueueRow: View {
     var body: some View {
         GeometryReader { g in
             let w = max(1, g.size.width)
-            let f = min(1, dx / w)
+            // the red under the row is one colour throughout: it fades in from nothing, full by a quarter of the screen
+            let f = min(1, dx / (UIScreen.main.bounds.width * 0.25))
             ZStack(alignment: .leading) {
-                // the red under the row: deeper the further it is pulled
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Color(red: 0.86 - 0.5 * Double(f), green: 0.16 - 0.12 * Double(f), blue: 0.18 - 0.12 * Double(f)))
+                    .fill(Color(red: 0.86, green: 0.16, blue: 0.18))
                     .overlay(alignment: .leading) {
                         Image(systemName: "trash.fill").font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
-                            .padding(.leading, 20).opacity(Double(min(1, f * 4)))
+                            .padding(.leading, 20)
                     }
-                    .opacity(dx > 1 ? 1 : 0)
+                    .opacity(Double(f))
                 row
                     .offset(x: dx)
             }
@@ -797,18 +1272,6 @@ private struct QueueRow: View {
     }
 }
 
-
-
-/// The lyrics column's top and bottom fade: an eased curve (no visible band where a straight ramp would end)
-enum LyricsFade {
-    static let gradient: Gradient = {
-        func ss(_ u: Double) -> Double { let x = max(0, min(1, u)); return x * x * (3 - 2 * x) }
-        var stops: [Gradient.Stop] = []
-        for k in 0...10 { let u = Double(k) / 10; stops.append(.init(color: .black.opacity(ss(u)), location: 0.2 * u)) }
-        for k in 0...10 { let u = Double(k) / 10; stops.append(.init(color: .black.opacity(ss(1 - u)), location: 0.68 + 0.32 * u)) }
-        return Gradient(stops: stops)
-    }()
-}
 
 
 /// The web's queue geometry (--qlift, --qtop, --qrange): how far the controls have risen at a level, and where the list sits.

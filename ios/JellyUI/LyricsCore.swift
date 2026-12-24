@@ -33,7 +33,7 @@ enum Lyr {
     static let leadWords = 0.65
     static let brkMin = 7.0
     static let scrollLead = 0.85
-    static let ahead = 0.025
+    static let ahead = 0.125 // (0.025 until 22 Dec 2026: 0.1 s earlier, on trial)
     static let activeLead = 0.65
 
     static func capFirst(_ s: String) -> String {
@@ -92,6 +92,10 @@ enum Lyr {
             return m
         }
         guard lyr.contains(where: { $0.t != nil }) else { return lyr }
+        // timed lyrics often carry an empty timestamped line that only marks where the line before it ends: it was drawn
+        // as a blank row a whole line tall (a gap with nothing in it). Dropped; a real long silence still gets its dots,
+        // from the time between the lines either side.
+        lyr = lyr.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !($0.words ?? []).isEmpty }
         if lyr.allSatisfy({ $0.t != nil }) { lyr.sort { ($0.t ?? 0) < ($1.t ?? 0) } } // stable enough for timed lyrics
         var out: [LyricLine] = []
         var prev: LyricLine?
@@ -177,40 +181,80 @@ enum Lyr {
 @MainActor
 enum LyricsMemo { static var map: [String: [LyricLine]] = [:] }
 
+extension Notification.Name {
+    /// a song's lyrics changed after they were shown (the server re-timed them): `object` is the song's id
+    static let lyricsChanged = Notification.Name("lyricsChanged")
+}
+
 actor LyricsStore {
     static let shared = LyricsStore()
     private var done: [String: [LyricLine]] = [:]
     private var none: [String: Date] = [:]
     private var running: [String: Task<[LyricLine]?, Never>] = [:]
     private var failures: [String: Bool] = [:]
+    /// when each song was last checked with the server (its lyrics version), this run of the app
+    private var checked: [String: Date] = [:]
+    private var lastSync: Date?
 
     func cached(_ id: String) -> [LyricLine]? { done[id] }
     func markFailed(_ id: String) { failures[id] = true }
     func didFail(_ id: String) -> Bool { failures[id] == true }
 
+    /// As load, without the remembered "no lyrics": for a song the server is still filing, whose lyrics may have just arrived.
+    func loadFresh(_ it: Item) async -> [LyricLine]? {
+        if done[it.id] == nil { none[it.id] = nil; checked[it.id] = nil }
+        return await load(it)
+    }
+
     func load(_ it: Item) async -> [LyricLine]? {
-        if let c = done[it.id] { return c }
+        if let c = done[it.id] { recheck(it); return c }
         if let at = none[it.id], Date().timeIntervalSince(at) < 1800 { return nil }
         failures[it.id] = nil
         if let t = running[it.id] { return await t.value }
-        let t = Task<[LyricLine]?, Never> { await Self.fetch(it) }
+        let t = Task<[LyricLine]?, Never> { await self.fetch(it) }
         running[it.id] = t
         let r = await t.value
         running[it.id] = nil
-        if let r {
-            done[it.id] = r
-            let id = it.id
-            await MainActor.run { LyricsMemo.map[id] = r; if LyricsMemo.map.count > 60, let k = LyricsMemo.map.keys.first(where: { $0 != id }) { LyricsMemo.map[k] = nil } }
-            if done.count > 40, let k = done.keys.first { done[k] = nil }
-        } else if failures[it.id] != true {
-            none[it.id] = Date() // a clean "no lyrics" answer is remembered; a failed request is not
-            let id = it.id
-            await MainActor.run { LyricsMemo.map[id] = [] }
-        }
+        await keep(it.id, r)
         return r
     }
 
-    private struct TtmlResp: Decodable { var blocked: Bool?; var lines: [Lyr.TtmlLine]? }
+    private func keep(_ id: String, _ r: [LyricLine]?) async {
+        if let r {
+            done[id] = r
+            none[id] = nil
+            await MainActor.run { LyricsMemo.map[id] = r; if LyricsMemo.map.count > 60, let k = LyricsMemo.map.keys.first(where: { $0 != id }) { LyricsMemo.map[k] = nil } }
+            if done.count > 40, let k = done.keys.first(where: { $0 != id }) { done[k] = nil }
+        } else if failures[id] != true {
+            done[id] = nil
+            none[id] = Date() // a clean "no lyrics" answer is remembered; a failed request is not
+            await MainActor.run { LyricsMemo.map[id] = [] }
+        }
+    }
+
+    /// A song shown from what was kept asks the server whether its timings changed (a 304 when they haven't), at most every
+    /// 5 minutes; if they did, the new lines replace the old ones on screen.
+    private func recheck(_ it: Item) {
+        if let at = checked[it.id], Date().timeIntervalSince(at) < 300 { return }
+        checked[it.id] = Date()
+        Task {
+            let before = LyricsDisk.version(it.id)
+            guard let r = await Self.fromServer(it, saved: LyricsDisk.read(it.id)), r.changed else { return }
+            await keep(it.id, r.lines)
+            if LyricsDisk.version(it.id) != before {
+                let id = it.id
+                await MainActor.run { NotificationCenter.default.post(name: .lyricsChanged, object: id) }
+            }
+        }
+    }
+
+    /// The lyrics kept on the phone for a song, read and parsed now (a few ms): for the full screen's first frame.
+    static func savedLines(_ it: Item) -> [LyricLine]? {
+        guard let s = LyricsDisk.read(it.id), s.blocked != true, let d = s.data else { return nil }
+        return parse(d, ttml: s.ttml, duration: it.seconds)
+    }
+
+    private struct TtmlResp: Decodable { var blocked: Bool?; var version: String?; var lines: [Lyr.TtmlLine]? }
 
     /// The server's answer turned into lines (`ttml`: the word-timed file; otherwise Jellyfin's own lyrics).
     private static func parse(_ d: Data, ttml: Bool, duration: Double) -> [LyricLine]? {
@@ -223,47 +267,170 @@ actor LyricsStore {
         return ls.isEmpty ? nil : Lyr.prep(ls, duration: duration)
     }
 
-    private static func fetch(_ it: Item) async -> [LyricLine]? {
+    private func fetch(_ it: Item) async -> [LyricLine]? {
         let duration = it.seconds
-        // kept on the phone from an earlier play: no request, and it works offline
-        if let (d, ttml) = LyricsDisk.read(it.id), let ls = parse(d, ttml: ttml, duration: duration) { return ls }
-        // the word-timed file first, then Jellyfin's own
-        var failed = false
-        do {
-            let d = try await Api.request("/JellyUI/Ttml/\(it.id)", query: ["t": Int(Date().timeIntervalSince1970 * 1000)], quiet: true)
-            if (try? jellyDecoder.decode(TtmlResp.self, from: d))?.blocked == true { return nil }
-            if let ls = parse(d, ttml: true, duration: duration) { LyricsDisk.write(it.id, d, ttml: true); return ls }
-        } catch let e as ApiError where e.status == 404 {
-            // no plugin: that is an answer, not a failure
-        } catch { failed = true }
-        do {
-            let d = try await Api.request("/Audio/\(it.id)/Lyrics", quiet: true)
-            if let ls = parse(d, ttml: false, duration: duration) { LyricsDisk.write(it.id, d, ttml: false); return ls }
-        } catch let e as ApiError where e.status == 404 {
-        } catch { failed = true }
-        if failed { await LyricsStore.shared.markFailed(it.id) }
-        return nil
+        let saved = LyricsDisk.read(it.id)
+        // the server said this song's lyric file belongs to another song
+        if saved?.blocked == true, let at = checked[it.id], Date().timeIntervalSince(at) < 300 { return nil }
+        // kept on the phone from an earlier play: shown at once (offline too), then checked with the server behind it
+        if let s = saved, let d = s.data, let ls = Self.parse(d, ttml: s.ttml, duration: duration) {
+            recheck(it)
+            return ls
+        }
+        checked[it.id] = Date()
+        guard let r = await Self.fromServer(it, saved: saved) else {
+            if saved?.blocked == true { return nil }
+            markFailed(it.id)
+            return nil
+        }
+        return r.lines
+    }
+
+    enum Words { case same, new(Data, String), blocked, none, failed }
+
+    /// GET /Monarth/Ttml/{id}, sending the version kept on the phone: 304 when it is still current.
+    private static func words(_ id: String, have: String?) async -> Words {
+        guard let u = Api.url("/Monarth/Ttml/\(id)") else { return .failed }
+        var r = URLRequest(url: u)
+        r.cachePolicy = .reloadIgnoringLocalCacheData
+        r.setValue(Session.shared.authHeader(), forHTTPHeaderField: "Authorization")
+        if let have, have.hasPrefix("w-") { r.setValue("\"\(have)\"", forHTTPHeaderField: "If-None-Match") }
+        guard let (d, resp) = try? await Api.session.data(for: r), let h = resp as? HTTPURLResponse else { return .failed }
+        switch h.statusCode {
+        case 304: return .same
+        case 404: return .none
+        case 200:
+            guard let b = try? jellyDecoder.decode(TtmlResp.self, from: d) else { return .failed }
+            if b.blocked == true { return .blocked }
+            guard let ls = b.lines, !ls.isEmpty else { return .none }
+            let tag = (h.value(forHTTPHeaderField: "X-Lyrics-Version") ?? h.value(forHTTPHeaderField: "ETag")?.trimmingCharacters(in: CharacterSet(charactersIn: "\"W/")))
+            return .new(d, b.version ?? tag ?? "w-unknown")
+        default: return .failed
+        }
+    }
+
+    /// Asks the server and keeps its answer on the phone with its version. nil when the server couldn't be reached
+    /// (what was kept is then used as it is). `changed` says whether what is kept changed.
+    private static func fromServer(_ it: Item, saved: LyricsDisk.Saved?) async -> (lines: [LyricLine]?, changed: Bool)? {
+        let duration = it.seconds
+        switch await words(it.id, have: saved?.version) {
+        case .failed:
+            return nil
+        case .same:
+            if let s = saved, let d = s.data { return (parse(d, ttml: s.ttml, duration: duration), false) }
+            return nil
+        case .new(let d, let v):
+            LyricsDisk.write(it.id, d, ttml: true, version: v)
+            return (parse(d, ttml: true, duration: duration), true)
+        case .blocked:
+            LyricsDisk.block(it.id)
+            return (nil, saved?.blocked != true)
+        case .none:
+            // no word timings (yet): Jellyfin's line lyrics, kept as "none" so the next play asks again
+            if let s = saved, !s.ttml, s.version == "none", let d = s.data { return (parse(d, ttml: false, duration: duration), false) }
+            guard let u = Api.url("/Audio/\(it.id)/Lyrics") else { return nil }
+            var r = URLRequest(url: u)
+            r.cachePolicy = .reloadIgnoringLocalCacheData
+            r.setValue(Session.shared.authHeader(), forHTTPHeaderField: "Authorization")
+            guard let (d, resp) = try? await Api.session.data(for: r), let code = (resp as? HTTPURLResponse)?.statusCode else { return nil }
+            if code == 200, let ls = parse(d, ttml: false, duration: duration) {
+                LyricsDisk.write(it.id, d, ttml: false, version: "none")
+                return (ls, true)
+            }
+            guard code == 404 || code == 200 else { return nil }
+            LyricsDisk.remove(it.id)
+            return (nil, saved?.data != nil)
+        }
+    }
+
+    /// Checks every song kept on the phone in one go (POST /Monarth/LyricVersions) and fetches again only those whose
+    /// version changed, or that were kept without word timings and now have them. At most every 30 minutes.
+    func syncSaved() async {
+        if let l = lastSync, Date().timeIntervalSince(l) < 1800 { return }
+        lastSync = Date()
+        let mine = LyricsDisk.allVersions()
+        guard !mine.isEmpty else { return }
+        let norm = { (s: String) in s.replacingOccurrences(of: "-", with: "").lowercased() }
+        var stale: [String] = []
+        let ids = Array(mine.keys)
+        for start in stride(from: 0, to: ids.count, by: 500) {
+            let part = Array(ids[start..<min(start + 500, ids.count)])
+            guard let d = try? await Api.request("/Monarth/LyricVersions", method: "POST", body: ["ids": part], quiet: true),
+                  let server = (try? JSONSerialization.jsonObject(with: d)) as? [String: String] else { return }
+            for id in part {
+                guard let v = server[norm(id)] else { continue }
+                if v != (mine[id] ?? nil) { stale.append(id) }
+            }
+        }
+        for id in stale {
+            let it = Item(id: id, type: "Audio")
+            guard let r = await Self.fromServer(it, saved: LyricsDisk.read(id)) else { continue }
+            checked[id] = Date()
+            if r.changed, done[id] != nil || none[id] != nil {
+                // shown this run with the old timings: put the new ones up (a song kept only on disk is read when played)
+                done[id] = nil; none[id] = nil
+                await MainActor.run { LyricsMemo.map[id] = nil }
+                await MainActor.run { NotificationCenter.default.post(name: .lyricsChanged, object: id) }
+            }
+        }
     }
 }
 
-/// Lyrics kept on the phone (the server's answer as it came), so a song played before shows its lyrics at once, offline too.
-/// They live in Caches: the system may clear them when the phone is short of space, and they are fetched again.
+/// Lyrics kept on the phone (the server's answer as it came) with their version, so a song played before shows its lyrics at
+/// once, offline too. They live in Caches: the system may clear them when the phone is short of space, and they are fetched again.
 enum LyricsDisk {
+    struct Saved {
+        var data: Data?
+        var ttml: Bool
+        /// "w-…" (word timings), "none" (line lyrics only), "blocked", or nil for a copy kept before versions existed
+        var version: String?
+        var blocked: Bool { version == "blocked" }
+    }
+
     private static let dir: URL = {
         let d = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Lyrics", isDirectory: true)
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }()
     private static func file(_ id: String, ttml: Bool) -> URL { dir.appendingPathComponent(id + (ttml ? ".ttml.json" : ".jf.json")) }
+    private static func vfile(_ id: String) -> URL { dir.appendingPathComponent(id + ".v") }
 
-    static func read(_ id: String) -> (Data, Bool)? {
-        if let d = try? Data(contentsOf: file(id, ttml: true)) { return (d, true) }
-        if let d = try? Data(contentsOf: file(id, ttml: false)) { return (d, false) }
+    static func size() -> Int64 { Disk.size(dir) }
+    static func clear() { Disk.empty(dir) }
+
+    static func version(_ id: String) -> String? {
+        (try? String(contentsOf: vfile(id), encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func read(_ id: String) -> Saved? {
+        let v = version(id)
+        if v == "blocked" { return Saved(data: nil, ttml: false, version: v) }
+        if let d = try? Data(contentsOf: file(id, ttml: true)) { return Saved(data: d, ttml: true, version: v) }
+        if let d = try? Data(contentsOf: file(id, ttml: false)) { return Saved(data: d, ttml: false, version: v) }
         return nil
     }
-    static func write(_ id: String, _ d: Data, ttml: Bool) {
+    static func write(_ id: String, _ d: Data, ttml: Bool, version: String) {
         try? d.write(to: file(id, ttml: ttml), options: .atomic)
-        if ttml { try? FileManager.default.removeItem(at: file(id, ttml: false)) }
+        try? FileManager.default.removeItem(at: file(id, ttml: !ttml))
+        try? version.write(to: vfile(id), atomically: true, encoding: .utf8)
+    }
+    static func block(_ id: String) {
+        remove(id)
+        try? "blocked".write(to: vfile(id), atomically: true, encoding: .utf8)
+    }
+    static func remove(_ id: String) {
+        for u in [file(id, ttml: true), file(id, ttml: false), vfile(id)] { try? FileManager.default.removeItem(at: u) }
+    }
+    /// every song with something kept, and its version (nil for a copy from before versions)
+    static func allVersions() -> [String: String?] {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return [:] }
+        var out: [String: String?] = [:]
+        for n in names {
+            guard let dot = n.firstIndex(of: ".") else { continue }
+            let id = String(n[..<dot])
+            if out[id] == nil { out[id] = .some(version(id)) }
+        }
+        return out
     }
 }
 
@@ -309,5 +476,113 @@ extension Lyr {
             i = j + 1
         }
         return out
+    }
+}
+
+// MARK: - Live connection (docs/live-socket-prompt.md)
+
+/// One WebSocket to the server's `/Monarth/Live` while the app is open: the server says the moment a song's lyrics are ready or
+/// change, or an online song is saved, so nothing waits on the next poll. Until the server has it (a 404), this stays off until
+/// the app is next opened, and the polling it would replace carries on as before.
+@MainActor
+final class LiveSocket {
+    static let shared = LiveSocket()
+    private(set) var connected = false
+    private var task: URLSessionWebSocketTask?
+    private var pinger: Task<Void, Never>?
+    private var retry: Task<Void, Never>?
+    private var backoff: Double = 2
+    private var off = false // the server has no live connection (404): not asked again until the app is next opened
+    private var wanted = false
+
+    func start() {
+        wanted = true
+        off = false
+        if task == nil { connect() }
+    }
+
+    func stop() {
+        wanted = false
+        retry?.cancel(); retry = nil
+        close()
+    }
+
+    private func close() {
+        pinger?.cancel(); pinger = nil
+        task?.cancel(with: .goingAway, reason: nil); task = nil
+        connected = false
+    }
+
+    private func connect() {
+        guard wanted, !off, Session.shared.isSignedIn, let token = Session.shared.token,
+              var c = URLComponents(string: Session.shared.server) else { return }
+        c.scheme = c.scheme == "https" ? "wss" : "ws"
+        c.path = (c.path.hasSuffix("/") ? String(c.path.dropLast()) : c.path) + "/Monarth/Live"
+        c.queryItems = [URLQueryItem(name: "api_key", value: token), URLQueryItem(name: "deviceId", value: Session.shared.deviceId)]
+        guard let url = c.url else { return }
+        var req = URLRequest(url: url)
+        req.setValue(Session.shared.authHeader(), forHTTPHeaderField: "Authorization")
+        let t = URLSession.shared.webSocketTask(with: req)
+        task = t
+        t.resume()
+        receive(t)
+        pinger = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 25_000_000_000)
+                guard let self, self.task === t else { return }
+                t.sendPing { _ in }
+            }
+        }
+    }
+
+    private func receive(_ t: URLSessionWebSocketTask) {
+        t.receive { [weak self] result in
+            Task { @MainActor in
+                guard let self, self.task === t else { return }
+                switch result {
+                case .success(let m):
+                    if case .string(let s) = m { self.handle(s) } else if case .data(let d) = m, let s = String(data: d, encoding: .utf8) { self.handle(s) }
+                    self.receive(t)
+                case .failure:
+                    let code = (t.response as? HTTPURLResponse)?.statusCode
+                    DebugLog.log("live", "closed \(code.map(String.init) ?? "")"); DebugLog.flush()
+                    self.close()
+                    if code == 404 { self.off = true; return } // no live connection on this server yet
+                    self.scheduleRetry()
+                }
+            }
+        }
+    }
+
+    private func scheduleRetry() {
+        guard wanted, !off else { return }
+        let wait = backoff
+        backoff = min(60, backoff * 2)
+        retry?.cancel()
+        retry = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            guard !Task.isCancelled, let self, self.task == nil else { return }
+            self.connect()
+        }
+    }
+
+    private func handle(_ text: String) {
+        struct Msg: Decodable { var type: String?; var id: String?; var MessageType: String? }
+        guard let m = try? JSONDecoder().decode(Msg.self, from: Data(text.utf8)) else { return }
+        // Jellyfin answers a WebSocket on any path with its own socket (it starts with ForceKeepAlive): this server has no
+        // Monarth live connection yet, so it is left alone until the app is next opened
+        if m.MessageType != nil, !connected { DebugLog.log("live", "jellyfin's socket, not monarth's: off"); close(); off = true; return }
+        if m.type == "hello" { connected = true; backoff = 2; DebugLog.log("live", "connected"); DebugLog.flush(); return }
+        DebugLog.log("live", "\(m.type ?? "?") \(m.id ?? "")") // Monarth's own: from here the polling is only a fallback
+        guard connected, let raw = m.id else { return }
+        // the app's ids are the server's 32 hex characters; with or without dashes
+        let id = raw.replacingOccurrences(of: "-", with: "").lowercased()
+        switch m.type {
+        case "lyricsReady", "lyricsChanged":
+            NotificationCenter.default.post(name: .lyricsChanged, object: PlayerModel.shared.current.map { Scores.norm($0.id) == Scores.norm(id) ? $0.id : id } ?? id)
+        case "songSaved":
+            PlayerModel.shared.serverSaved(id)
+        default: break
+        }
     }
 }

@@ -13,6 +13,8 @@ typealias Rgb = (Double, Double, Double)
 struct Ink: Equatable {
     var r: Double, g: Double, b: Double
     var a: Double
+    /// how bright the words not yet sung are: 0.3, more on a vivid cover, where faint text sinks into the colour
+    var dim = 0.3
     static let white = Ink(r: 240, g: 240, b: 240, a: 0.95)
     func color(_ k: Double = 1) -> Color { Color(red: r / 255, green: g / 255, blue: b / 255).opacity(a * k) }
     var solid: Color { Color(red: r / 255, green: g / 255, blue: b / 255) }
@@ -22,6 +24,7 @@ struct CoverLook: Equatable {
     var ink: Ink = .white
     var top: Rgb = (38, 38, 42)
     var bottom: Rgb = (38, 38, 42)
+    static let monarth = CoverLook(ink: .white, top: (46, 13, 18), bottom: (40, 11, 15))
     static func == (a: CoverLook, b: CoverLook) -> Bool { a.ink == b.ink && a.top == b.top && a.bottom == b.bottom }
 }
 
@@ -82,15 +85,19 @@ enum CoverInk {
     /// The text colour for a cover whose dominant colour is `c` (the web's inkFor).
     static func inkFor(_ c: Rgb) -> Ink {
         let d = max(c.0, c.1, c.2) - min(c.0, c.1, c.2)
+        // a strong colour: its inverse is near white with only a hint of the tint (cyan on red is as light as the red, and turns grey
+        // where it is see-through), and it is hardly see-through at all
+        let vivid = max(0, min(1, (d - 90) / 90))
         var ink: Rgb
         if d < 26 { ink = (255, 255, 255) } else {
             let h = hueOf(c)
-            let w = (h >= 15 && h <= 75) ? 0.7 : (d >= 60 ? 0.45 : 0.2)
+            let w = (h >= 15 && h <= 75) ? 0.7 : (d >= 60 ? 0.45 + 0.33 * vivid : 0.2)
             func f(_ v: Double) -> Double { let inv = 255 - v; return (inv + (255 - inv) * w).rounded() }
             ink = (f(c.0), f(c.1), f(c.2))
         }
         let L = luma(c) / 255
         var a = L >= 0.5 ? 0.5 : min(1, 0.5 + (0.5 - L))
+        a = max(a, 0.94 * vivid)
         // what the ink sits on: the cover darkened to 35 % and lifted by the shader's 1.75
         let bg: Rgb = (min(255, c.0 * 0.6), min(255, c.1 * 0.6), min(255, c.2 * 0.6))
         let bgL = relLum(bg)
@@ -102,7 +109,7 @@ enum CoverInk {
                 ink = ((ink.0 + (to - ink.0) * 0.3).rounded(), (ink.1 + (to - ink.1) * 0.3).rounded(), (ink.2 + (to - ink.2) * 0.3).rounded())
             }
         }
-        return Ink(r: ink.0, g: ink.1, b: ink.2, a: (a * 1000).rounded() / 1000)
+        return Ink(r: ink.0, g: ink.1, b: ink.2, a: (a * 1000).rounded() / 1000, dim: 0.3 + 0.17 * vivid)
     }
 
     /// The fade's alpha at each stop (top fade from the top edge down; the bottom one is the mirror image).
