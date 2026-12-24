@@ -507,6 +507,8 @@ struct DownloadButton: View {
 struct DownloadsScreen: View {
     @Environment(Nav.self) private var nav
     private let store = VideoDownloads.shared
+    private let books = BookStore.shared
+    @State private var bookBytes: Int64 = 0
 
     var body: some View {
         let all = store.all
@@ -521,11 +523,11 @@ struct DownloadsScreen: View {
             PageTitle(text: "Downloads")
             Text(summary(all)).font(.q(14)).foregroundStyle(Color.dimText).padding(.horizontal, 28).padding(.top, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if all.isEmpty {
+            if all.isEmpty, books.books.isEmpty, books.fetching.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "arrow.down.circle").font(.system(size: 34, weight: .light)).foregroundStyle(Color.dimText)
                     Text("Nothing downloaded yet").font(.q(18)).foregroundStyle(Color.midText)
-                    Text("Tap the download button on a film or an episode to watch it without a connection.")
+                    Text("Tap the download button on a film, an episode or a book to have it without a connection.")
                         .font(.q(14)).foregroundStyle(Color.dimText).multilineTextAlignment(.center)
                 }
                 .padding(.horizontal, 40).padding(.top, 60).frame(maxWidth: .infinity)
@@ -542,15 +544,19 @@ struct DownloadsScreen: View {
                 head(s.name)
                 ForEach(s.eps) { row($0) }
             }
+            BookDownloads()
         }
         .task { await store.sync() }
+        .task(id: books.books.count) { bookBytes = books.books.isEmpty ? 0 : books.bytes }
     }
 
     private func summary(_ all: [DLItem]) -> String {
         let n = all.filter(\.done).count
-        let f = ByteCountFormatter.string(fromByteCount: store.usedBytes, countStyle: .file)
+        let f = ByteCountFormatter.string(fromByteCount: store.usedBytes + bookBytes, countStyle: .file)
         let free = ByteCountFormatter.string(fromByteCount: VideoDownloads.freeBytes, countStyle: .file)
-        return "\(n) \(n == 1 ? "title" : "titles") · \(f) · \(free) free"
+        let b = books.books.count
+        let what = [n > 0 || b == 0 ? "\(n) \(n == 1 ? "title" : "titles")" : nil, b > 0 ? "\(b) \(b == 1 ? "book" : "books")" : nil].compactMap { $0 }.joined(separator: " · ")
+        return "\(what) · \(f) · \(free) free"
     }
 
     private func head(_ t: String) -> some View {

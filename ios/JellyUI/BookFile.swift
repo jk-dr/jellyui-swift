@@ -165,6 +165,33 @@ struct Epub {
         marks = out
     }
 
+    /// A part's words in reading order, as the page holds them.
+    static func words(_ u: URL) -> String {
+        guard var s = (try? String(contentsOf: u, encoding: .utf8)) ?? (try? String(contentsOf: u, encoding: .isoLatin1)) else { return "" }
+        if let b = s.range(of: "<body", options: .caseInsensitive) { s = String(s[b.lowerBound...]) }
+        // (a mark where a paragraph ends, for showing: the page's own text has nothing there, so it must not count as a space)
+        for (p, w) in [("<!--[\\s\\S]*?-->", ""), ("</(p|h[1-6]|li|div|blockquote|td|dd|dt)>|<br[^>]*>", "\u{e000}"), ("<[^>]+>", "")] { s = s.replacingOccurrences(of: p, with: w, options: [.regularExpression, .caseInsensitive]) }
+        guard s.contains("&") else { return s }
+        for (a, b) in ["nbsp": "\u{a0}", "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "mdash": "—", "ndash": "–", "hellip": "…", "lsquo": "‘", "rsquo": "’", "ldquo": "“", "rdquo": "”"] { s = s.replacingOccurrences(of: "&\(a);", with: b) }
+        if let re = try? NSRegularExpression(pattern: "&#(x?)([0-9a-fA-F]+);") {
+            for m in re.matches(in: s, range: NSRange(s.startIndex..., in: s)).reversed() {
+                guard let all = Range(m.range, in: s), let x = Range(m.range(at: 1), in: s), let n = Range(m.range(at: 2), in: s), let v = UInt32(s[n], radix: s[x].isEmpty ? 10 : 16), let c = Unicode.Scalar(v) else { continue }
+                s.replaceSubrange(all, with: String(Character(c)))
+            }
+        }
+        return s.replacingOccurrences(of: "&amp;", with: "&")
+    }
+    /// What to look for: any case, any spacing, straight or curly quotes. (Read the same way by Swift and by the page.)
+    static func pattern(_ q: String) -> String {
+        q.split(whereSeparator: \.isWhitespace).map { w in
+            w.map { c -> String in
+                if "'‘’".contains(c) { return "['‘’]" }
+                if "\"“”".contains(c) { return "[\"“”]" }
+                return "\\^$.|?*+()[]{}/-".contains(c) && c != "-" && c != "/" ? "\\" + String(c) : String(c)
+            }.joined()
+        }.joined(separator: "[\\s\\u00a0]+")
+    }
+
     var length: Double { sizes.reduce(0, +) }
     /// how far through the whole book a place in one part is, and back again
     func whole(_ part: Int, _ f: Double) -> Double { (sizes.prefix(part).reduce(0, +) + sizes[part] * f) / length }
