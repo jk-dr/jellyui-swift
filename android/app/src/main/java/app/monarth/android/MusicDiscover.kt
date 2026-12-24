@@ -162,14 +162,14 @@ private class DiscoverModel {
     /** asked again while the server says to; the songs' state is updated in place */
     suspend fun follow(first: Long?) { var w = first; var n = 0; while (w != null && n++ < 40) { delay(w); w = ask() } }
 
-    suspend fun more(id: String) {
+    /** a row's next page; goes on when the placeholder that asked is swiped away again */
+    fun more(id: String) {
         val sec = sections.firstOrNull { it.id == id } ?: return
-        if (!paging.add(id)) return
-        try {
+        if (paging.add(id)) App.main { try {
             val got = Plugin.discoverSection(id, sec.count)
             // nothing more came: stop asking
             sections = sections.map { if (it.id != id) it else { val n = if (got != null) it.adding(got) else it; if (n.count == it.count) it.copy(total = it.count) else n } }
-        } finally { paging -= id }
+        } finally { paging -= id } }
     }
     fun dismiss(key: String) {
         sections = sections.map { it.removing(key) }
@@ -265,7 +265,7 @@ private fun DiscoverTile(song: DSong, preview: DiscoverPreview, modifier: Modifi
 /** Songs in columns of five, paged by swiping (the look of You'll Enjoy and Quick Play on Music). A column of placeholders at the end
  *  loads the row's next page as it comes into view. */
 @Composable
-private fun DiscoverColumns(songs: List<DSong>, more: Boolean, preview: DiscoverPreview, play: (DSong) -> Unit, dismiss: (DSong) -> Unit, loadMore: suspend () -> Unit) {
+private fun DiscoverColumns(songs: List<DSong>, more: Boolean, preview: DiscoverPreview, play: (DSong) -> Unit, dismiss: (DSong) -> Unit, loadMore: () -> Unit) {
     val w = songColumn()
     val cols = remember(songs) { songs.chunked(5) }
     HRow(songColumnsHeight(if (more) 5 else songs.size), 12.dp, 28.dp, snap = true) {
@@ -389,7 +389,13 @@ private abstract class DiscoverPageModel {
     var failed by mutableStateOf(false)
     /** one question to the server: the wait before the next one, or null when complete; throws nothing, false in `failed` when it didn't answer */
     protected abstract suspend fun ask(): Long?
-    suspend fun load() { failed = false; var n = 0; while (n++ < 24) delay(ask() ?: return) }
+    /** each load starts the asking again anew */
+    var round by mutableStateOf(0)
+        private set
+    private var wait: Long? = null
+    suspend fun load() { failed = false; wait = ask(); round++ }
+    /** asked again while songs are still being found (apart from `load`, so a pull's circle doesn't turn for minutes) */
+    suspend fun follow() { var n = 0; while (n++ < 24) { delay(wait ?: return); wait = ask() } }
     protected fun next(pending: Int?, retry: Double?): Long? { loading = false; return if ((pending ?: 0) > 0 || retry != null) DiscoverCache.wait(retry) else null }
 }
 private fun List<DSong>?.found(): List<DSong> = (this ?: emptyList()).filter { it.status != "notfound" }
@@ -420,6 +426,7 @@ private class DiscoverAlbumModel(val id: Int) : DiscoverPageModel() {
 fun DiscoverArtistScreen(id: Int) {
     val m = rememberPage("discover-artist-$id") { DiscoverArtistModel(id) }
     LaunchedEffect(Unit) { m.load() }
+    LaunchedEffect(m.round) { m.follow() }
     DiscoverListPage(m.picture, true, m.name, m.reason, m.songs, false, m.loading, m.failed) { m.load() }
 }
 
@@ -428,6 +435,7 @@ fun DiscoverArtistScreen(id: Int) {
 fun DiscoverAlbumScreen(id: Int) {
     val m = rememberPage("discover-album-$id") { DiscoverAlbumModel(id) }
     LaunchedEffect(Unit) { m.load() }
+    LaunchedEffect(m.round) { m.follow() }
     val a = m.album
     val tracks = remember(a) { a?.tracks.found() }
     val line = listOfNotNull(a?.let { albumLine(it).ifEmpty { null } }, a?.trackCount?.takeIf { it > 0 }?.let { "$it song${if (it == 1) "" else "s"}" }).joinToString(" · ")

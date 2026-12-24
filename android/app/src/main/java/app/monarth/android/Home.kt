@@ -45,10 +45,12 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -303,8 +305,9 @@ private fun Scenes(picks: List<LibPick>, turn: Int, clock: LongState, still: Boo
     Crossfade(picks[at % picks.size], Modifier.fillMaxSize(), tween(1200, easing = FastOutSlowInEasing), label = "scene") { p ->
         BoxWithConstraints(Modifier.fillMaxSize().clipToBounds(), Alignment.Center) {
             if (p.scene != null) {
-                // the scene fills the tile 16% larger, with room to drift 6% each way (a 32-second round trip)
-                Pic_(p.scene, Modifier.graphicsLayer { scaleX = 1.16f; scaleY = 1.16f; translationX = -cos(clock.longValue / 1000.0 * PI / 16).toFloat() * 0.06f * size.width }.fillMaxSize(), 0.dp)
+                // the scene fills the tile 16% larger, with room to drift 6% each way (a 32-second round trip). Moved as it is drawn:
+                // moving a layer would tell the screen reader that the page changed, 15 times a second
+                Pic_(p.scene, Modifier.drawWithContent { translate(-cos(clock.longValue / 1000.0 * PI / 16).toFloat() * 0.06f * size.width) { scale(1.16f) { this@drawWithContent.drawContent() } } }.fillMaxSize(), 0.dp)
                 if (p.logo != null) {
                     Box(Modifier.size(maxWidth * 0.75f, maxHeight * 0.62f).drawBehind {
                         scale(1f, size.height / size.width) { drawCircle(Brush.radialGradient(listOf(Color.Black.copy(alpha = 0.5f), Color.Transparent), center, size.width / 2), size.width / 2) }
