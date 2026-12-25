@@ -491,13 +491,6 @@ struct LibraryTile: View {
     var still = true
     @Environment(Nav.self) private var nav
 
-    private static let icons: [String: String] = [
-        "movies": "M12 2a10 10 0 100 20 10 10 0 000-20zm0 3.5a1.8 1.8 0 110 3.6 1.8 1.8 0 010-3.6zM6.5 13.2a1.8 1.8 0 110-3.6 1.8 1.8 0 010 3.6zm2.2 4.6a1.8 1.8 0 113.6 0 1.8 1.8 0 01-3.6 0zm6.8-4.6a1.8 1.8 0 110-3.6 1.8 1.8 0 010 3.6zM12 12.9a.9.9 0 110-1.8.9.9 0 010 1.8z",
-        "livetv": "M8.3 1.5l3.7 3.7 3.7-3.7 1.2 1.2-3 3H20a2 2 0 012 2V20a2 2 0 01-2 2H4a2 2 0 01-2-2V8.7a2 2 0 012-2h6.1l-3-3zM4 8.7V20h12.5V8.7zM18.5 10a1 1 0 100 2 1 1 0 000-2zm0 4a1 1 0 100 2 1 1 0 000-2z",
-        "music": "M20 2H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-2 5h-3v5.5c0 1.38-1.12 2.5-2.5 2.5S10 13.88 10 12.5s1.12-2.5 2.5-2.5c.57 0 1.08.19 1.5.51V5h4v2zM4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6z",
-        "photo": "M5 3h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2zm0 2v10l4-4 4 4 3-3 4 4V5zm11 1.5a1.5 1.5 0 100 3 1.5 1.5 0 000-3z",
-    ]
-
     static func symbol(_ ct: String) -> String {
         switch ct {
         case "movies": "film"
@@ -534,14 +527,14 @@ struct LibraryTile: View {
                 } else if let u = cover?.img {
                     Pic_(u, radius: 0)
                 } else {
-                    SVGPath(d: Self.icons[ct] ?? Self.icons["photo"]!).fill(Color(hex: 0x232323)).frame(width: 44, height: 44)
+                    Sym(Self.symbol(ct), 35).foregroundStyle(Color(hex: 0x232323))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .frame(maxWidth: .infinity).frame(height: LibraryGrid.tileH)
             // what kind of library it is, in the top left
             .overlay(alignment: .topLeading) {
-                Image(systemName: Self.symbol(ct)).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+                Sym(Self.symbol(ct), 13).foregroundStyle(.white)
                     .frame(width: 30, height: 30).background(.black.opacity(0.55), in: Circle())
                     .overlay(Circle().stroke(Color.white.opacity(0.15), lineWidth: 1))
                     .padding(8)
@@ -668,7 +661,7 @@ struct ContinueCard: View {
                     .init(color: Color(hex: 0x0c0c0e, alpha: 0.55), location: 1),
                 ], startPoint: .top, endPoint: .bottom)
                 // play, in the middle
-                Image(systemName: "play.fill").font(.system(size: 22)).foregroundStyle(.white)
+                Sym("play.fill", 22).foregroundStyle(.white)
                     .frame(width: 54, height: 54).background(.black.opacity(0.45), in: Circle())
                     .overlay(Circle().stroke(Color.white.opacity(0.25), lineWidth: 1))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -693,7 +686,7 @@ struct ContinueCard: View {
         .overlay(alignment: .topLeading) {
             Button { nav.open(page, title: title, img: episode ? nil : Pic.poster(it, h: 600), row: zoomRow) } label: {
                 HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "info.circle").font(.system(size: 20, weight: .medium)).foregroundStyle(.white)
+                    Sym("info.circle", 20).foregroundStyle(.white)
                         .shadow(color: .black.opacity(0.6), radius: 4).padding(.top, 2)
                     VStack(alignment: .leading, spacing: 0) {
                         Text(title).font(.q(20)).foregroundStyle(Color(hex: 0xf2f2f2)).lineLimit(1).shadow(color: .black, radius: 4)
@@ -778,7 +771,7 @@ struct PendingRequestsView: View {
     /// a round icon button (a check to approve, an x to deny)
     private func pill(_ icon: String, _ label: String, _ bg: Color, _ fg: Color, _ act: @escaping () async -> Void) -> some View {
         Button { Task { await act() } } label: {
-            Image(systemName: icon).font(.system(size: 14, weight: .bold)).foregroundStyle(fg)
+            Sym(icon, 14).foregroundStyle(fg)
                 .frame(width: 36, height: 36).background(bg, in: Circle())
         }
         .buttonStyle(.plain).disabled(busy != nil)

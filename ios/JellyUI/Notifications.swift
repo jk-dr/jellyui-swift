@@ -162,9 +162,8 @@ struct BellButton: View {
     var body: some View {
         Button { notes.show() } label: {
             // something new: the bell fills and gives a short shake each time the count goes up
-            Image(systemName: notes.unread > 0 ? "bell.fill" : "bell").font(.system(size: 19, weight: .semibold)).foregroundStyle(Color.pink)
-                .symbolEffect(.wiggle, value: notes.unread)
-                .contentTransition(.symbolEffect(.replace))
+            Sym(notes.unread > 0 ? "bell.fill" : "bell", 19).foregroundStyle(Color.pink)
+                .phaseAnimator([0.0, -14, 12, -8, 5, 0], trigger: notes.unread) { v, a in v.rotationEffect(.degrees(a), anchor: .top) } animation: { _ in .easeInOut(duration: 0.09) }
                 .frame(width: 40, height: 40)
                 .overlay(alignment: .topTrailing) {
                     if notes.unread > 0 {
@@ -204,7 +203,7 @@ struct NotificationsPanel: View {
                 Text("Notifications").font(.qb(26)).foregroundStyle(Color.pink).heavy(0.8)
                 Spacer()
                 Button { dismiss() } label: {
-                    Image(systemName: "xmark").font(.system(size: 15, weight: .bold)).foregroundStyle(Color.midText)
+                    Sym("xmark", 15).foregroundStyle(Color.midText)
                         .frame(width: 34, height: 34).background(Color.surfaceHi, in: Circle())
                 }.buttonStyle(PressStyle()).accessibilityLabel("Close")
             }
@@ -224,7 +223,7 @@ struct NotificationsPanel: View {
                 if !Net.shared.online {
                     // nothing can be fetched without a connection
                     VStack(spacing: 12) {
-                        Image(systemName: "wifi.slash").font(.system(size: 30, weight: .medium)).foregroundStyle(Color.dimText)
+                        Sym("wifi.slash", 30).foregroundStyle(Color.dimText)
                         Text("Come back online to view notifications").font(.q(16)).foregroundStyle(Color.dimText).multilineTextAlignment(.center)
                     }
                     .frame(maxWidth: .infinity).padding(.top, 80)
@@ -240,7 +239,7 @@ struct NotificationsPanel: View {
                 } else if notes.pending.isEmpty {
                     VStack(spacing: 10) {
                         if notes.loaded {
-                            Image(systemName: "bell.slash").font(.system(size: 30)).foregroundStyle(Color.dimText)
+                            Sym("bell.slash", 30).foregroundStyle(Color.dimText)
                             Text("You're all caught up").font(.q(16)).foregroundStyle(Color.dimText)
                         } else { ProgressView().tint(Color.dimText) }
                     }
@@ -293,7 +292,7 @@ struct NotificationsPanel: View {
 
     private func pill(_ icon: String, _ label: String, _ bg: Color, _ fg: Color, _ act: @escaping () async -> Void) -> some View {
         Button { Task { await act() } } label: {
-            HStack(spacing: 5) { Image(systemName: icon).font(.system(size: 12, weight: .bold)); Text(label).font(.q(13)) }
+            HStack(spacing: 5) { Sym(icon, 12); Text(label).font(.q(13)) }
                 .foregroundStyle(fg).padding(.horizontal, 12).frame(height: 30).background(bg, in: Capsule())
         }
         .buttonStyle(PressStyle())
@@ -323,7 +322,7 @@ struct NotificationsPanel: View {
             HStack(spacing: 12) {
                 ZStack {
                     Color(hex: 0x18181c)
-                    if let u = n.img { Pic_(u, radius: 0) } else { Image(systemName: icon).font(.system(size: 16, weight: .semibold)).foregroundStyle(Color(hex: tint)) }
+                    if let u = n.img { Pic_(u, radius: 0) } else { Sym(icon, 16).foregroundStyle(Color(hex: tint)) }
                 }
                 .frame(width: 44, height: n.img == nil ? 44 : 64)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))

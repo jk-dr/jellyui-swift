@@ -106,7 +106,7 @@ struct DetailScreen: View {
         .overlay(alignment: .bottom) {
             if let t = toast {
                 HStack(spacing: 10) {
-                    Image(systemName: t.icon).font(.system(size: 17, weight: .semibold)).foregroundStyle(Color.pink)
+                    Sym(t.icon, 17).foregroundStyle(Color.pink)
                     Text(t.text).font(.q(14)).foregroundStyle(Color(hex: 0xf2f2f2)).fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.horizontal, 18).padding(.vertical, 14)
@@ -147,7 +147,7 @@ struct DetailScreen: View {
                 if let a = m.age { Text(a).font(.q(12)).foregroundStyle(Color.midText).padding(.horizontal, 5).overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(hex: 0x4a4a50), lineWidth: 1)) }
                 if let s = m.score, s > 0 { Text("★ \(String(format: "%.1f", s))").font(.q(14)).foregroundStyle(Color.pink) }
                 HStack(spacing: 5) {
-                    Icon(name: show ? "tv" : "reel", size: 14, color: Color(hex: 0xf2f2f2))
+                    Icon(name: show ? "tv" : "film", size: 14, color: Color(hex: 0xf2f2f2))
                     Text(show ? "TV SHOW" : "MOVIE").font(.system(size: 11, weight: .bold)).tracking(0.9).foregroundStyle(Color(hex: 0xf2f2f2))
                 }
                 .padding(.horizontal, 8).padding(.vertical, 1).background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
@@ -214,7 +214,7 @@ struct DetailScreen: View {
             .padding(.top, 12)
             // no Trailer button when the title has a trailer playing at the top
             if preview(m) == nil, DetailHero.ytId(m.trailer) == nil, let t = m.trailer, let u = URL(string: t) {
-                Btn(label: "Trailer", icon: "trailer") { UIApplication.shared.open(u) }.padding(.top, 12)
+                Btn(label: "Trailer", icon: "film") { UIApplication.shared.open(u) }.padding(.top, 12)
             }
 
             if let o = m.overview ?? m.tagline { MoreText(text: o).padding(.top, 18) }
@@ -447,7 +447,7 @@ struct WideDownload: View {
         // nothing to download: a greyed-out button that says so; offline, only a download already made is shown
         if blocked || (e == nil && id != nil && !Net.shared.online) {
             HStack(spacing: 8) {
-                Image(systemName: "xmark.circle").font(.system(size: 16, weight: .semibold))
+                Sym("xmark.circle", 16)
                 Text("Cannot Download").font(.q(16)).lineLimit(1)
             }
             .foregroundStyle(Color(hex: 0xf2f2f2).opacity(0.4))
@@ -470,8 +470,7 @@ struct WideDownload: View {
             }
         } label: {
             HStack(spacing: 8) {
-                Image(systemName: e?.state == .done ? "checkmark.circle" : (e?.state == .failed ? "arrow.clockwise" : "arrow.down.to.line"))
-                    .font(.system(size: 16, weight: .semibold))
+                Sym(e?.state == .done ? "checkmark.circle" : (e?.state == .failed ? "arrow.clockwise" : "arrow.down.to.line"), 16)
                 Text(text(e)).font(.q(16)).lineLimit(1).monospacedDigit()
             }
             .foregroundStyle(e?.state == .failed ? Color.danger : Color(hex: 0xf2f2f2))
@@ -510,7 +509,7 @@ struct IconAction: View {
     var body: some View {
         Button(action: action) {
             VStack(spacing: 6) {
-                Image(systemName: icon).font(.system(size: 20, weight: .regular)).frame(height: 24)
+                Sym(icon, 20).frame(height: 24)
                 Text(label).font(.q(11)).lineLimit(1).minimumScaleFactor(0.8)
             }
             .foregroundStyle(tint).frame(maxWidth: .infinity).padding(.vertical, 6).contentShape(Rectangle())
@@ -536,7 +535,7 @@ struct SeasonDownloadAction: View {
         } label: {
             VStack(spacing: 6) {
                 ZStack(alignment: .bottom) {
-                    Image(systemName: finished ? "checkmark.circle" : "arrow.down.to.line").font(.system(size: 20)).frame(height: 24)
+                    Sym(finished ? "checkmark.circle" : "arrow.down.to.line", 20).frame(height: 24)
                     if all && !finished {
                         Capsule().fill(Color.white.opacity(0.2)).frame(width: 22, height: 2.5)
                             .overlay(alignment: .leading) { Capsule().fill(Color.pink).frame(width: 22 * CGFloat(done.count) / CGFloat(max(1, ids.count)), height: 2.5) }
@@ -805,7 +804,7 @@ struct EpisodeRow: View {
                             if ep.jf != nil {
                                 Icon(name: "play", size: 22, color: .white).frame(width: 34, height: 34).background(Color.black.opacity(0.55), in: Circle())
                             } else {
-                                Image(systemName: "nosign").font(.system(size: 17, weight: .semibold)).foregroundStyle(Color(hex: 0xb0b0b6))
+                                Sym("nosign", 17).foregroundStyle(Color(hex: 0xb0b0b6))
                                     .frame(width: 34, height: 34).background(Color.black.opacity(0.55), in: Circle())
                             }
                         }
@@ -838,7 +837,7 @@ struct EpisodeRow: View {
                         DownloadButton(id: id, size: 34)
                         if Session.shared.isAdmin, Net.shared.online {
                             Button { Editor.shared.open(id) } label: {
-                                Image(systemName: "pencil").font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.midText).frame(width: 34, height: 34).contentShape(Rectangle())
+                                Sym("pencil", 15).foregroundStyle(Color.midText).frame(width: 34, height: 34).contentShape(Rectangle())
                             }.buttonStyle(PressStyle()).accessibilityLabel("Edit episode")
                         }
                     }
@@ -893,7 +892,7 @@ private struct RequestInfo: View {
 
     private func row(_ icon: String, _ k: String, _ v: String) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: icon).font(.system(size: 13)).foregroundStyle(Color.dimText).frame(width: 18)
+            Sym(icon, 13).foregroundStyle(Color.dimText).frame(width: 18)
             Text(k).font(.q(14)).foregroundStyle(Color.dimText)
             Spacer(minLength: 8)
             Text(v).font(.q(14)).foregroundStyle(Color(hex: 0xd4d4d4)).multilineTextAlignment(.trailing)

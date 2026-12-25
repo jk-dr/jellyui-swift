@@ -148,15 +148,15 @@ private struct PhotoCell: View {
             ZStack(alignment: .bottomTrailing) {
                 Color(hex: 0x18181c)
                 if let u = thumb(it) { Pic_(u, radius: 0) }
-                else { Image(systemName: isVideoItem(it) ? "video" : "photo").font(.system(size: 22)).foregroundStyle(Color(hex: 0x6a6a70)).frame(maxWidth: .infinity, maxHeight: .infinity) }
+                else { Sym(isVideoItem(it) ? "video" : "photo", 22).foregroundStyle(Color(hex: 0x6a6a70)).frame(maxWidth: .infinity, maxHeight: .infinity) }
                 if isVideoItem(it) {
                     HStack(spacing: 3) {
-                        Image(systemName: "play.fill").font(.system(size: 9))
+                        Sym("play.fill", 9)
                         if it.seconds > 0 { Text(formatTime(it.seconds)).font(.system(size: 11, weight: .semibold)).monospacedDigit() }
                     }
                     .foregroundStyle(.white).shadow(color: .black, radius: 2).padding(5)
                 }
-                if it.isFavourite { Image(systemName: "heart.fill").font(.system(size: 11)).foregroundStyle(.white).shadow(color: .black, radius: 2).padding(6).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading) }
+                if it.isFavourite { Sym("heart.fill", 11).foregroundStyle(.white).shadow(color: .black, radius: 2).padding(6).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading) }
             }
             .frame(width: side, height: side).clipped().contentShape(Rectangle())
         }
@@ -173,7 +173,7 @@ private struct FolderTile: View {
             VStack(alignment: .leading, spacing: 6) {
                 Group {
                     if let u = thumb(it, 480) { Pic_(u, radius: 14) }
-                    else { Color.surfaceHi.overlay(Image(systemName: "folder.fill").font(.system(size: 34)).foregroundStyle(Color(hex: 0x5a5a62))).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous)) }
+                    else { Color.surfaceHi.overlay(Sym("folder.fill", 34).foregroundStyle(Color(hex: 0x5a5a62))).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous)) }
                 }
                 .frame(width: w, height: w * 0.78)
                 Text(it.title).font(.q(15)).foregroundStyle(Color(hex: 0xe6e6e6)).lineLimit(1).frame(width: w, alignment: .leading)
@@ -313,7 +313,7 @@ struct PhotosScreen: View {
         .buttonStyle(PressStyle()).padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 10)
     }
     private func chip(_ sf: String, _ t: String) -> some View {
-        HStack(spacing: 7) { Image(systemName: sf).font(.system(size: 13, weight: .semibold)); Text(t).font(.q(15)) }
+        HStack(spacing: 7) { Sym(sf, 13); Text(t).font(.q(15)) }
             .foregroundStyle(Color.pink).padding(.horizontal, 14).frame(height: 36).background(Color.surfaceHi, in: Capsule())
     }
 
@@ -419,7 +419,7 @@ private final class ZoomPage: UIViewController, UIScrollViewDelegate {
         pic.image = src.low(index)
         if src.video(index) {
             var c = UIButton.Configuration.plain()
-            c.image = UIImage(systemName: "play.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 46)); c.baseForegroundColor = .white
+            c.image = UIImage.sym("play.fill", 72); c.baseForegroundColor = .white
             let b = UIButton(configuration: c, primaryAction: UIAction { [weak self] _ in self?.onPlay() })
             b.accessibilityLabel = "Play"; b.layer.shadowOpacity = 0.6; b.layer.shadowRadius = 8; b.layer.shadowOffset = .zero
             b.translatesAutoresizingMaskIntoConstraints = false
@@ -703,7 +703,7 @@ struct PhotoViewer: View {
     }
     private func disc(_ sf: String, _ label: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: sf).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white).frame(width: 44, height: 44)
+            Sym(sf, 17).foregroundStyle(.white).frame(width: 44, height: 44)
                 .background { Color.clear.glassEffect(.regular.tint(Color.bg.opacity(0.35)), in: Circle()).allowsHitTesting(false) }.contentShape(Circle())
         }
         .buttonStyle(PressStyle()).accessibilityLabel(label)
@@ -711,7 +711,7 @@ struct PhotoViewer: View {
     private func tool(_ sf: String, _ label: String, on: Bool = false, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 4) {
-                Image(systemName: sf).font(.system(size: 18, weight: .medium)).frame(height: 22)
+                Sym(sf, 18).frame(height: 22)
                 Text(label).font(.q(12)).lineLimit(1).fixedSize()
             }
             .foregroundStyle(on ? Color.pink : Color(hex: 0xf2f2f2)).frame(width: 78, height: 54).contentShape(Rectangle())

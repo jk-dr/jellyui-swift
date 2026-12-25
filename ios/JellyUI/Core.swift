@@ -376,7 +376,7 @@ enum Api {
         try await items(["IncludeItemTypes": kind, "Recursive": true, "SortBy": "DateCreated", "SortOrder": "Descending", "Limit": limit, "EnableImageTypes": "Primary,Backdrop", "ImageTypeLimit": 1])
     }
     static func library(_ kind: String) async throws -> [Item] {
-        try await items(["IncludeItemTypes": kind, "Recursive": true, "SortBy": "SortName", "SortOrder": "Ascending", "Limit": 5000, "EnableImageTypes": "Primary", "ImageTypeLimit": 1])
+        try await items(["IncludeItemTypes": kind, "Recursive": true, "Fields": "Genres", "SortBy": "SortName", "SortOrder": "Ascending", "Limit": 5000, "EnableImageTypes": "Primary", "ImageTypeLimit": 1])
     }
     /// One item's full details. Not /Users/{id}/Items/{id}: that one always counts every song under an album or artist
     /// (RecursiveItemCount, nothing here reads it), which takes this server 3 to 7 seconds. The list address with the fields
@@ -594,13 +594,13 @@ final class ImageStore {
 struct PicRetryMark: View {
     @State private var phase: CGFloat = 0
     var body: some View {
-        Image(systemName: "wifi.slash").resizable().scaledToFit().foregroundStyle(Color.white.opacity(0.18))
+        Image(sym: "wifi.slash").resizable().scaledToFit().foregroundStyle(Color.white.opacity(0.18))
             .overlay {
                 GeometryReader { g in
                     LinearGradient(colors: [.white.opacity(0), .white.opacity(0.6), .white.opacity(0)], startPoint: .leading, endPoint: .trailing)
                         .frame(width: g.size.width * 0.6).offset(x: -g.size.width * 0.6 + phase * g.size.width * 1.6)
                 }
-                .mask(Image(systemName: "wifi.slash").resizable().scaledToFit())
+                .mask(Image(sym: "wifi.slash").resizable().scaledToFit())
             }
             .onAppear { withAnimation(.linear(duration: 1.4).repeatForever(autoreverses: false)) { phase = 1 } }
             .accessibilityLabel("Picture not loaded")
@@ -657,7 +657,7 @@ struct Pic_: View {
                 } else if failed, let url, ImageStore.shared.isAbsent(url) {
                     // there is no picture (a song without art): a plain note, not the no-network mark
                     GeometryReader { g in
-                        Image(systemName: url.query?.contains("fillWidth") == true ? "music.note" : "photo").resizable().scaledToFit()
+                        Image(sym: url.query?.contains("fillWidth") == true ? "music.note" : "photo").resizable().scaledToFit()
                             .foregroundStyle(Color.white.opacity(0.22)).frame(width: min(90, g.size.width * 0.36), height: min(90, g.size.width * 0.36))
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }

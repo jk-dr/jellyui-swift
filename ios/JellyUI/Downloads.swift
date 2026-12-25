@@ -468,13 +468,13 @@ struct DownloadButton: View {
             VStack(spacing: size * 0.08) {
                 switch e?.state {
                 case nil:
-                    Image(systemName: "arrow.down.to.line").font(.system(size: size * 0.42, weight: .semibold)).foregroundStyle(.white)
+                    Sym("arrow.down.to.line", size * 0.42).foregroundStyle(.white)
                 case .failed:
-                    Image(systemName: "arrow.clockwise").font(.system(size: size * 0.4, weight: .semibold)).foregroundStyle(Color.danger)
+                    Sym("arrow.clockwise", size * 0.4).foregroundStyle(Color.danger)
                 case .done:
-                    Image(systemName: "checkmark.circle").font(.system(size: size * 0.46, weight: .semibold)).foregroundStyle(.white)
+                    Sym("checkmark.circle", size * 0.46).foregroundStyle(.white)
                 default:
-                    Image(systemName: "arrow.down").font(.system(size: size * 0.38, weight: .semibold)).foregroundStyle(.white)
+                    Sym("arrow.down", size * 0.38).foregroundStyle(.white)
                     Capsule().fill(Color.white.opacity(0.22)).frame(width: size * 0.56, height: 3)
                         .overlay(alignment: .leading) {
                             Capsule().fill(Color.pink).frame(width: size * 0.56 * max(0.04, e?.progress ?? 0), height: 3)
@@ -525,7 +525,7 @@ struct DownloadsScreen: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             if all.isEmpty, books.books.isEmpty, books.fetching.isEmpty {
                 VStack(spacing: 12) {
-                    Image(systemName: "arrow.down.circle").font(.system(size: 34, weight: .light)).foregroundStyle(Color.dimText)
+                    Sym("arrow.down.circle", 34).foregroundStyle(Color.dimText)
                     Text("Nothing downloaded yet").font(.q(18)).foregroundStyle(Color.midText)
                     Text("Tap the download button on a film, an episode or a book to have it without a connection.")
                         .font(.q(14)).foregroundStyle(Color.dimText).multilineTextAlignment(.center)

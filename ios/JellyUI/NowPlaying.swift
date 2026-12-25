@@ -162,9 +162,9 @@ struct MiniPlayer: View {
             .task(id: "\(it.id)|\(pm.queue.count)") { await FullArt.warm(pm) }
             .padding(.horizontal, 12)
             .contextMenu {
-                Button { Favs.toggle(it) } label: { Label(fav ? "Remove from Favourites" : "Favourite", systemImage: fav ? "heart.slash" : "heart") }
-                Button { open() } label: { Label("Lyrics and full screen", systemImage: "music.quarternote.3") }
-                Button(role: .destructive) { closeAsk = true } label: { Label("Close playback", systemImage: "xmark") }
+                Button { Favs.toggle(it) } label: { Label(fav ? "Remove from Favourites" : "Favourite", sym: fav ? "heart.slash" : "heart") }
+                Button { open() } label: { Label("Lyrics and full screen", sym: "music.quarternote.3") }
+                Button(role: .destructive) { closeAsk = true } label: { Label("Close playback", sym: "xmark") }
             }
             // a swipe up from anywhere on the bar (its buttons too) opens the full screen
             // (not one that had turned back down when the finger let go)
@@ -450,7 +450,7 @@ struct NowPlaying: View {
                     }
                     if lyricsOffline && lines.isEmpty {
                         VStack(spacing: 12) {
-                            Image(systemName: "wifi.slash").font(.system(size: 26, weight: .medium))
+                            Sym("wifi.slash", 26)
                             Text("Lyrics need a connection").font(.lato(22))
                         }
                         .foregroundStyle(ink.color().opacity(0.55))
@@ -584,7 +584,7 @@ struct NowPlaying: View {
 
             // with no queue: an up arrow at the very bottom, under the controls, that opens the small queue
             Button { setQ(1) } label: {
-                Image(systemName: "chevron.up").font(.system(size: 17, weight: .semibold)).foregroundStyle(look.ink.color().opacity(0.7))
+                Sym("chevron.up", 17).foregroundStyle(look.ink.color().opacity(0.7))
                     .frame(width: 64, height: 30).contentShape(Rectangle())
             }
             .buttonStyle(PressStyle())
@@ -609,7 +609,7 @@ struct NowPlaying: View {
             let fullQ = qp > 1.5
             // closes the queue altogether (not back to the small one)
             Button { setQ(0) } label: {
-                Image(systemName: "xmark").font(.system(size: 20, weight: .semibold)).foregroundStyle(Color(hex: 0xf2f2f2))
+                Sym("xmark", 20).foregroundStyle(Color(hex: 0xf2f2f2))
                     .frame(width: 52, height: 52)
                     .contentShape(Circle().inset(by: -12))
             }
@@ -954,16 +954,16 @@ struct NowPlaying: View {
                     cell { Button { press { if !noLyrics { withAnimation(Self.swap) { coverOnly.toggle() }; UserDefaults.standard.set(coverOnly, forKey: "player.coverOnly") } } } label: {
                         // two lines of words in a speech bubble (our own drawing, the same on the web)
                         SVGPath(d: "M7 3.5h10a4 4 0 0 1 4 4v6a4 4 0 0 1-4 4h-5.2L8.1 20.6c-.5.42-1.1.1-1.1-.5v-2.6a4 4 0 0 1-4-4v-6a4 4 0 0 1 4-4z")
-                            .stroke(ink.color(), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
-                            .overlay(SVGPath(d: "M7.4 8.8h9.2M7.4 12.3h5").stroke(ink.color(), style: StrokeStyle(lineWidth: 1.8, lineCap: .round)))
+                            .stroke(ink.color(), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                            .overlay(SVGPath(d: "M7.4 8.8h9.2M7.4 12.3h5").stroke(ink.color(), style: StrokeStyle(lineWidth: 2, lineCap: .round)))
                             .frame(width: 24, height: 24).frame(width: 46, height: 46)
                     }.buttonStyle(.plain).opacity(noLyrics ? 0.3 : 1).accessibilityLabel("Lyrics") }
                     // opens the small queue (a swipe up from there opens the full one); closes the queue when it is open
                     fs("queueAdd", qp > 0.5 ? "Close queue" : "Open queue") { qFromButton = false; setQ(qp > 0.5 ? 0 : 1) }
                     cell { Button { press { if let it { Favs.toggle(it) } } } label: {
                         let on = it.map { Favs.isFav($0) } ?? false
-                        SVGPath(d: "M16.5 3c-1.74 0-3.41.81-4.5 2.09C10.91 3.81 9.24 3 7.5 3 4.42 3 2 5.42 2 8.5c0 3.78 3.4 6.86 8.55 11.54L12 21.35l1.45-1.32C18.6 15.36 22 12.28 22 8.5 22 5.42 19.58 3 16.5 3z").fill(on ? ink.color() : .clear)
-                            .overlay(SVGPath(d: "M16.5 3c-1.74 0-3.41.81-4.5 2.09C10.91 3.81 9.24 3 7.5 3 4.42 3 2 5.42 2 8.5c0 3.78 3.4 6.86 8.55 11.54L12 21.35l1.45-1.32C18.6 15.36 22 12.28 22 8.5 22 5.42 19.58 3 16.5 3z").stroke(ink.color(), style: StrokeStyle(lineWidth: 2, lineJoin: .round)))
+                        SVGPath(d: "M12 20.2C5.6 15.7 3 12.5 3 8.9A4.9 4.9 0 0 1 12 6.2A4.9 4.9 0 0 1 21 8.9C21 12.5 18.4 15.7 12 20.2z").fill(on ? ink.color() : .clear)
+                            .overlay(SVGPath(d: "M12 20.2C5.6 15.7 3 12.5 3 8.9A4.9 4.9 0 0 1 12 6.2A4.9 4.9 0 0 1 21 8.9C21 12.5 18.4 15.7 12 20.2z").stroke(ink.color(), style: StrokeStyle(lineWidth: 2, lineJoin: .round)))
                             .frame(width: 22, height: 22).frame(width: 46, height: 46)
                     }.buttonStyle(.plain) }
                     if let it { cell { SongMenu(it: it, player: true) { Icon(name: "moreV", size: 22, color: ink.color()).frame(width: 46, height: 46) } } }
@@ -1236,7 +1236,7 @@ struct QueuePanel: View {
                 .allowsHitTesting(!full).gesture(zone)
             // the chevron at the top of the full queue lowers it to the small one
             Button { set(1) } label: {
-                Image(systemName: "chevron.compact.down").font(.system(size: 26, weight: .medium)).foregroundStyle(.white.opacity(0.75))
+                Sym("chevron.compact.down", 26).foregroundStyle(.white.opacity(0.75))
                     .frame(maxWidth: .infinity).frame(height: 44, alignment: .top).padding(.top, 8).contentShape(Rectangle())
             }
             .buttonStyle(.plain).opacity(full ? 1 : 0).allowsHitTesting(full).gesture(zone)
@@ -1267,7 +1267,7 @@ private struct QueueRow: View {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(Color(red: 0.86, green: 0.16, blue: 0.18))
                     .overlay(alignment: .leading) {
-                        Image(systemName: "trash.fill").font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+                        Sym("trash.fill", 17).foregroundStyle(.white)
                             .padding(.leading, 20)
                     }
                     .opacity(Double(f))
@@ -1312,8 +1312,8 @@ private struct QueueRow: View {
         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .onTapGesture { pm.jump(to: i) }
         .contextMenu {
-            Button { pm.jump(to: i) } label: { Label("Play from here", systemImage: "play") }
-            Button(role: .destructive) { pm.remove(at: i) } label: { Label("Remove from queue", systemImage: "minus.circle") }
+            Button { pm.jump(to: i) } label: { Label("Play from here", sym: "play") }
+            Button(role: .destructive) { pm.remove(at: i) } label: { Label("Remove from queue", sym: "minus.circle") }
             Divider()
             SongMenuItems(it: song)
         }
@@ -1392,7 +1392,7 @@ struct RoundIcon: View {
     }
     var body: some View {
         let s = shape
-        if s.fill.isEmpty { Icon(name: name, size: 22, color: color) } // the other controls keep their own drawing
+        if s.fill.isEmpty { Icon(name: name, size: 23, color: color) } // the other controls keep their own drawing
         else { ZStack {
             SVGPath(d: s.fill).fill(color)
             SVGPath(d: s.fill).stroke(color, style: StrokeStyle(lineWidth: 2.2, lineJoin: .round))

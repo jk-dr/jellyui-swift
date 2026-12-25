@@ -275,7 +275,7 @@ struct OfflineScreen: View {
         Page(refresh: { Net.shared.probe(); songs = SongCache.shared.savedItems() }) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 10) {
-                    Image(systemName: "wifi.slash").font(.system(size: 22, weight: .semibold)).foregroundStyle(Color.pink)
+                    Sym("wifi.slash", 22).foregroundStyle(Color.pink)
                     Text("You're offline").font(.q(32)).foregroundStyle(Color.pink)
                 }
                 Text("Your downloads and the songs saved on this iPhone still play. Everything else comes back when the server can be reached.")

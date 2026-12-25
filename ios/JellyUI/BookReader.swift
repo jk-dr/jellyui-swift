@@ -60,7 +60,7 @@ final class PageWeb: WKWebView {
     override func buildMenu(with b: UIMenuBuilder) {
         super.buildMenu(with: b)
         guard b.system == .context else { return }
-        b.insertChild(UIMenu(title: "", options: .displayInline, children: [UIAction(title: "Highlight", image: UIImage(systemName: "highlighter")) { [weak self] _ in self?.onLight() }]), atStartOfMenu: .root)
+        b.insertChild(UIMenu(title: "", options: .displayInline, children: [UIAction(title: "Highlight", image: UIImage.sym("highlighter")) { [weak self] _ in self?.onLight() }]), atStartOfMenu: .root)
     }
 }
 
@@ -474,12 +474,12 @@ struct BookReader: View {
                 Text(foot).font(.q(12)).foregroundStyle(ink.opacity(0.5)).monospacedDigit().frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, Insets.bottom + 6).opacity(chrome ? 0 : 1).allowsHitTesting(false)
             }
             if !chrome, !here.isEmpty {
-                Image(systemName: "bookmark.fill").font(.system(size: 20)).foregroundStyle(accent).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(.top, Insets.top + 8).padding(.trailing, 26).allowsHitTesting(false).accessibilityLabel("Bookmarked")
+                Sym("bookmark.fill", 20).foregroundStyle(accent).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(.top, Insets.top + 8).padding(.trailing, 26).allowsHitTesting(false).accessibilityLabel("Bookmarked")
             }
             bars
             if let b = back, panel == nil {
                 Button { jump(to: b) } label: {
-                    Label("Back to \(pager != nil ? "\(Int((b.place * 100).rounded()))%" : "page \(b.part + 1)")", systemImage: "arrow.uturn.backward").font(.q(14)).foregroundStyle(light).padding(.horizontal, 16).frame(height: 40).background { glass(20) }.contentShape(Capsule())
+                    Label("Back to \(pager != nil ? "\(Int((b.place * 100).rounded()))%" : "page \(b.part + 1)")", sym: "arrow.uturn.backward").font(.q(14)).foregroundStyle(light).padding(.horizontal, 16).frame(height: 40).background { glass(20) }.contentShape(Capsule())
                 }
                 .buttonStyle(PressStyle()).frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, Insets.bottom + (chrome ? 76 : 30)).transition(.opacity)
             }
@@ -566,13 +566,13 @@ struct BookReader: View {
     }
     private func disc(_ sf: String, _ label: String, on: Bool = false, _ a: @escaping () -> Void) -> some View {
         Button(action: a) {
-            Image(systemName: sf).font(.system(size: 17, weight: .semibold)).foregroundStyle(on ? accent : dark ? .white : ink).frame(width: 44, height: 44)
+            Sym(sf, 17).foregroundStyle(on ? accent : dark ? .white : ink).frame(width: 44, height: 44)
                 .background { glass(22) }.contentShape(Circle())
         }
         .buttonStyle(PressStyle()).accessibilityLabel(label)
     }
     private func tool(_ sf: String, _ label: String, _ a: @escaping () -> Void) -> some View {
-        Button(action: a) { Image(systemName: sf).font(.system(size: 18, weight: .medium)).frame(width: 40, height: 54).contentShape(Rectangle()) }.buttonStyle(PressStyle()).accessibilityLabel(label)
+        Button(action: a) { Sym(sf, 18).frame(width: 40, height: 54).contentShape(Rectangle()) }.buttonStyle(PressStyle()).accessibilityLabel(label)
     }
 
     // MARK: contents, bookmarks, highlights
@@ -617,7 +617,7 @@ struct BookReader: View {
                                     .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                                 }
                                 .buttonStyle(PressStyle())
-                                Button { drop(n) } label: { Image(systemName: "xmark").font(.system(size: 13, weight: .semibold)).foregroundStyle(light.opacity(0.6)).frame(width: 44, height: 44).contentShape(Rectangle()) }.buttonStyle(PressStyle()).accessibilityLabel("Remove")
+                                Button { drop(n) } label: { Sym("xmark", 13).foregroundStyle(light.opacity(0.6)).frame(width: 44, height: 44).contentShape(Rectangle()) }.buttonStyle(PressStyle()).accessibilityLabel("Remove")
                             }
                             .padding(.leading, 20).padding(.trailing, 6).padding(.vertical, 8)
                         }
@@ -652,10 +652,10 @@ struct BookReader: View {
     private var finder: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass").foregroundStyle(light.opacity(0.6))
+                Sym("magnifyingglass", 17).foregroundStyle(light.opacity(0.6))
                 TextField("Search in this book", text: $query).font(.q(16)).foregroundStyle(light).tint(accent).focused($typing).submitLabel(.search).autocorrectionDisabled()
                 if looking { ProgressView().tint(light) }
-                Button { typing = false; withAnimation(.easeOut(duration: 0.2)) { panel = nil } } label: { Image(systemName: "xmark").font(.system(size: 14, weight: .semibold)).foregroundStyle(light).frame(width: 40, height: 44).contentShape(Rectangle()) }.buttonStyle(PressStyle()).accessibilityLabel("Close search")
+                Button { typing = false; withAnimation(.easeOut(duration: 0.2)) { panel = nil } } label: { Sym("xmark", 14).foregroundStyle(light).frame(width: 40, height: 44).contentShape(Rectangle()) }.buttonStyle(PressStyle()).accessibilityLabel("Close search")
             }
             .padding(.leading, 18).padding(.trailing, 8).frame(height: 56)
             if query.trimmingCharacters(in: .whitespaces).count > 1, !hits.isEmpty || !looking {
@@ -711,9 +711,9 @@ struct BookReader: View {
         ScrollView(showsIndicators: false) {
             VStack(spacing: 14) {
                 HStack(spacing: 12) {
-                    Image(systemName: "sun.min").foregroundStyle(light)
+                    Sym("sun.min", 17).foregroundStyle(light)
                     Slider(value: Binding(get: { bright }, set: { bright = $0; if brightBefore == nil { brightBefore = screen?.brightness }; screen?.brightness = CGFloat($0) }), in: 0...1).tint(accent).accessibilityLabel("Brightness")
-                    Image(systemName: "sun.max").foregroundStyle(light)
+                    Sym("sun.max", 17).foregroundStyle(light)
                 }
                 .frame(height: 40)
                 if !isComic {
@@ -771,7 +771,7 @@ struct BookReader: View {
     }
     private func sizeBtn(_ sf: String, _ l: String, _ d: Int) -> some View {
         Button { size = max(70, min(220, size + d)) } label: {
-            Image(systemName: sf).font(.system(size: 17)).foregroundStyle(light).frame(maxWidth: .infinity).frame(height: 44).background(light.opacity(0.1), in: Capsule())
+            Sym(sf, 17).foregroundStyle(light).frame(maxWidth: .infinity).frame(height: 44).background(light.opacity(0.1), in: Capsule())
         }
         .buttonStyle(PressStyle()).accessibilityLabel(l)
     }

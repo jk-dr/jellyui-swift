@@ -7,7 +7,6 @@ private struct SearchResults {
     var total: Int { movies.count + shows.count + artists.count + albums.count + songs.count + playlists.count + books.count }
 }
 
-private let clockPath = "M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6a7 7 0 1 1 2.05 4.95l-1.41 1.41A9 9 0 1 0 13 3zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z"
 
 /// The web's search: the pill stays where the header's was and narrows to make room for Cancel; the results fade in.
 struct SearchScreen: View {
@@ -33,6 +32,8 @@ struct SearchScreen: View {
     private var hint: String { let t = hintTexts; return t.isEmpty ? hints[0].text : t[hintN % t.count] }
     private var editing: Bool { focused || !q.isEmpty }
     @State private var home: HomeData? = Mem.stale("home") ?? Api.saved("/JellyUI/Home")
+    /// the three covers on the Music door
+    @State private var covers: [URL] = Mem.stale("doors.music") ?? []
     @FocusState private var focused: Bool
 
     private var term: String { q.trimmingCharacters(in: .whitespaces) }
@@ -329,7 +330,7 @@ struct SearchScreen: View {
         .buttonStyle(PressStyle())
         .contextMenu {
             if it.type == "Audio" { SongMenuItems(it: it) }
-            if clear != nil { Button(role: .destructive) { forget(it) } label: { Label("Remove from recent", systemImage: "xmark") } }
+            if clear != nil { Button(role: .destructive) { forget(it) } label: { Label("Remove from recent", sym: "xmark") } }
         }
     }
 
@@ -371,7 +372,7 @@ struct SearchScreen: View {
             VStack(alignment: .leading, spacing: 0) {
                 CloudTile(w: z.width, h: z.height, done: cloud.done, soon: cloud.soon, action: cloud.tap)
                 HStack(spacing: 5) {
-                    Image(systemName: "server.rack").font(.system(size: 12, weight: .semibold))
+                    Sym("server.rack", 12)
                     Text("External").font(.q(14)) // the size of the names beside it
                 }
                 .foregroundStyle(Color.pink).lineLimit(1).padding(.top, 5)
@@ -417,41 +418,82 @@ struct SearchScreen: View {
         else { go(it.route) }
     }
 
-    /// The four doors at the top of an empty search.
+    /// The three doors at the top of an empty search, each with what is behind it: posters of what is trending, covers of music
+    /// picked for the person.
     private var discover: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Discover").font(.q(20)).foregroundStyle(Color.pink).padding(.top, 8).padding(.bottom, 12)
-            let cols = Array(repeating: GridItem(.flexible(), spacing: 10), count: 3) // three across
-            LazyVGrid(columns: cols, spacing: 10) {
-                door("Movies", "film", [0xe0507a, 0x7a2a5a]) { focused = false; nav.go(.discover("movie")) }
-                door("TV", "tv", [0x4f7be0, 0x2a3a7a]) { focused = false; nav.go(.discover("tv")) }
-                door("Music", "music.note", [0x3fb58a, 0x1e5a4a]) { focused = false; nav.go(.discover("music")) }
+            HStack(spacing: 10) {
+                door("Movies", "film", 0xe0507a, 0x5a1c42, posters("m")) { focused = false; nav.go(.discover("movie")) }
+                door("TV", "tv", 0x4f7be0, 0x1c2a62, posters("s")) { focused = false; nav.go(.discover("tv")) }
+                door("Music", "music.note", 0x3fb58a, 0x124638, covers, square: true) { focused = false; nav.go(.discover("music")) }
             }
         }
         .padding(.horizontal, 28).padding(.bottom, 14) // the same inset as the rows' titles and tiles below
+        .task { await findCovers() }
     }
 
-    private func door(_ name: String, _ icon: String, _ c: [UInt32], soon: Bool = false, _ tap: @escaping () -> Void) -> some View {
+    private func posters(_ t: String) -> [URL] {
+        guard home?.ready == true, let secs = home?.sections else { return [] }
+        var out: [URL] = []
+        for s in secs { for x in s.items where x.t == t { if let u = Pic.tmdb(x.poster, "w154"), !out.contains(u) { out.append(u); if out.count == 3 { return out } } } }
+        return out
+    }
+
+    private func findCovers() async {
+        var l = await Task.detached(priority: .utility) { () -> [URL] in
+            var out: [URL] = []
+            for s in Plugin.savedSections()?.sections ?? [] {
+                let found: [URL?] = switch s.items {
+                case .songs(let x): x.map { $0.art }
+                case .albums(let x): x.map { $0.artwork.flatMap { URL(string: $0) } }
+                case .artists: []
+                }
+                for u in found { if let u, !out.contains(u) { out.append(u); if out.count == 3 { return out } } }
+            }
+            return out
+        }.value
+        if l.count < 3 { // Discover not opened yet: the newest albums
+            var u: [URL] = []
+            for a in (try? await Api.recent("MusicAlbum", limit: 6)) ?? [] { if let p = Pic.poster(a), !u.contains(p) { u.append(p) } }
+            l = Array(u.prefix(3))
+        }
+        if l.count == 3, l != covers { covers = l; Mem.set("doors.music", l) }
+    }
+
+    /// Three pictures held like a hand of cards over the door's colour, its icon and name under them. Without pictures its icon stands there.
+    private func door(_ name: String, _ icon: String, _ a: UInt32, _ b: UInt32, _ art: [URL], square: Bool = false, _ tap: @escaping () -> Void) -> some View {
         Button(action: tap) {
             ZStack(alignment: .bottomLeading) {
-                LinearGradient(colors: c.map { Color(hex: $0) }, startPoint: .topLeading, endPoint: .bottomTrailing)
-                Group {
-                    // Music: two joined eighth notes (♫), set in a little from the corner so the whole mark shows
-                    if icon == "music.note" { Text("\u{266B}").font(.system(size: 50, weight: .semibold)).offset(x: 4, y: 4) }
-                    else { Image(systemName: icon).font(.system(size: 46, weight: .semibold)).offset(x: 18, y: 10) }
+                LinearGradient(colors: [Color(hex: a), Color(hex: b)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                ZStack {
+                    if art.count < 3 { Sym(icon, 36).foregroundStyle(.white.opacity(0.9)) }
+                    else {
+                        ForEach([1, 2, 0], id: \.self) { k in // the first in front, one leaning out on each side
+                            let w: CGFloat = square ? (k == 0 ? 58 : 46) : (k == 0 ? 48 : 40)
+                            let side: CGFloat = k == 1 ? -1 : k == 2 ? 1 : 0
+                            Pic_(art[k], radius: 7)
+                                .overlay(Color.black.opacity(k == 0 ? 0 : 0.22))
+                                .frame(width: w, height: square ? w : w * 1.5)
+                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .shadow(color: .black.opacity(0.35), radius: 5, y: 2)
+                                .rotationEffect(.degrees(11 * side)).offset(x: 27 * side, y: k == 0 ? 4 : 6)
+                        }
+                    }
                 }
-                .foregroundStyle(.white.opacity(0.22)).rotationEffect(.degrees(18))
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(name).font(.q(19)).foregroundStyle(.white)
-                    if soon { Text("Coming soon").font(.q(11)).foregroundStyle(.white.opacity(0.75)) }
+                .frame(maxWidth: .infinity).frame(height: 94).frame(maxHeight: .infinity, alignment: .top)
+                // the colour comes up behind the name
+                LinearGradient(stops: [.init(color: Color(hex: b).opacity(0), location: 0), .init(color: Color(hex: b).opacity(0.92), location: 0.55), .init(color: Color(hex: b), location: 1)],
+                               startPoint: .top, endPoint: .bottom).frame(height: 62)
+                HStack(spacing: 6) {
+                    Sym(icon, 13)
+                    Text(name).font(.q(16)).lineLimit(1)
                 }
-                .padding(14)
+                .foregroundStyle(.white).padding(.leading, 11).padding(.trailing, 6).padding(.bottom, 10)
             }
-            .frame(height: 92).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .opacity(soon ? 0.55 : 1)
+            .frame(height: 136).clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
-        .buttonStyle(PressStyle()).disabled(soon)
+        .buttonStyle(PressStyle()).accessibilityLabel("Discover " + name)
     }
 
     /// Under an empty search: the trending and popular rows (from the Home page's data)
@@ -648,7 +690,7 @@ private func clock(_ d: String?) -> String {
     return f.string(from: date)
 }
 
-private let heartPath = "M16.5 3c-1.74 0-3.41.81-4.5 2.09C10.91 3.81 9.24 3 7.5 3 4.42 3 2 5.42 2 8.5c0 3.78 3.4 6.86 8.55 11.54L12 21.35l1.45-1.32C18.6 15.36 22 12.28 22 8.5 22 5.42 19.58 3 16.5 3z"
+private let heartPath = "M12 20.2C5.6 15.7 3 12.5 3 8.9A4.9 4.9 0 0 1 12 6.2A4.9 4.9 0 0 1 21 8.9C21 12.5 18.4 15.7 12 20.2z"
 
 /// A channel card (the web's .chc): its number large on a dark panel with a LIVE tag, then name, what is on, the times and a progress bar.
 struct ChannelCard: View {

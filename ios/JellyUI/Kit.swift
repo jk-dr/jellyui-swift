@@ -216,13 +216,13 @@ private struct SVGParser {
     }
 }
 
-/// One of the app's glyphs (Icon.tsx) at `size`, in `color`.
+/// One of the app's icons (design/icons) at `size`, in `color`.
 struct Icon: View {
     let name: String
     var size: CGFloat = 24
     var color: Color = .white
     var body: some View {
-        SVGPath(d: iconPaths[name] ?? "").fill(color).frame(width: size, height: size)
+        Image(decorative: "ic." + name).resizable().scaledToFit().foregroundStyle(color).frame(width: size, height: size)
     }
 }
 
@@ -267,7 +267,7 @@ struct ErrorBox: View {
     var body: some View {
         VStack(spacing: 14) {
             let off = !Net.shared.online
-            Image(systemName: off ? "wifi.slash" : "exclamationmark.triangle").font(.system(size: 26, weight: .medium)).foregroundStyle(Color.dimText)
+            Sym(off ? "wifi.slash" : "exclamationmark.triangle", 26).foregroundStyle(Color.dimText)
             Text(off ? "You're offline" : "An error has occurred").font(.q(18)).foregroundStyle(Color.dimText)
             Btn(label: busy ? "Reloading…" : "Reload", kind: .alt, busy: busy) {
                 Task { busy = true; await retry(); busy = false }
@@ -530,14 +530,12 @@ extension Item {
     }
 }
 
-private let movieBadge = "M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4a2 2 0 00-2 2v12a2 2 0 002 2h16a2 2 0 002-2V4h-4z"
-private let showBadge = "M21 3H3a2 2 0 00-2 2v12a2 2 0 002 2h5v2h8v-2h5a2 2 0 002-2L23 5a2 2 0 00-2-2zm0 14H3V5h18v12z"
 
 struct TypeBadge: View {
     let t: Character
     var body: some View {
         if t == "m" || t == "s" {
-            SVGPath(d: t == "m" ? movieBadge : showBadge).fill(Color(hex: 0xf2f2f2)).frame(width: 22, height: 22)
+            Icon(name: t == "m" ? "film" : "tv", size: 22, color: Color(hex: 0xf2f2f2))
                 .padding(4).background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .padding(5)
         }
