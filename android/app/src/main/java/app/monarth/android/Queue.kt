@@ -250,6 +250,8 @@ private fun QueueRow(song: Item, i: Int, now: Boolean, played: Boolean, carry: C
                         if (e == null) { mode = 2; menu = true; h.performHapticFeedback(HapticFeedbackType.LongPress); continue }
                         val c = e.changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
                         past = c.uptimeMillis - down.uptimeMillis
+                        // taken for a hold only because a busy phone was late with this: it happened before a hold was due
+                        if (mode == 2 && (c.historical.firstOrNull()?.uptimeMillis ?: c.uptimeMillis) - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis) { mode = 0; menu = false }
                         // the list, or a swipe of the whole screen, has taken it
                         if (mode == 0 && c.isConsumed) return@awaitEachGesture
                         if (!c.pressed) {
