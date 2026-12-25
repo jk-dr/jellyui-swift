@@ -8,7 +8,7 @@ shot movies
 swipe 540 1900 540 700
 sleep 2
 shot categories
-for _ in 1 2 3 4 5 6 7 8; do swipe 540 1900 540 400 200; done
+for _ in $(seq 18); do swipe 540 1700 540 400 200; done
 sleep 2
 shot last-categories
 tap_text "Everything A to Z"

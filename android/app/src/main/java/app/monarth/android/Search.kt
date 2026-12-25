@@ -337,7 +337,7 @@ private fun SearchBox(q: String, focused: Boolean, change: (String) -> Unit, onF
     Box(Modifier.padding(horizontal = 16.dp).padding(top = Insets.top + Insets.head + 8.dp, bottom = 4.dp).fillMaxWidth()) {
         Box(Modifier.padding(end = 78.dp * open).fillMaxWidth().height(48.dp).clip(CircleShape).background(hex(0x1A1A1C)).border(if (focused) 2.dp else 1.dp, if (focused) hex(0xE6E6E6) else hex(0x2A2A2D), CircleShape)
             .tap(press = false) { want.requestFocus() }) {
-            Svg("M24 14a10 10 0 11-20 0 10 10 0 0120 0z M22 22l7 7", 22.dp, hex(0x3E2222), Modifier.align(Alignment.CenterStart).offset(13.dp), 32f, 2.6f)
+            Box(Modifier.align(Alignment.CenterStart).offset(13.dp)) { Sym(Ic.search, 22, hex(0x8A5A5A)) }
             // the old line rises out of the top while the new one rises in from below; what is typed starts at the left
             if (q.isEmpty()) AnimatedContent(texts[n % texts.size], Modifier.fillMaxSize().padding(horizontal = 44.dp),
                 { (slideInVertically(tween(500, easing = EASE)) { it / 2 } + fadeIn(tween(500))) togetherWith (slideOutVertically(tween(500, easing = EASE)) { -it / 2 } + fadeOut(tween(500))) }, label = "hint") { t ->
