@@ -21,8 +21,8 @@ tap 540 1200; sleep 1
 tap_text "Contents, bookmarks and highlights"; sleep 1; tap_text Bookmarks; sleep 1; shot bookmarks
 tap_text Highlights; sleep 1; see "Hold a word"; shot no-highlights
 key BACK; sleep 1; tap 540 1200; sleep 1
-hold 400 1000 900; sleep 2; shot picked-out
-tap_text Highlight; wait_log 'book.*marks 1'; sleep 1; shot highlighted
+hold 400 1000 900; sleep 2; shot picked-out   # (the bar over the words is Android's own window: its button is tapped by place)
+tap 400 880; wait_log 'book.*marks 1'; sleep 1; shot highlighted
 tap 540 1900; sleep 1; shot bars
 tap_text "Reading settings"; sleep 1; shot settings
 tap_text Grey; sleep 1; tap_text Casual; sleep 2; shot grey-round

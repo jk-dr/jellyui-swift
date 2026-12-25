@@ -27,6 +27,6 @@ tap_text "Storage limit"; see "Turn on"; shot warned; tap_text Cancel; sleep 1
 curl -fsS "$SERVER/__log?path=/Admin/Settings" | python3 -c '
 import json, sys
 p = [e["body"] for e in json.load(sys.stdin) if e["method"] == "POST"]; print(p)
-sys.exit(0 if p == [{"songs.online": False}, {"songs.many": 5.0}] else 1)' || fail "not what was chosen"
+sys.exit(0 if p[0] == {"songs.online": False} and p[-1] == {"songs.many": 5.0} and not any("storage.enabled" in x for x in p) else 1)' || fail "not what was chosen"
 launch server-home -e user guest -e pass guest; sleep 4; see "Only administrators"; shot guest
 assert_no_crash

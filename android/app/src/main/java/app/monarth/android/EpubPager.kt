@@ -248,7 +248,7 @@ class EpubPager(private val ctx: Context, val book: Epub) {
     }
     /** the first words on this page, to know a bookmark by */
     suspend fun opening(): String {
-        val r = front.js("(function(){$TOOLS for(var y=${Insets.top.value.roundToInt() + 62};y<innerHeight-60;y+=14){var c=document.caretRangeFromPoint(innerWidth*0.12,y);if(c&&c.startContainer.nodeType==3){var k=O(c.startContainer,c.startOffset);return S(k,k+160)}}return ''})()")
+        val r = front.js("(function(){$TOOLS for(var y=${Insets.top.value.roundToInt() + 62};y<innerHeight-60;y+=14){var c=document.caretRangeFromPoint(innerWidth*0.12,y);if(c&&c.startContainer.nodeType==3){var t=c.startContainer,f=c.startOffset;while(f>0&&!/\\s/.test(t.data[f-1]))f--;var k=O(t,f);return S(k,k+160)}}return ''})()")
         return Epub.tidy(r?.let { runCatching { json.decodeFromString<String>(it) }.getOrNull() } ?: "", 90)
     }
 

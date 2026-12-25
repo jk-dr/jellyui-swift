@@ -194,7 +194,7 @@ private val tabs = listOf(Triple(RootTab.home, "Home", Icons.Rounded.Home), Trip
 @Composable
 private fun TabBar() {
     val shape = RoundedCornerShape(31.dp)
-    Row(Modifier.padding(horizontal = 20.dp).widthIn(max = if (LocalWide.current == Wide.compact) 480.dp else 420.dp).fillMaxWidth().height(Insets.bar).glass(shape, Bg.copy(alpha = 0.35f)).padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.padding(horizontal = 20.dp).widthIn(max = if (LocalWide.current == Wide.compact) 480.dp else 420.dp).fillMaxWidth().height(Insets.bar).glass(shape, Bg.copy(alpha = 0.72f)).padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
         for ((t, name, icon) in tabs) {
             val on = Nav.tab == t
             val c = if (on) Pink else hex(0xDADADA)
@@ -208,7 +208,7 @@ private fun TabBar() {
 @Composable
 private fun Rail(modifier: Modifier) {
     val shape = RoundedCornerShape(31.dp)
-    Column(modifier.padding(start = Insets.left - RAIL + 12.dp, top = Insets.top + 8.dp, bottom = Insets.bottom + 8.dp).width(84.dp).glass(shape, Bg.copy(alpha = 0.35f)).verticalScroll(rememberScrollState()).padding(4.dp), Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) {
+    Column(modifier.padding(start = Insets.left - RAIL + 12.dp, top = Insets.top + 8.dp, bottom = Insets.bottom + 8.dp).width(84.dp).glass(shape, Bg.copy(alpha = 0.72f)).verticalScroll(rememberScrollState()).padding(4.dp), Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) {
         for ((t, name, icon) in tabs) {
             val on = Nav.tab == t
             val c = if (on) Pink else hex(0xDADADA)

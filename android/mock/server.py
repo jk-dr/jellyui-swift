@@ -53,7 +53,7 @@ SWITCHES = {
 }
 USERS = {"demo": ("demo", True, 1), "guest": ("guest", False, 2)}
 FIELDS = {"overview", "genres", "genreitems", "people", "mediasources", "mediastreams", "studios", "taglines", "providerids", "remotetrailers", "childcount", "datecreated",
-          "chapters", "trickplay", "externalurls", "candelete", "path", "primaryimageaspectratio", "sortname", "originaltitle", "status", "haslyrics"}
+          "chapters", "trickplay", "externalurls", "candelete", "path", "primaryimageaspectratio", "sortname", "originaltitle", "status"}
 MUSIC_LIKE = ("Audio", "MusicAlbum", "MusicArtist")
 
 
