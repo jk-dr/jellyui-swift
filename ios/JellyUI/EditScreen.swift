@@ -295,13 +295,13 @@ struct EditScreen: View {
                 if let i = newPhoto { Image(uiImage: i).resizable().scaledToFill() }
                 else if let r = newRemote { Pic_(URL(string: r.thumb), radius: 0) }
                 else if let u = current { Pic_(u, radius: 0) }
-                else { Image(systemName: "photo").font(.system(size: 30)).foregroundStyle(Color.dimText) }
+                else { Sym("photo", 30).foregroundStyle(Color.dimText) }
             }
             .frame(width: w, height: h).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous)).allowsHitTesting(false)
             Menu {
-                Button { picking = true } label: { Label("Choose from Photos", systemImage: "photo.on.rectangle") }
-                Button { finding = true } label: { Label("Find one online", systemImage: "magnifyingglass") }
-                if pictureChanged { Button { newPhoto = nil; newRemote = nil } label: { Label("Keep the old one", systemImage: "arrow.uturn.backward") } }
+                Button { picking = true } label: { Label("Choose from Photos", sym: "photo.on.rectangle") }
+                Button { finding = true } label: { Label("Find one online", sym: "magnifyingglass") }
+                if pictureChanged { Button { newPhoto = nil; newRemote = nil } label: { Label("Keep the old one", sym: "arrow.uturn.backward") } }
             } label: {
                 Text("Change picture").font(.q(15)).foregroundStyle(Color.pink).padding(.horizontal, 18).frame(height: 38).background(Color.surfaceHi, in: Capsule())
             }
@@ -359,7 +359,7 @@ struct EditScreen: View {
                 if let d = Self.day.date(from: clean(f)) {
                     DatePicker("", selection: Binding(get: { d }, set: { text[f] = Self.day.string(from: $0) }), displayedComponents: .date)
                         .labelsHidden().tint(Color.pink).environment(\.timeZone, TimeZone(identifier: "UTC")!)
-                    Button { text[f] = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Color.dimText).frame(width: 34, height: 44) }.accessibilityLabel("Clear the date")
+                    Button { text[f] = "" } label: { Sym("xmark.circle.fill", 17).foregroundStyle(Color.dimText).frame(width: 34, height: 44) }.accessibilityLabel("Clear the date")
                 } else {
                     Button { text[f] = Self.day.string(from: Date()) } label: { value("Add") }
                 }
@@ -474,7 +474,7 @@ private struct NameList: View {
                         Button { withAnimation(.easeOut(duration: 0.2)) { names.removeAll { $0 == n } } } label: {
                             HStack(spacing: 7) {
                                 Text(n).font(.q(14)).foregroundStyle(Color(hex: 0xececec)).lineLimit(1)
-                                Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Color.dimText)
+                                Sym("xmark", 10).foregroundStyle(Color.dimText)
                             }
                             .padding(.horizontal, 13).frame(height: 34).background(Color.surfaceHi, in: Capsule())
                         }
@@ -486,7 +486,7 @@ private struct NameList: View {
                 TextField("", text: $new, prompt: Text("Add…").foregroundStyle(Color(hex: 0x5a5a60))).font(.q(16)).foregroundStyle(Color.pink)
                     .submitLabel(.done).onSubmit(add).accessibilityLabel("Add to \(label.lowercased())")
                 if !new.trimmingCharacters(in: .whitespaces).isEmpty {
-                    Button(action: add) { Image(systemName: "plus.circle.fill").font(.system(size: 22)).foregroundStyle(Color.pink).frame(width: 40, height: 34) }.accessibilityLabel("Add")
+                    Button(action: add) { Sym("plus.circle.fill", 22).foregroundStyle(Color.pink).frame(width: 40, height: 34) }.accessibilityLabel("Add")
                 }
             }
             .frame(height: 34)

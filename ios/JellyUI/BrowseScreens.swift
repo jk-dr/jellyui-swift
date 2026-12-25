@@ -15,9 +15,9 @@ struct DownloadsLink: View {
     var body: some View {
         Button { nav.go(.library(.downloads)) } label: {
             HStack(spacing: 7) {
-                Image(systemName: "arrow.down.circle").font(.system(size: 15, weight: .semibold))
+                Sym("arrow.down.circle", 15)
                 Text("Downloads").font(.q(15))
-                Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold)).opacity(0.6)
+                Sym("chevron.right", 11).opacity(0.6)
             }
             .foregroundStyle(Color.pink).padding(.horizontal, 14).frame(height: 34)
             .background(Color.surface, in: Capsule())
@@ -95,22 +95,6 @@ struct Pager: View {
     }
 }
 
-/// Lower-case words of a title, accents removed: "Amélie" -> ["amelie"].
-private func words(_ x: String) -> [String] {
-    let t = x.lowercased().replacingOccurrences(of: "'", with: "").replacingOccurrences(of: "’", with: "")
-        .folding(options: .diacriticInsensitive, locale: nil)
-    return t.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
-}
-
-private func rank(_ w: [String], _ toks: [String]) -> Int {
-    var first = -1
-    for (t, tok) in toks.enumerated() {
-        guard let hit = w.firstIndex(where: { $0.hasPrefix(tok) }) else { return -1 }
-        if t == 0 { first = hit }
-    }
-    return first
-}
-
 enum LibKind { case movies, shows
     var type: String { self == .movies ? "Movie" : "Series" }
     var title: String { self == .movies ? "Movies" : "TV Shows" }
@@ -186,7 +170,7 @@ private struct BrowsePoster: View {
     }
 }
 
-/// Movies / TV Shows: title, Recommended, Recently Added, then A-Z search and the whole library in pages.
+/// Movies / TV Shows: title, Recommended, Recently Added, then a row for each category, and the way to every title by name.
 struct LibraryListScreen: View {
     let kind: LibKind
     @State private var rec: [Item]
@@ -198,34 +182,17 @@ struct LibraryListScreen: View {
         self.kind = kind
         // what this page showed last time (kept on the phone), while it asks again
         let k = kind.type
-        let r: [Item] = Mem.stale("rec\(k)") ?? [], n: [Item] = Mem.stale("recent\(k)") ?? [], l: [Item] = Mem.stale("lib\(k)") ?? []
+        let r: [Item] = Mem.stale("rec\(k)") ?? [], n: [Item] = Mem.stale("recent\(k)") ?? [], l: [Item] = Mem.stale("libg\(k)") ?? []
         _rec = State(initialValue: r); _recent = State(initialValue: n); _lib = State(initialValue: l)
         _loaded = State(initialValue: !l.isEmpty)
     }
     @State private var failed = false
-    @State private var q = ""
-    @State private var pageNo = 1
-    @State private var indexed: [(it: Item, w: [String])] = []
-
-    private let PAGE = 100
-    private let letters = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ").map(String.init)
-
-    private var found: [Item] {
-        let toks = words(q)
-        if toks.isEmpty { return indexed.map { $0.it } }
-        var sc: [(Int, Int, Item)] = []
-        for (i, x) in indexed.enumerated() { let r = rank(x.w, toks); if r > -1 { sc.append((r, i, x.it)) } }
-        sc.sort { $0.0 != $1.0 ? $0.0 < $1.0 : $0.1 < $1.1 }
-        return sc.map { $0.2 }
-    }
+    @State private var shelves: [Shelf] = []
+    /// the categories last made, so a page opened again has them at once
+    @MainActor static var made: [String: [Shelf]] = [:]
+    @Environment(Nav.self) private var nav
 
     var body: some View {
-        let list = found
-        let pages = max(1, Int(ceil(Double(list.count) / Double(PAGE))))
-        let cur = min(pageNo, pages)
-        let slice = Array(list.dropFirst((cur - 1) * PAGE).prefix(PAGE))
-        let w = browseCell()
-
         Page(refresh: { await load(force: true) }) {
             PageTitle(text: kind.title)
             // this library's downloads (they are no longer a library of their own in the switcher)
@@ -247,18 +214,13 @@ struct LibraryListScreen: View {
             SectionHead(text: "Recently Added", top: 34)
             cardRow(recent, loading: !loaded, skeletons: 8)
 
-            SectionHead(text: "All " + kind.title, top: 34)
-            Pager(cur: cur, total: pages) { pageNo = $0 }
-            Color.clear.frame(height: 12)
-            if slice.isEmpty {
-                if !loaded {
-                    posterGrid(width: w) { ForEach(0..<5, id: \.self) { _ in Skeleton(width: w, height: w * 1.5, radius: 12) } }
-                } else {
-                    browseEmpty(q.isEmpty ? "Nothing here yet" : "Nothing with “\(q)”")
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(shelves) { s in
+                    ShelfHead(text: s.title) { nav.go(.shelf(kind, s.id)) }
+                    cardRow(Array(s.items.prefix(Shelf.row)), loading: false, skeletons: 0)
                 }
-            } else {
-                posterGrid(width: w) { ForEach(slice.map { $0.card }) { BrowsePoster(card: $0, width: w) } }
             }
+            if !lib.isEmpty { EverythingButton(count: lib.count) { nav.go(.shelf(kind, Shelf.all)) } }
             }
         }
         .task { await load(force: false) }
@@ -274,8 +236,9 @@ struct LibraryListScreen: View {
 
     private func load(force: Bool) async {
         let k = kind.type
-        if !force, let r: [Item] = Mem.get("rec\(k)", ttl: 300), let n: [Item] = Mem.get("recent\(k)", ttl: 120), let l: [Item] = Mem.get("lib\(k)", ttl: 600) {
-            rec = r; recent = n; lib = l; reindex(); loaded = true; return
+        if shelves.isEmpty { shelves = Self.made[k] ?? []; if shelves.isEmpty { await sort() } }
+        if !force, let r: [Item] = Mem.get("rec\(k)", ttl: 300), let n: [Item] = Mem.get("recent\(k)", ttl: 120), let l: [Item] = Mem.get("libg\(k)", ttl: 600) {
+            rec = r; recent = n; lib = l; loaded = true; await sort(); return
         }
         failed = false
         async let s = Api.suggestions(k, limit: 8)
@@ -286,13 +249,81 @@ struct LibraryListScreen: View {
         rec = Array(r.prefix(8)); Mem.set("rec\(k)", rec)
         let gotRecent = await n, gotLib = await l
         if let n = gotRecent { recent = n; Mem.set("recent\(k)", n) }
-        if let l = gotLib { lib = l; Mem.set("lib\(k)", l); reindex() }
+        if let l = gotLib { lib = l; Mem.set("libg\(k)", l); await sort() }
         // no connection, or the server answered with an error: not "nothing here"
         failed = gotRecent == nil || gotLib == nil
         loaded = true
     }
 
-    private func reindex() { indexed = lib.map { ($0, words($0.title)) } }
+    private func sort() async {
+        guard !lib.isEmpty else { return }
+        let l = lib, m = kind == .movies
+        shelves = await Task.detached(priority: .userInitiated) { Shelf.sort(l, movies: m, day: Shelf.today) }.value
+        Self.made[kind.type] = shelves
+    }
+}
+
+/// One category's titles, or the whole library by name: a grid, a hundred to a page.
+struct ShelfScreen: View {
+    let kind: LibKind
+    let id: String
+    @State private var items: [Item] = []
+    @State private var title = ""
+    @State private var loaded = false
+    @State private var failed = false
+    @State private var pageNo = 1
+    private let PAGE = 100
+
+    init(kind: LibKind, id: String) {
+        self.kind = kind; self.id = id
+        if id == Shelf.all {
+            let l: [Item] = Mem.stale("libg\(kind.type)") ?? []
+            _items = State(initialValue: l); _loaded = State(initialValue: !l.isEmpty)
+            _title = State(initialValue: "All " + kind.title)
+        } else {
+            let s = LibraryListScreen.made[kind.type]?.first { $0.id == id }
+            _items = State(initialValue: s?.items ?? []); _loaded = State(initialValue: s != nil)
+            _title = State(initialValue: s?.title ?? (id.hasPrefix("g:") ? String(id.dropFirst(2)) : ""))
+        }
+    }
+
+    var body: some View {
+        let pages = max(1, Int(ceil(Double(items.count) / Double(PAGE))))
+        let cur = min(pageNo, pages)
+        let w = browseCell()
+        Page(refresh: { await load(force: true) }) {
+            PageTitle(text: title)
+            Pager(cur: cur, total: pages) { pageNo = $0 }
+            Color.clear.frame(height: 20)
+            if !loaded {
+                LoadGate(failed: failed, retry: { await load(force: true) }) {
+                    posterGrid(width: w) { ForEach(0..<6, id: \.self) { _ in Skeleton(width: w, height: w * 1.5, radius: 12) } }
+                }
+            } else if items.isEmpty { browseEmpty("Nothing here yet") }
+            else {
+                posterGrid(width: w) { ForEach(items.dropFirst((cur - 1) * PAGE).prefix(PAGE).map { $0.card }) { BrowsePoster(card: $0, width: w) } }
+            }
+        }
+        .task { await load(force: false) }
+    }
+
+    private func load(force: Bool) async {
+        let key = "libg\(kind.type)"
+        if !force, loaded, (Mem.get(key, ttl: 600) as [Item]?) != nil { return }
+        failed = false
+        var lib: [Item] = Mem.stale(key) ?? []
+        if let l = try? await Api.library(kind.type) { lib = l; Mem.set(key, l) }
+        guard !lib.isEmpty else { failed = !loaded; return }
+        if id == Shelf.all { items = lib } else {
+            let l = lib, m = kind == .movies
+            let made = await Task.detached(priority: .userInitiated) { Shelf.sort(l, movies: m, day: Shelf.today) }.value
+            LibraryListScreen.made[kind.type] = made
+            let s = made.first { $0.id == id }
+            items = s?.items ?? []
+            if let s { title = s.title }
+        }
+        loaded = true
+    }
 }
 
 struct FlowLetters: View {

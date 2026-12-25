@@ -46,6 +46,7 @@ enum Route: Hashable {
     case artist(String)
     case genre(String)
     case service(String)
+    case shelf(LibKind, String) // one category of the films or shows library (Shelves.swift), or all of it by name
     case photos(String) // a library with no section of its own (books, photos), or a folder in one
     case book(String)
     case settings
@@ -180,17 +181,17 @@ struct RootView: View {
                 if t == .settings && n.tab == .settings { n.paths[.settings] = [] } // Settings again: back to its first page
                 n.tab = t
             })) {
-                Tab("Home", systemImage: "house.fill", value: RootTab.home) {
+                Tab("Home", image: "ic.home", value: RootTab.home) {
                     TabStack(tab: .home) { HomeScreen() } // offline: the same pages, with what isn't on the phone greyed out
                 }
-                Tab("Libraries", systemImage: "books.vertical.fill", value: RootTab.libraries) {
+                Tab("Libraries", image: "ic.libraries", value: RootTab.libraries) {
                     // offline, a library that needs the server shows the offline page (Downloads still opens from its menu)
                     TabStack(tab: .libraries) { LibraryRoot() }
                 }
-                Tab("Search", systemImage: "magnifyingglass", value: RootTab.search) {
+                Tab("Search", image: "ic.search", value: RootTab.search) {
                     TabStack(tab: .search) { SearchScreen() }
                 }
-                Tab("Settings", systemImage: "gearshape.fill", value: RootTab.settings) {
+                Tab("Settings", image: "ic.settings", value: RootTab.settings) {
                     TabStack(tab: .settings) { SettingsScreen() }
                 }
             }
@@ -368,6 +369,7 @@ private struct Destination: View {
         case .artist(let id): ArtistScreen(id: id)
         case .genre(let id): CollectionScreen(id: id, service: false)
         case .service(let id): CollectionScreen(id: id, service: true)
+        case .shelf(let k, let id): ShelfScreen(kind: k, id: id)
         case .photos(let id): OtherLibrary(id: id).id(id) // one library swapped for another in the switcher is a new page
         case .book(let id): BookScreen(id: id).id(id)
         case .settings: SettingsScreen()
@@ -555,16 +557,16 @@ struct LibrarySwitcher: View {
                 case .other(let id, _): nav.root(other: id)
                 }
             })) {
-                Label("Home", systemImage: "house").tag(Place.home)
-                ForEach(Lib.allCases.filter { $0 != .downloads }, id: \.self) { l in Label(l.title, systemImage: l.icon).tag(Place.lib(l)) }
+                Label("Home", sym: "house").tag(Place.home)
+                ForEach(Lib.allCases.filter { $0 != .downloads }, id: \.self) { l in Label(l.title, sym: l.icon).tag(Place.lib(l)) }
                 ForEach(extra) { v in
-                    Label(v.title, systemImage: LibraryTile.symbol(v.collectionType ?? "")).tag(Place.other(v.id, v.title))
+                    Label(v.title, sym: LibraryTile.symbol(v.collectionType ?? "")).tag(Place.other(v.id, v.title))
                 }
             }
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(title).font(.qb(size)).foregroundStyle(Color.pink).heavy(size > 24 ? 1.1 : 0.6).lineLimit(1).minimumScaleFactor(0.7)
-                Image(systemName: "chevron.down").font(.system(size: size * 0.45, weight: .semibold)).foregroundStyle(Color.pink.opacity(0.7))
+                Sym("chevron.down", size * 0.45).foregroundStyle(Color.pink.opacity(0.7))
             }
         }
         .buttonStyle(.plain)

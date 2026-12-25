@@ -142,7 +142,7 @@ final class TrickSheets: StillSource {
 struct TrayClose: View {
     var action: () -> Void
     var body: some View {
-        Button(action: action) { Image(systemName: "chevron.down").font(.system(size: 14, weight: .semibold)).foregroundStyle(Color(hex: 0xe6e6e6)).frame(width: 44, height: 34).contentShape(Rectangle()) }
+        Button(action: action) { Sym("chevron.down", 14).foregroundStyle(Color(hex: 0xe6e6e6)).frame(width: 44, height: 34).contentShape(Rectangle()) }
             .buttonStyle(PressStyle()).accessibilityLabel("Close")
     }
 }
@@ -214,7 +214,7 @@ struct VFace: View {
     var body: some View {
         ZStack {
             Color(hex: 0x26262b)
-            Image(systemName: "person.fill").font(.system(size: size * 0.4)).foregroundStyle(Color.dimText)
+            Sym("person.fill", size * 0.4).foregroundStyle(Color.dimText)
             if let url { Pic_(url, radius: 0).frame(width: size, height: size) }
         }
         .frame(width: size, height: size).clipShape(Circle())

@@ -185,7 +185,7 @@ private struct PrepRow: View {
             ZStack {
                 if ok {
                     Circle().fill(PrepInk.blue)
-                    Image(systemName: "checkmark").font(.system(size: 10, weight: .heavy)).foregroundStyle(.white).transition(.scale.combined(with: .opacity))
+                    Sym("checkmark", 10).foregroundStyle(.white).transition(.scale.combined(with: .opacity))
                 } else {
                     Circle().stroke(PrepInk.ring, lineWidth: 2)
                     if cur {
@@ -931,8 +931,8 @@ struct Stage: View {
                 if pb.isEpisode { step("backward.end.fill", "Previous episode", pb.prevId) }
                 if !pb.isLive { jump(-settings.skipBack) }
                 Button { togglePlay() } label: {
-                    Image(systemName: playing ? "pause.fill" : "play.fill").font(.system(size: 46)).frame(width: 84, height: 84).contentShape(Rectangle())
-                        .contentTransition(.symbolEffect(.replace.offUp, options: .speed(2)))
+                    Sym(playing ? "pause.fill" : "play.fill", 46).frame(width: 84, height: 84).contentShape(Rectangle())
+                        .contentTransition(.opacity)
                 }.buttonStyle(PressStyle()).accessibilityLabel(playing ? "Pause" : "Play")
                 if !pb.isLive { jump(settings.skipFwd) }
                 if pb.isEpisode { step("forward.end.fill", "Next episode", pb.nextId) }
@@ -978,7 +978,7 @@ struct Stage: View {
     private func barBtn(_ sf: String, _ label: String, on: Bool = false, wide: CGFloat? = 70, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 4) {
-                Image(systemName: sf).symbolVariant(on ? .fill : .none).font(.system(size: 18, weight: .medium)).frame(height: 22)
+                Sym((on ? sf + ".fill" : sf), 18).frame(height: 22)
                 Text(label).font(.q(12)).lineLimit(1).minimumScaleFactor(0.85)
             }
             .foregroundStyle(on ? Color.pink : Color(hex: 0xf2f2f2)).frame(width: wide, height: 54).frame(maxWidth: wide == nil ? .infinity : nil).contentShape(Rectangle())
@@ -1031,7 +1031,7 @@ struct Stage: View {
             moreBtn("heart", "Favourite", on: fav) { fav.toggle(); let on = fav; Task { if await !Api.setFavourite(pb.itemId, on), fav == on { fav = !on } } }
             moreBtn("pip.enter", "Pop out") { closeTray(); pipAsked = true; pip?.startPictureInPicture() }
             moreBtn("rectangle.landscape.rotate", "Rotate", on: !landscapeLock) { landscapeLock.toggle(); Orient.set(landscapeLock ? .landscape : .allButUpsideDown) }
-            Button(action: closeTray) { Image(systemName: "chevron.down").font(.system(size: 13, weight: .semibold)).foregroundStyle(Color(hex: 0xc4c4c4)).frame(width: 34, height: 54).contentShape(Rectangle()) }
+            Button(action: closeTray) { Sym("chevron.down", 13).foregroundStyle(Color(hex: 0xc4c4c4)).frame(width: 34, height: 54).contentShape(Rectangle()) }
                 .buttonStyle(PressStyle()).accessibilityLabel("Close")
         }
         .padding(.horizontal, 6)
@@ -1085,7 +1085,7 @@ struct Stage: View {
 
     private func round(_ sf: String, _ label: String, on: Bool = false, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: sf).font(.system(size: 17, weight: .semibold)).foregroundStyle(on ? Color.pink : .white).frame(width: 44, height: 44)
+            Sym(sf, 17).foregroundStyle(on ? Color.pink : .white).frame(width: 44, height: 44)
                 .background { Color.clear.glassEffect(.regular.tint(Color.bg.opacity(0.35)), in: Circle()).allowsHitTesting(false) }.contentShape(Circle())
         }
         .buttonStyle(PressStyle()).accessibilityLabel(label)
@@ -1093,14 +1093,17 @@ struct Stage: View {
 
     /// skip back or on, with the number of seconds in it
     private func jump(_ d: Int) -> some View {
-        let sf = (d < 0 ? "gobackward" : "goforward") + ([5, 10, 15, 30, 45, 60, 75, 90].contains(abs(d)) ? ".\(abs(d))" : "")
-        return Button { skip(d) } label: { Image(systemName: sf).font(.system(size: 30, weight: .medium)).frame(width: 64, height: 72).contentShape(Rectangle()) }
+        Button { skip(d) } label: {
+            Image(decorative: "ic.replay").resizable().scaledToFit().scaleEffect(x: d > 0 ? -1 : 1).frame(width: 42, height: 42)
+                .overlay { Text("\(abs(d))").font(.system(size: 11, weight: .bold, design: .rounded)) }
+                .frame(width: 64, height: 72).contentShape(Rectangle())
+        }
         .buttonStyle(PressStyle()).accessibilityLabel(d < 0 ? "Back \(-d) seconds" : "Forward \(d) seconds")
     }
 
     /// the episode before or after (grey at the ends of the show)
     private func step(_ sf: String, _ label: String, _ id: String?) -> some View {
-        Button { if let id { Task { await goTo(id) } } } label: { Image(systemName: sf).font(.system(size: 22)).frame(width: 56, height: 72).contentShape(Rectangle()) }
+        Button { if let id { Task { await goTo(id) } } } label: { Sym(sf, 22).frame(width: 56, height: 72).contentShape(Rectangle()) }
             .buttonStyle(PressStyle()).disabled(id == nil).opacity(id == nil ? 0.35 : 1).accessibilityLabel(label)
     }
 
@@ -1114,7 +1117,7 @@ struct Stage: View {
             ForEach([("arrow.left.and.right", "Slide sideways", "Move through it"), ("sun.max", "Slide the left side", "Brightness"), ("hand.tap", "Hold", "Double speed"),
                      ("arrow.up.left.and.arrow.down.right", "Pinch out", "Fill the screen"), ("arrow.down", "Pull down", "Close")], id: \.1) { g in
                 VStack(spacing: 6) {
-                    Image(systemName: g.0).font(.system(size: 20, weight: .medium)).foregroundStyle(Color.pink).frame(height: 26)
+                    Sym(g.0, 20).foregroundStyle(Color.pink).frame(height: 26)
                     Text(g.1).font(.q(13)).foregroundStyle(Color(hex: 0xf2f2f2))
                     Text(g.2).font(.q(12)).foregroundStyle(Color(hex: 0xc4c4c4))
                 }
@@ -1272,7 +1275,7 @@ struct Stage: View {
                 withAnimation(.easeOut(duration: 0.2)) { locked = false; unlockShown = false }
                 wake(stay: !playing)
             } label: {
-                HStack(spacing: 8) { Image(systemName: "lock.fill").font(.system(size: 15, weight: .semibold)); Text("Unlock").font(.q(16)) }
+                HStack(spacing: 8) { Sym("lock.fill", 15); Text("Unlock").font(.q(16)) }
                     .foregroundStyle(Color.bg).padding(.horizontal, 22).frame(height: 46).background(Color.pink, in: Capsule())
             }
             .buttonStyle(PressStyle()).opacity(unlockShown ? 1 : 0).allowsHitTesting(unlockShown).padding(.bottom, 34)
@@ -1283,13 +1286,13 @@ struct Stage: View {
 
     @ViewBuilder private func over(_ w: CGFloat) -> some View {
         if fast {
-            HStack(spacing: 6) { Text(speedText(speed >= 2 ? 3 : 2)).font(.q(15)); Image(systemName: "forward.fill").font(.system(size: 12)) }
+            HStack(spacing: 6) { Text(speedText(speed >= 2 ? 3 : 2)).font(.q(15)); Sym("forward.fill", 12) }
                 .foregroundStyle(.white).padding(.horizontal, 16).frame(height: 34).background(Color.black.opacity(0.55), in: Capsule())
                 .frame(maxHeight: .infinity, alignment: .top).padding(.top, 22).allowsHitTesting(false)
         }
         if let b = bright {
             VStack(spacing: 10) {
-                Image(systemName: b > 0.5 ? "sun.max.fill" : "sun.min.fill").font(.system(size: 18)).foregroundStyle(.white)
+                Sym(b > 0.5 ? "sun.max.fill" : "sun.min.fill", 18).foregroundStyle(.white)
                 ZStack(alignment: .bottom) { Capsule().fill(Color.white.opacity(0.28)); Capsule().fill(Color.pink).frame(height: max(5, 120 * b)) }.frame(width: 5, height: 120)
             }
             .padding(.vertical, 14).frame(width: 44).background(Color.black.opacity(0.55), in: Capsule())
@@ -1299,7 +1302,7 @@ struct Stage: View {
         let right = max(Insets.window?.safeAreaInsets.right ?? 0, 16)
         if let s = skipSeg, scrub == nil, tray == nil, !hint, !locked {
             Button { player.seek(to: CMTime(seconds: s.end, preferredTimescale: 600)); skipSeg = nil; showFlash("Skipped \(segLabel(s.type))") } label: {
-                HStack(spacing: 7) { Text("Skip \(segLabel(s.type))").font(.q(15)); Image(systemName: "forward.fill").font(.system(size: 12)) }
+                HStack(spacing: 7) { Text("Skip \(segLabel(s.type))").font(.q(15)); Sym("forward.fill", 12) }
                     .foregroundStyle(Color.bg).padding(.horizontal, 18).frame(height: 42).background(Color.pink, in: Capsule())
             }
             .buttonStyle(PressStyle())

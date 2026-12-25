@@ -73,9 +73,9 @@ struct AddToPlaylistMenu<Content: View>: View {
 
     var body: some View {
         Menu {
-            Button { naming = true } label: { Label("New playlist…", systemImage: "plus") }
+            Button { naming = true } label: { Label("New playlist…", sym: "plus") }
             ForEach(pls.list) { p in
-                Button { Task { await add(p.id) } } label: { Label(p.title, systemImage: "music.note.list") }
+                Button { Task { await add(p.id) } } label: { Label(p.title, sym: "music.note.list") }
             }
         } label: { label() }
         .onAppear { pls.load() }
@@ -110,18 +110,18 @@ struct ListMenu: View {
     var body: some View {
         let ids = songs.map { $0.id }
         Menu {
-            Button { songs.forEach { pm.enqueueLast($0) } } label: { Label("Add all to queue", systemImage: "text.badge.plus") }
+            Button { songs.forEach { pm.enqueueLast($0) } } label: { Label("Add all to queue", sym: "text.badge.plus") }
             Menu {
-                Button { naming = true } label: { Label("New playlist…", systemImage: "plus") }
+                Button { naming = true } label: { Label("New playlist…", sym: "plus") }
                 ForEach(pls.list) { p in
-                    Button { Task { await Api.addToPlaylist(p.id, ids) } } label: { Label(p.title, systemImage: "music.note.list") }
+                    Button { Task { await Api.addToPlaylist(p.id, ids) } } label: { Label(p.title, sym: "music.note.list") }
                 }
-            } label: { Label("Add all to playlist", systemImage: "music.note.list") }
+            } label: { Label("Add all to playlist", sym: "music.note.list") }
             if let favOn {
-                Button(action: onFav) { Label(favOn ? "Remove from favourites" : "Add to favourites", systemImage: favOn ? "heart.slash" : "heart") }
+                Button(action: onFav) { Label(favOn ? "Remove from favourites" : "Add to favourites", sym: favOn ? "heart.slash" : "heart") }
             }
             if let editId, Session.shared.isAdmin, Net.shared.online {
-                Button { Editor.shared.open(editId) } label: { Label("Edit album", systemImage: "pencil") }
+                Button { Editor.shared.open(editId) } label: { Label("Edit album", sym: "pencil") }
             }
         } label: {
             Icon(name: "moreV", size: 20, color: .pink).frame(width: 44, height: 44).background(Color.surfaceHi, in: Circle())
@@ -168,28 +168,28 @@ struct SongMenuItems: View {
 
     var body: some View {
         if !player { // the full screen's song is the one playing
-            Button { pm.enqueueNext(it) } label: { Label("Play next", systemImage: "text.insert") }
-            Button { pm.enqueueLast(it) } label: { Label("Add to queue", systemImage: "text.badge.plus") }
+            Button { pm.enqueueNext(it) } label: { Label("Play next", sym: "text.insert") }
+            Button { pm.enqueueLast(it) } label: { Label("Add to queue", sym: "text.badge.plus") }
         }
-        Button { Task { await Plugin.startRadio(it.id) } } label: { Label("Start radio", systemImage: "dot.radiowaves.left.and.right") }
+        Button { Task { await Plugin.startRadio(it.id) } } label: { Label("Start radio", sym: "dot.radiowaves.left.and.right") }
         Menu {
             ForEach(pls.list) { p in
-                Button { Task { await Api.addToPlaylist(p.id, [it.id]) } } label: { Label(p.title, systemImage: "music.note.list") }
+                Button { Task { await Api.addToPlaylist(p.id, [it.id]) } } label: { Label(p.title, sym: "music.note.list") }
             }
-        } label: { Label("Add to playlist", systemImage: "music.note.list") }
+        } label: { Label("Add to playlist", sym: "music.note.list") }
         let fav = Favs.isFav(it)
-        Button { Favs.toggle(it) } label: { Label(fav ? "Remove from favourites" : "Add to favourites", systemImage: fav ? "heart.slash" : "heart") }
-        if let a = it.albumId { Button { pm.showFull = false; nav.go(.album(a)) } label: { Label("Go to album", systemImage: "square.stack") } }
+        Button { Favs.toggle(it) } label: { Label(fav ? "Remove from favourites" : "Add to favourites", sym: fav ? "heart.slash" : "heart") }
+        if let a = it.albumId { Button { pm.showFull = false; nav.go(.album(a)) } label: { Label("Go to album", sym: "square.stack") } }
         goToArtist
         if Session.shared.isAdmin, Net.shared.online, !pm.isOnline(it) { // only a song that is in the library
-            Button { Editor.shared.open(it.id) } label: { Label("Edit", systemImage: "pencil") }
+            Button { Editor.shared.open(it.id) } label: { Label("Edit", sym: "pencil") }
         }
         // the deletes come last, the one that can't be undone at the very bottom
         if SongCache.shared.isSaved(it.id) {
-            Button(role: .destructive) { SongCache.shared.drop(it.id) } label: { Label("Delete my download", systemImage: "arrow.down.circle") }
+            Button(role: .destructive) { SongCache.shared.drop(it.id) } label: { Label("Delete my download", sym: "arrow.down.circle") }
         }
         if it.canDelete == true { // only where the server lets this account delete it (the web's CanDelete)
-            Button(role: .destructive) { Confirm.shared.ask(DeleteSong(it: it)) } label: { Label("Delete from storage", systemImage: "trash") }
+            Button(role: .destructive) { Confirm.shared.ask(DeleteSong(it: it)) } label: { Label("Delete from storage", sym: "trash") }
         }
     }
 
@@ -199,9 +199,9 @@ struct SongMenuItems: View {
         if who.count > 1 {
             Menu {
                 ForEach(who, id: \.self) { a in Button(a.name ?? "Artist") { open(a) } }
-            } label: { Label("Go to artist", systemImage: "music.mic") }
+            } label: { Label("Go to artist", sym: "music.mic") }
         } else if let a = who.first {
-            Button { open(a) } label: { Label("Go to artist", systemImage: "music.mic") }
+            Button { open(a) } label: { Label("Go to artist", sym: "music.mic") }
         } else if !it.artistLine.isEmpty, Net.shared.online, !pm.isOnline(it) {
             // a list saved before artists were kept with their ids: asked for now
             Button {
@@ -209,7 +209,7 @@ struct SongMenuItems: View {
                     if let a = (try? await Api.item(it.id, live: true))?.artistItems?.first(where: { $0.id != nil }) { open(a) }
                     else { Confirm.shared.ask(Notice(title: "Couldn\u{2019}t open the artist", message: "The server has no page for \(it.artistLine).")) }
                 }
-            } label: { Label("Go to artist", systemImage: "music.mic") }
+            } label: { Label("Go to artist", sym: "music.mic") }
         }
     }
     private func open(_ a: ArtistRef) {
@@ -747,7 +747,7 @@ struct MusicScreen: View {
             HStack(spacing: 8) {
                 switch icon {
                 case .custom(let n): Icon(name: n, size: 18, color: red)
-                case .system(let n): Image(systemName: n).font(.system(size: 15, weight: .bold)).foregroundStyle(red).frame(width: 18, height: 18)
+                case .system(let n): Sym(n, 15).foregroundStyle(red).frame(width: 18, height: 18)
                 }
                 Text(title).font(.q(14)).foregroundStyle(red).lineLimit(1)
             }
@@ -973,11 +973,11 @@ struct ListScreen: View {
                             playButton
                             roundButton("queueAdd", "Add all to queue") { songs.forEach { pm.enqueueLast($0) } }
                             AddToPlaylistMenu(ids: songs.map { $0.id }) {
-                                Icon(name: "queue", size: 20, color: .pink).frame(width: 44, height: 44).background(Color.surfaceHi, in: Circle())
+                                Icon(name: "playlist", size: 20, color: .pink).frame(width: 44, height: 44).background(Color.surfaceHi, in: Circle())
                             }
                             .disabled(songs.isEmpty).accessibilityLabel("Add all to playlist")
                             Button { Task { await Plugin.startRadio(id) } } label: {
-                                Image(systemName: "arrow.clockwise").font(.system(size: 18, weight: .semibold)).foregroundStyle(Color.pink)
+                                Sym("arrow.clockwise", 18).foregroundStyle(Color.pink)
                                     .frame(width: 44, height: 44).background(Color.surfaceHi, in: Circle())
                             }
                             .buttonStyle(PressStyle()).accessibilityLabel("Start radio")
@@ -1183,7 +1183,7 @@ struct DiscoverTile: View {
                     if let u = song.art { Pic_(u, radius: 0) } else { Icon(name: "music", size: size * 0.34, color: Color(hex: 0x2c2c30)) }
                     if previewing {
                         Color.black.opacity(0.45)
-                        Image(systemName: "speaker.wave.2.fill").font(.system(size: 30, weight: .semibold)).foregroundStyle(.white)
+                        Sym("speaker.wave.2.fill", 30).foregroundStyle(.white)
                     }
                 }
                 .frame(width: size, height: size)
@@ -1211,10 +1211,10 @@ struct DiscoverTile: View {
         .contextMenu {
             if let r = song.reason { Text(r) }
             if song.preview != nil {
-                Button { togglePreview() } label: { Label(previewing ? "Stop preview" : "Preview", systemImage: previewing ? "stop.fill" : "play.circle") }
+                Button { togglePreview() } label: { Label(previewing ? "Stop preview" : "Preview", sym: previewing ? "stop.fill" : "play.circle") }
             }
-            if ready { Button { play() } label: { Label("Play", systemImage: "play.fill") } }
-            Button(role: .destructive) { dismiss() } label: { Label("Not interested", systemImage: "hand.thumbsdown") }
+            if ready { Button { play() } label: { Label("Play", sym: "play.fill") } }
+            Button(role: .destructive) { dismiss() } label: { Label("Not interested", sym: "hand.thumbsdown") }
         }
     }
 }

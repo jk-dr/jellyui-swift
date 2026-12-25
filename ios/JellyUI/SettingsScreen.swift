@@ -91,7 +91,7 @@ private let SWITCH = Color(hex: 0xe07f8b)
 private struct PageIcon: View {
     let page: SettingsPage
     var body: some View {
-        Image(systemName: page.icon).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+        Sym(page.icon, 14).foregroundStyle(.white)
             .frame(width: 30, height: 30).background(page.tint.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .accessibilityHidden(true)
     }
@@ -147,7 +147,7 @@ struct RowPress: ButtonStyle {
 }
 
 struct Chevron: View {
-    var body: some View { Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Color(hex: 0x5a5a60)).accessibilityHidden(true) }
+    var body: some View { Sym("chevron.right", 13).foregroundStyle(Color(hex: 0x5a5a60)).accessibilityHidden(true) }
 }
 
 struct ToggleRow: View {
@@ -172,7 +172,7 @@ struct SelectRow<T: Hashable>: View {
             SRow(label: label) {
                 HStack(spacing: 6) {
                     Text(cur).font(.q(15)).foregroundStyle(Color.pink).lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.pink.opacity(0.7))
+                    Sym("chevron.up.chevron.down", 11).foregroundStyle(Color.pink.opacity(0.7))
                 }
             }
             .contentShape(Rectangle())
@@ -204,7 +204,7 @@ struct StepperRow: View {
     }
     private func btn(_ icon: String, _ by: Double, off: Bool) -> some View {
         Button { UISelectionFeedbackGenerator().selectionChanged(); move(by) } label: {
-            Image(systemName: icon).font(.system(size: 14, weight: .semibold)).foregroundStyle(Color(hex: 0xececec).opacity(off ? 0.25 : 1))
+            Sym(icon, 14).foregroundStyle(Color(hex: 0xececec).opacity(off ? 0.25 : 1))
                 .frame(width: 44, height: 36).contentShape(Rectangle())
         }.buttonStyle(PressStyle()).disabled(off)
     }
@@ -290,12 +290,12 @@ struct SettingsScreen: View {
 
     private var search: some View {
         HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass").font(.system(size: 16, weight: .medium)).foregroundStyle(Color.dimText)
+            Sym("magnifyingglass", 16).foregroundStyle(Color.dimText)
             TextField("", text: $q, prompt: Text("Search settings").foregroundStyle(Color.dimText)).font(.q(16)).foregroundStyle(Color(hex: 0xececec))
                 .autocorrectionDisabled().textInputAutocapitalization(.never).submitLabel(.done).focused($typing)
                 .accessibilityLabel("Search settings")
             if !q.isEmpty {
-                Button { q = "" } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 16)).foregroundStyle(Color.dimText).frame(width: 40, height: 44).contentShape(Rectangle()) }
+                Button { q = "" } label: { Sym("xmark.circle.fill", 16).foregroundStyle(Color.dimText).frame(width: 40, height: 44).contentShape(Rectangle()) }
                     .buttonStyle(.plain).padding(.trailing, -12).accessibilityLabel("Clear")
             }
         }
@@ -346,7 +346,7 @@ struct SettingsScreen: View {
             SGroup(inset: 60) {
                 Button { nav.go(.server(.home)) } label: {
                     HStack(spacing: 14) {
-                        Image(systemName: "server.rack").font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+                        Sym("server.rack", 14).foregroundStyle(.white)
                             .frame(width: 30, height: 30).background(Color(hex: 0x8a5ab0).gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous)).accessibilityHidden(true)
                         Text("Server").font(.q(16)).foregroundStyle(Color(hex: 0xececec))
                         Spacer(minLength: 8)

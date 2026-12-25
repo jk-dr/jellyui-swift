@@ -136,7 +136,7 @@ private struct GoRow: View {
         Button(action: action) {
             HStack(spacing: 14) {
                 if let icon {
-                    Image(systemName: icon).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+                    Sym(icon, 14).foregroundStyle(.white)
                         .frame(width: 30, height: 30).background(tint.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous)).accessibilityHidden(true)
                 }
                 VStack(alignment: .leading, spacing: 2) {
@@ -369,7 +369,7 @@ private struct SessionsRow: View {
                 .overlay(alignment: .bottom) { LinearGradient(colors: [.clear, .black.opacity(0.65)], startPoint: .top, endPoint: .bottom).frame(height: 46) }
                 .overlay(alignment: .bottom) { SessionBar(w: w, live: live).padding(10) }
                 .overlay(alignment: .topTrailing) {
-                    if live.paused(w, pm) { Image(systemName: "pause.fill").font(.system(size: 11)).foregroundStyle(.white).frame(width: 26, height: 26).background(.black.opacity(0.6), in: Circle()).padding(8).accessibilityLabel("Paused") }
+                    if live.paused(w, pm) { Sym("pause.fill", 11).foregroundStyle(.white).frame(width: 26, height: 26).background(.black.opacity(0.6), in: Circle()).padding(8).accessibilityLabel("Paused") }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             HStack(spacing: 7) {
@@ -689,7 +689,7 @@ private struct LibrariesPage: View {
             SGroup(note: "A scan looks for files that were added, changed or removed.", inset: 60) {
                 ForEach(all ?? []) { f in
                     HStack(spacing: 14) {
-                        Image(systemName: Self.icons[f.collectionType ?? ""] ?? "folder.fill").font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+                        Sym(Self.icons[f.collectionType ?? ""] ?? "folder.fill", 14).foregroundStyle(.white)
                             .frame(width: 30, height: 30).background(Color(hex: 0x4f6fc4).gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous)).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(f.name ?? "").font(.q(16)).foregroundStyle(Color(hex: 0xececec)).lineLimit(1)
@@ -765,7 +765,7 @@ private struct TasksPage: View {
                 Button {
                     Task { if await attempt(on ? "Couldn't stop it" : "Couldn't start it", { if on { try await Admin.delete("/ScheduledTasks/Running/\(j.id)") } else { try await Admin.post("/ScheduledTasks/Running/\(j.id)") } }) { try? await Task.sleep(for: .milliseconds(400)); await load() } }
                 } label: {
-                    Image(systemName: on ? "stop.fill" : "play.fill").font(.system(size: 13)).foregroundStyle(Color.pink).frame(width: 36, height: 36).background(Color.white.opacity(0.07), in: Circle()).frame(width: 44, height: 44).contentShape(Rectangle())
+                    Sym(on ? "stop.fill" : "play.fill", 13).foregroundStyle(Color.pink).frame(width: 36, height: 36).background(Color.white.opacity(0.07), in: Circle()).frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(PressStyle()).disabled(j.state == "Cancelling").accessibilityLabel((on ? "Stop " : "Run ") + (j.name ?? "task"))
             }

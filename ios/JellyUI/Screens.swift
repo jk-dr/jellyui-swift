@@ -87,12 +87,12 @@ struct LoginView: View {
                             .frame(maxWidth: .infinity)
                     } else {
                         HStack(spacing: 8) {
-                            Image(systemName: "server.rack").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.dimText)
+                            Sym("server.rack", 12).foregroundStyle(Color.dimText)
                             Text(serverName.isEmpty ? Session.shared.server : serverName).font(.q(14)).foregroundStyle(Color.pink)
                                 .lineLimit(1)
                             Rectangle().fill(Color.white.opacity(0.12)).frame(width: 1, height: 14)
                             Button { step = 0; error = ""; showPw = false } label: {
-                                Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.dimText)
+                                Sym("xmark", 11).foregroundStyle(Color.dimText)
                                     .frame(width: 22, height: 22).contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -151,7 +151,7 @@ struct LoginView: View {
             showPw.toggle()
             DispatchQueue.main.async { focus = .pw }
         } label: {
-            Image(systemName: showPw ? "eye.slash" : "eye").font(.system(size: 16, weight: .medium))
+            Sym(showPw ? "eye.slash" : "eye", 16)
                 .foregroundStyle(Color.dimText).frame(width: 40, height: 40).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -165,7 +165,7 @@ struct LoginView: View {
 
     private func field(_ placeholder: String, _ text: Binding<String>, icon: String, secure: Bool = false, f: Field, trailing: AnyView? = nil) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: icon).font(.system(size: 15, weight: .medium))
+            Sym(icon, 15)
                 .foregroundStyle(focus == f ? Color.pink : Color.dimText).frame(width: 20)
             Group {
                 if secure { SecureField("", text: text, prompt: Text(placeholder).foregroundStyle(Color(hex: 0x6f6262))) }

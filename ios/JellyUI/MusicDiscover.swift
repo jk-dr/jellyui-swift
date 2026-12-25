@@ -266,7 +266,7 @@ struct DiscoverListRow: View {
                     ZStack {
                         Color.surfaceHi
                         if let u = song.art { Pic_(u, radius: 0) } else { Icon(name: "music", size: 26, color: Color(hex: 0x2c2c30)) }
-                        if previewing { Color.black.opacity(0.45); Image(systemName: "speaker.wave.2.fill").font(.system(size: 16)).foregroundStyle(.white) }
+                        if previewing { Color.black.opacity(0.45); Sym("speaker.wave.2.fill", 16).foregroundStyle(.white) }
                     }
                     .frame(width: 56, height: 56)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -303,10 +303,10 @@ struct DiscoverListRow: View {
     @ViewBuilder private var items: some View {
         if let r = song.reason { Text(r) }
         if song.preview != nil {
-            Button { togglePreview() } label: { Label(previewing ? "Stop preview" : "Preview", systemImage: previewing ? "stop.fill" : "play.circle") }
+            Button { togglePreview() } label: { Label(previewing ? "Stop preview" : "Preview", sym: previewing ? "stop.fill" : "play.circle") }
         }
-        if song.playable { Button { play() } label: { Label("Play", systemImage: "play.fill") } }
-        Button(role: .destructive) { dismiss() } label: { Label("Not interested", systemImage: "hand.thumbsdown") }
+        if song.playable { Button { play() } label: { Label("Play", sym: "play.fill") } }
+        Button(role: .destructive) { dismiss() } label: { Label("Not interested", sym: "hand.thumbsdown") }
     }
 }
 
@@ -340,7 +340,7 @@ struct DiscoverArtistTile: View {
         }
         .buttonStyle(PressStyle())
         .contextMenu {
-            Button(role: .destructive) { dismiss() } label: { Label("Not interested", systemImage: "hand.thumbsdown") }
+            Button(role: .destructive) { dismiss() } label: { Label("Not interested", sym: "hand.thumbsdown") }
         }
     }
 }
@@ -378,7 +378,7 @@ struct DiscoverAlbumTile: View {
         .buttonStyle(PressStyle())
         .contextMenu {
             if let r = album.reason { Text(r) }
-            Button(role: .destructive) { dismiss() } label: { Label("Not interested", systemImage: "hand.thumbsdown") }
+            Button(role: .destructive) { dismiss() } label: { Label("Not interested", sym: "hand.thumbsdown") }
         }
     }
 }
@@ -409,7 +409,7 @@ struct DiscoverSongRow: View {
                 ZStack {
                     Color(hex: 0x181818)
                     if let u = song.art { Pic_(u, radius: 0) }
-                    if previewing { Color.black.opacity(0.45); Image(systemName: "speaker.wave.2.fill").font(.system(size: 14)).foregroundStyle(.white) }
+                    if previewing { Color.black.opacity(0.45); Sym("speaker.wave.2.fill", 14).foregroundStyle(.white) }
                 }
                 .frame(width: 48, height: 48).clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
@@ -430,7 +430,7 @@ struct DiscoverSongRow: View {
                 // still being found: a spinner on the row (it is not dimmed)
                 ProgressView().controlSize(.small).tint(Color.pink)
             } else if previewing, number != nil {
-                Image(systemName: "speaker.wave.2.fill").font(.system(size: 13)).foregroundStyle(Color.pink)
+                Sym("speaker.wave.2.fill", 13).foregroundStyle(Color.pink)
             }
         }
         .padding(.horizontal, 28).frame(height: 62)
@@ -439,9 +439,9 @@ struct DiscoverSongRow: View {
         .onTapGesture { if ready { play() } }
         .contextMenu {
             if song.preview != nil {
-                Button { togglePreview() } label: { Label(previewing ? "Stop preview" : "Preview", systemImage: previewing ? "stop.fill" : "play.circle") }
+                Button { togglePreview() } label: { Label(previewing ? "Stop preview" : "Preview", sym: previewing ? "stop.fill" : "play.circle") }
             }
-            if ready { Button { play() } label: { Label("Play", systemImage: "play.fill") } }
+            if ready { Button { play() } label: { Label("Play", sym: "play.fill") } }
         }
     }
 

@@ -289,7 +289,7 @@ struct BooksScreen: View {
                     head("All books")
                     Spacer()
                     Menu { Picker("Order", selection: $order) { Text("By title").tag("title"); Text("Newest first").tag("added") } } label: {
-                        Image(systemName: "arrow.up.arrow.down").font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.pink).frame(width: 44, height: 44).contentShape(Rectangle())
+                        Sym("arrow.up.arrow.down", 15).foregroundStyle(Color.pink).frame(width: 44, height: 44).contentShape(Rectangle())
                     }
                     .padding(.trailing, 10).padding(.top, 20).accessibilityLabel("Order")
                 }
@@ -297,10 +297,10 @@ struct BooksScreen: View {
                     ForEach(all) { it in
                         Button { nav.go(.book(it.id)) } label: { tile(it, w) }.buttonStyle(PressStyle()).offline(store.has(it.id))
                             .contextMenu {
-                                Button("Read", systemImage: "book") { Task { await nav.read(it) } }
-                                if store.has(it.id) { Button("Remove download", systemImage: "trash", role: .destructive) { store.remove(it.id) } }
-                                else if store.getting[it.id] != nil { Button("Stop the download", systemImage: "stop.circle") { store.stop(it.id) } }
-                                else { Button("Download", systemImage: "arrow.down.circle") { store.download(it) } }
+                                Button("Read", sym: "book") { Task { await nav.read(it) } }
+                                if store.has(it.id) { Button("Remove download", sym: "trash", role: .destructive) { store.remove(it.id) } }
+                                else if store.getting[it.id] != nil { Button("Stop the download", sym: "stop.circle") { store.stop(it.id) } }
+                                else { Button("Download", sym: "arrow.down.circle") { store.download(it) } }
                             }
                     }
                 }
@@ -319,9 +319,9 @@ struct BooksScreen: View {
                 .overlay(alignment: .bottom) { if r.f > 0, !r.done { bar(r.f).padding(6) } }
                 .overlay(alignment: .topLeading) {
                     if let g = store.getting[it.id], store.fetching[it.id] != nil { Text("\(Int(g * 100))%").font(.q(12)).monospacedDigit().foregroundStyle(.white).padding(.horizontal, 7).padding(.vertical, 3).background(Color.black.opacity(0.65), in: Capsule()).padding(6) }
-                    else if store.has(it.id) { Image(systemName: "arrow.down.circle.fill").font(.system(size: 18)).foregroundStyle(.white, .black.opacity(0.65)).padding(6).accessibilityLabel("Downloaded") }
+                    else if store.has(it.id) { Sym("arrow.down.circle.fill", 16).foregroundStyle(.white).background(.black.opacity(0.65), in: Circle()).padding(6).accessibilityLabel("Downloaded") }
                 }
-                .overlay(alignment: .topTrailing) { if r.done { Image(systemName: "checkmark.circle.fill").font(.system(size: 18)).foregroundStyle(Color.bg, Color.pink).padding(6) } }
+                .overlay(alignment: .topTrailing) { if r.done { Sym("checkmark.circle.fill", 18).foregroundStyle(Color.pink).background(Color.bg, in: Circle().inset(by: 4)).padding(6) } }
             Text(it.title).font(.q(13)).foregroundStyle(Color(hex: 0xe6e6e6)).lineLimit(2).multilineTextAlignment(.leading)
             if let a = store.books[it.id]?.author ?? it.people?.first(where: { $0.type == "Author" })?.name { Text(a).font(.q(12)).foregroundStyle(Color.dimText).lineLimit(1) }
         }
@@ -386,7 +386,7 @@ struct BookDownloads: View {
                 HStack(spacing: 12) {
                     BookCover(it: it, w: 46, radius: 6)
                     words(it.title, "Downloading \(Int((store.getting[it.id] ?? 0) * 100))%")
-                    Button { store.stop(it.id) } label: { Image(systemName: "stop.circle").font(.system(size: 22)).foregroundStyle(Color.pink).frame(width: 44, height: 44) }.buttonStyle(PressStyle()).accessibilityLabel("Stop the download")
+                    Button { store.stop(it.id) } label: { Sym("stop.circle", 22).foregroundStyle(Color.pink).frame(width: 44, height: 44) }.buttonStyle(PressStyle()).accessibilityLabel("Stop the download")
                 }
                 .padding(.horizontal, 28).padding(.vertical, 6)
             }
@@ -400,7 +400,7 @@ struct BookDownloads: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(PressStyle())
-                    Button { ask = b.id } label: { Image(systemName: "checkmark.circle.fill").font(.system(size: 22)).foregroundStyle(Color.pink).frame(width: 44, height: 44) }.buttonStyle(PressStyle()).accessibilityLabel("Downloaded, remove")
+                    Button { ask = b.id } label: { Sym("checkmark.circle.fill", 22).foregroundStyle(Color.pink).frame(width: 44, height: 44) }.buttonStyle(PressStyle()).accessibilityLabel("Downloaded, remove")
                         .confirmationDialog("Remove this book from the phone?", isPresented: Binding(get: { ask == b.id }, set: { if !$0 { ask = nil } }), titleVisibility: .visible) {
                             Button("Remove download", role: .destructive) { store.remove(b.id) }
                         } message: { Text("Your place, bookmarks and highlights are kept.") }
@@ -471,7 +471,7 @@ struct BookScreen: View {
     }
     private func small(_ sf: String, _ t: String, _ on: Bool, _ a: @escaping () -> Void) -> some View {
         Button(action: a) {
-            VStack(spacing: 6) { Image(systemName: sf).font(.system(size: 20)).frame(height: 24); Text(t).font(.q(12)) }
+            VStack(spacing: 6) { Sym(sf, 20).frame(height: 24); Text(t).font(.q(12)) }
                 .foregroundStyle(on ? Color.pink : Color(hex: 0xd4d4d4)).frame(minWidth: 72, minHeight: 50).contentShape(Rectangle())
         }
         .buttonStyle(PressStyle())
