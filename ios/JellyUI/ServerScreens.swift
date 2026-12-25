@@ -30,8 +30,9 @@ enum Admin {
     struct Counts: Decodable { var movieCount: Int?; var seriesCount: Int?; var episodeCount: Int?; var songCount: Int?; var bookCount: Int? }
     struct Watching: Decodable, Identifiable {
         struct Play: Decodable { var positionTicks: Int64?; var isPaused: Bool?; var playMethod: String? }
-        struct Trans: Decodable { var videoCodec: String?; var bitrate: Int?; var height: Int?; var isVideoDirect: Bool?; var transcodeReasons: [String]? }
+        struct Trans: Decodable { var videoCodec: String?; var bitrate: Int?; var height: Int?; var isVideoDirect: Bool?; var transcodeReasons: [String]?; var audioCodec: String?; var hardwareAccelerationType: String? }
         var id: String; var userName: String?; var client: String?; var deviceName: String?; var supportsRemoteControl: Bool?
+        var deviceId: String?; var applicationVersion: String?; var remoteEndPoint: String?
         var playState: Play?; var nowPlayingItem: Item?; var transcodingInfo: Trans?
     }
     struct User: Decodable, Identifiable {
@@ -170,7 +171,8 @@ private struct ServerHome: View {
     @State private var info: Admin.Info?
     @State private var counts: Admin.Counts?
     @State private var health: Admin.Health?
-    @State private var watching: [Admin.Watching] = []
+    @State private var live = LiveSessions()
+    @Environment(PlayerModel.self) private var pm
     @State private var hasMonarth = false
     @State private var error = ""
     @State private var restarting = false
@@ -179,10 +181,7 @@ private struct ServerHome: View {
     var body: some View {
         ServerFrame(title: "Server", ready: info != nil, error: error, load: load) {
             head
-            SGroup(title: watching.isEmpty ? "Watching now" : "Watching now · \(watching.count)") {
-                if watching.isEmpty { Text("Nobody is watching or listening.").font(.q(15)).foregroundStyle(Color.dimText).frame(maxWidth: .infinity, minHeight: 54, alignment: .leading).padding(.horizontal, 16) }
-                ForEach(watching) { w in WatchRow(w: w, changed: { await look() }) }
-            }
+            SessionsRow(live: live, changed: { await look() })
             if let h = health { machine(h) }
             SGroup(inset: 60) {
                 GoRow(label: "Users", icon: "person.2.fill", tint: Color(hex: 0xb8606c)) { nav.go(.server(.users)) }
@@ -194,7 +193,7 @@ private struct ServerHome: View {
             }
             SGroup(note: note.isEmpty ? "A restart stops everyone's film or song for a minute or two." : note) {
                 ActRow(label: restarting ? "Restarting…" : "Restart server", danger: true, disabled: restarting) {
-                    let n = Set(watching.map { $0.userName ?? $0.id }).count // one person on two devices is one person
+                    let n = Set(live.shown(pm).map { $0.userName ?? $0.id }).count // one person on two devices is one person
                     Confirm.shared.ask(Ask(title: "Restart the server?", message: n == 0 ? "Monarth won't work for anyone until it is back, usually in a minute or two."
                                            : "\(n == 1 ? "1 person is" : "\(n) people are") watching or listening now and will be cut off.", button: "Restart") { await restart() })
                 }
@@ -236,24 +235,22 @@ private struct ServerHome: View {
     }
 
     private func machine(_ h: Admin.Health) -> some View {
-        SGroup(title: "Computer") {
-            if let c = h.cpu { meter("Processor", "\(Int(c))%", c / 100) }
-            if let u = h.memoryUsed, let t = h.memoryTotal, t > 0 { meter("Memory", "\(Admin.bytes(u)) of \(Admin.bytes(t))", Double(u) / Double(t)) }
-            ForEach(Array((h.disks ?? []).enumerated()), id: \.offset) { _, d in
-                if let f = d.free, let t = d.total, t > 0 { meter(d.name ?? "Disk", "\(Admin.bytes(f)) free", 1 - Double(f) / Double(t)) }
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Computer").font(.q(14)).foregroundStyle(Color.dimText).padding(.leading, 16).accessibilityAddTraits(.isHeader)
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 24) {
+                if let c = h.cpu { Ring(name: "Processor", sub: "In use", part: c / 100) }
+                if let u = h.memoryUsed, let t = h.memoryTotal, t > 0 { Ring(name: "Memory", sub: "\(Admin.bytes(t - u)) free", part: Double(u) / Double(t)) }
+                ForEach(Array((h.disks ?? []).enumerated()), id: \.offset) { _, d in
+                    if let f = d.free, let t = d.total, t > 0 { Ring(name: d.name ?? "Disk", sub: "\(Admin.bytes(f)) free", part: 1 - Double(f) / Double(t)) }
+                }
             }
+            .padding(.vertical, 22).padding(.horizontal, 12).background(CARD, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
-    }
-    private func meter(_ name: String, _ value: String, _ part: Double) -> some View {
-        VStack(spacing: 8) {
-            HStack { Text(name).font(.q(16)).foregroundStyle(Color(hex: 0xececec)).lineLimit(1); Spacer(); Text(value).font(.q(15)).foregroundStyle(Color.dimText) }
-            Bar(part: part)
-        }
-        .padding(.horizontal, 16).padding(.vertical, 12).accessibilityElement(children: .combine)
+        .padding(.bottom, 28)
     }
 
     private func look() async {
-        if let l: [Admin.Watching] = try? await Admin.get("/Sessions", ["activeWithinSeconds": 960]) { watching = l.filter { $0.nowPlayingItem != nil } }
+        if let l: [Admin.Watching] = try? await Admin.get("/Sessions", ["activeWithinSeconds": 960]) { live.set(l) }
         health = try? await Admin.get("/JellyUI/Admin/Health")
     }
 
@@ -278,68 +275,228 @@ private struct ServerHome: View {
     }
 }
 
-/// One person watching or listening: what, on which device, how far, and whether the server has to convert it.
-private struct WatchRow: View {
-    let w: Admin.Watching
-    let changed: () async -> Void
-    @State private var messaging = false
-    @State private var text = ""
-
-    private var it: Item? { w.nowPlayingItem }
-    private var how: String {
-        guard w.playState?.playMethod == "Transcode" else { return "Playing the original file" }
-        let t = w.transcodingInfo
-        let q = [t?.height.map { "\($0)p" }, t?.bitrate.map { String(format: "%.1f Mbps", Double($0) / 1_000_000) }].compactMap { $0 }.joined(separator: ", ")
-        return (t?.isVideoDirect == true ? "Converting the sound" : "Converting") + (q.isEmpty ? "" : " to \(q)")
+/// How full something is, as a circle: pink, then amber from 85% and red from 95%.
+private struct Ring: View {
+    let name: String
+    let sub: String
+    let part: Double
+    @Environment(\.still) private var still
+    var body: some View {
+        let p = max(0, min(1, part))
+        let ink = p >= 0.95 ? Color.danger : p >= 0.85 ? Color(hex: 0xe0a04a) : Color.pink
+        VStack(spacing: 3) {
+            ZStack {
+                Circle().stroke(Color.white.opacity(0.1), lineWidth: 9)
+                Circle().trim(from: 0, to: p).stroke(ink, style: StrokeStyle(lineWidth: 9, lineCap: .round)).rotationEffect(.degrees(-90))
+                    .animation(still ? nil : .easeOut(duration: 0.6), value: p)
+                Text("\(Int((p * 100).rounded()))%").font(.q(21)).monospacedDigit().foregroundStyle(Color(hex: 0xf2f2f2))
+            }
+            .frame(width: 88, height: 88).padding(.bottom, 8)
+            Text(name).font(.q(15)).foregroundStyle(Color(hex: 0xececec)).lineLimit(1)
+            Text(sub).font(.q(13)).foregroundStyle(Color.dimText).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity).accessibilityElement(children: .ignore).accessibilityLabel(name).accessibilityValue("\(Int((p * 100).rounded()))% used, \(sub)")
     }
+}
+
+// MARK: Sessions
+
+/// Who is watching or listening, as the server last said, with this phone's own song taken straight from its player.
+@MainActor @Observable private final class LiveSessions {
+    private(set) var list: [Admin.Watching] = []
+    @ObservationIgnored private(set) var at = Date()
+    func set(_ l: [Admin.Watching]) { at = Date(); list = l.filter { $0.nowPlayingItem != nil } }
+
+    static func mine(_ w: Admin.Watching) -> Bool { w.deviceId == Session.shared.deviceId }
+
+    func shown(_ pm: PlayerModel) -> [Admin.Watching] {
+        var out = list
+        let i = out.firstIndex(where: Self.mine)
+        // a queue only brought back from last time, never started, is not a session: paused counts once the server knows it
+        if let song = pm.current, pm.isPlaying || i != nil {
+            var w = i.map { out[$0] } ?? Admin.Watching(id: "this-phone", userName: Session.shared.userName, client: "Monarth", deviceName: "iPhone", deviceId: Session.shared.deviceId)
+            if w.nowPlayingItem?.id != song.id { w.playState = nil; w.transcodingInfo = nil } // what the server said was about the song before
+            w.nowPlayingItem = song
+            if let i { out[i] = w } else { out.append(w) }
+        } else if pm.current == nil, let i, out[i].nowPlayingItem?.type == "Audio" { out.remove(at: i) } // stopped here; the server hasn't noticed yet
+        return out.sorted { (Self.mine($0) ? 0 : 1, $0.userName ?? "", $0.id) < (Self.mine($1) ? 0 : 1, $1.userName ?? "", $1.id) }
+    }
+    func local(_ w: Admin.Watching, _ pm: PlayerModel) -> Bool { Self.mine(w) && pm.current != nil }
+    func paused(_ w: Admin.Watching, _ pm: PlayerModel) -> Bool { local(w, pm) ? !pm.isPlaying : w.playState?.isPaused == true }
+    /// seconds in: this phone's own, or the server's last answer carried on by the clock
+    func position(_ w: Admin.Watching, _ pm: PlayerModel) -> Double {
+        if local(w, pm) { return pm.now }
+        let p = Double(w.playState?.positionTicks ?? 0) / 10_000_000
+        return paused(w, pm) ? p : min(p + Date().timeIntervalSince(at), length(w, pm))
+    }
+    func length(_ w: Admin.Watching, _ pm: PlayerModel) -> Double {
+        if local(w, pm), pm.duration > 0 { return pm.duration }
+        return Double(w.nowPlayingItem?.runTimeTicks ?? 0) / 10_000_000
+    }
+}
+
+private struct SessionsRow: View {
+    let live: LiveSessions
+    let changed: () async -> Void
+    @Environment(PlayerModel.self) private var pm
+    private struct Pick: Identifiable { let id: String }
+    @State private var open: Pick?
+    static let side: CGFloat = 156
 
     var body: some View {
-        let song = it?.type == "Audio"
+        let all = live.shown(pm)
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 12) {
-                ZStack { Color(hex: 0x26262b); if let it, let u = Pic.poster(it, h: 200) { Pic_(u, radius: 0) } }
-                    .frame(width: song ? 60 : 46, height: song ? 60 : 69).clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous)).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(it?.seriesName ?? it?.title ?? "").font(.q(16)).foregroundStyle(Color(hex: 0xf2f2f2)).lineLimit(1)
-                    if it?.seriesName != nil { Text(it?.title ?? "").font(.q(13)).foregroundStyle(Color.midText).lineLimit(1) }
-                    else if song { Text(it?.artistLine ?? "").font(.q(13)).foregroundStyle(Color.midText).lineLimit(1) }
-                    Text([w.userName, w.deviceName].compactMap { $0 }.joined(separator: " · ")).font(.q(13)).foregroundStyle(Color.pink).lineLimit(1)
-                    Text(how).font(.q(12)).foregroundStyle(Color.dimText).lineLimit(1)
+            Text(all.isEmpty ? "No Sessions Active" : all.count == 1 ? "1 Session Active" : "\(all.count) Sessions Active")
+                .font(.qb(20)).foregroundStyle(Color.pink).heavy(0.4).padding(.leading, 16).accessibilityAddTraits(.isHeader)
+            if all.isEmpty { Text("Nobody is watching or listening.").font(.q(15)).foregroundStyle(Color.dimText).padding(.leading, 16) }
+            else {
+                HRow(height: Self.side + 74, gap: 14, pad: 20) {
+                    // this phone's keeps one name, so its open page isn't lost when the server first lists it
+                    ForEach(all, id: \.key) { w in Button { open = Pick(id: w.key) } label: { tile(w) }.buttonStyle(PressStyle()) }
                 }
-                Spacer(minLength: 0)
-                if w.supportsRemoteControl == true {
-                    Menu {
-                        Button { send("/Sessions/\(w.id)/Playing/PlayPause", "Couldn't do that") } label: { Label(w.playState?.isPaused == true ? "Resume" : "Pause", systemImage: w.playState?.isPaused == true ? "play.fill" : "pause.fill") }
-                        Button { text = ""; messaging = true } label: { Label("Send a message", systemImage: "text.bubble") }
-                        Button(role: .destructive) {
-                            Confirm.shared.ask(Ask(title: "Stop this?", message: "It stops on \(w.userName ?? "their") · \(w.deviceName ?? "device").", button: "Stop") { send("/Sessions/\(w.id)/Playing/Stop", "Couldn't stop it") })
-                        } label: { Label("Stop", systemImage: "stop.fill") }
-                    } label: { Image(systemName: "ellipsis").font(.system(size: 17, weight: .semibold)).foregroundStyle(Color.pink).frame(width: 44, height: 44).contentShape(Rectangle()) }
-                    .padding(.trailing, -10).accessibilityLabel("Actions")
-                }
+                .padding(.horizontal, -20) // to the screen's edges
             }
-            if let p = w.playState?.positionTicks, let t = it?.runTimeTicks, t > 0 {
-                HStack(spacing: 8) {
-                    if w.playState?.isPaused == true { Image(systemName: "pause.fill").font(.system(size: 10)).foregroundStyle(Color.dimText).accessibilityLabel("Paused") }
-                    Bar(part: Double(p) / Double(t))
+        }
+        .padding(.bottom, 28)
+        .sheet(item: $open) { p in SessionSheet(key: p.id, live: live, changed: changed) }
+    }
+
+    private func tile(_ w: Admin.Watching) -> some View {
+        let it = w.nowPlayingItem, side = Self.side
+        return VStack(alignment: .leading, spacing: 3) {
+            ZStack { Color(hex: 0x26262b); if let it, let u = Pic.poster(it, h: 480) { Pic_(u, radius: 0) } }
+                .frame(width: side, height: side)
+                .overlay(alignment: .bottom) { LinearGradient(colors: [.clear, .black.opacity(0.65)], startPoint: .top, endPoint: .bottom).frame(height: 46) }
+                .overlay(alignment: .bottom) { SessionBar(w: w, live: live).padding(10) }
+                .overlay(alignment: .topTrailing) {
+                    if live.paused(w, pm) { Image(systemName: "pause.fill").font(.system(size: 11)).foregroundStyle(.white).frame(width: 26, height: 26).background(.black.opacity(0.6), in: Circle()).padding(8).accessibilityLabel("Paused") }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            HStack(spacing: 7) {
+                Avatar(name: w.userName ?? "?", side: 20)
+                Text(w.userName ?? "Someone").font(.q(15)).foregroundStyle(Color.pink).lineLimit(1)
+            }
+            .padding(.top, 7)
+            Text(it?.seriesName ?? it?.title ?? "").font(.q(14)).foregroundStyle(Color(hex: 0xececec)).lineLimit(1)
+            Text(LiveSessions.mine(w) ? "This iPhone" : w.deviceName ?? "").font(.q(12)).foregroundStyle(Color.dimText).lineLimit(1)
+        }
+        .frame(width: side, alignment: .leading).contentShape(Rectangle()).accessibilityElement(children: .combine)
+    }
+}
+
+private extension Admin.Watching { @MainActor var key: String { LiveSessions.mine(self) ? "mine" : id } }
+
+/// The bar and, if asked, the times: moves on its own every second between the server's answers.
+private struct SessionBar: View {
+    let w: Admin.Watching
+    let live: LiveSessions
+    var times = false
+    @Environment(PlayerModel.self) private var pm
+    private static func clock(_ t: Double) -> String {
+        let s = Int(max(0, t))
+        return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
+    }
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            let at = live.position(w, pm), all = live.length(w, pm)
+            VStack(spacing: 6) {
+                if all > 0 { Bar(part: at / all) }
+                if times, all > 0 {
+                    HStack { Text(Self.clock(at)); Spacer(); Text(Self.clock(all)) }.font(.q(13)).monospacedDigit().foregroundStyle(Color.dimText)
                 }
             }
         }
-        .padding(16)
-        .alert("Message to \(w.userName ?? "this device")", isPresented: $messaging) {
+    }
+}
+
+/// One session in full, kept up to date while it is open.
+private struct SessionSheet: View {
+    let key: String
+    let live: LiveSessions
+    let changed: () async -> Void
+    @Environment(PlayerModel.self) private var pm
+    @Environment(\.dismiss) private var dismiss
+    @State private var messaging = false
+    @State private var stopping = false
+    @State private var text = ""
+    @State private var failed = ""
+
+    var body: some View {
+        let w = live.shown(pm).first { $0.key == key }
+        ScrollView(showsIndicators: false) {
+            if let w { full(w) }
+            else { Text("This session has ended.").font(.q(16)).foregroundStyle(Color.dimText).frame(maxWidth: .infinity).padding(.top, 80) }
+        }
+        .background(Color(hex: 0x0e0e10).ignoresSafeArea()).presentationDetents([.large]).presentationDragIndicator(.visible)
+        // its own questions: the app's shared one can't show over a sheet
+        .alert("Message to \(w?.userName ?? "this device")", isPresented: $messaging) {
             TextField("Message", text: $text)
             Button("Cancel", role: .cancel) {}
             Button("Send") {
                 let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !t.isEmpty { send("/Sessions/\(w.id)/Message", "Couldn't send it", ["Header": "Message", "Text": t, "TimeoutMs": 8000]) }
+                if let w, !t.isEmpty { send(w, "Message", ["Header": "Message", "Text": t, "TimeoutMs": 8000]) }
             }
         } message: { Text("It shows on their screen for a few seconds, if their app supports it.") }
+        .alert("Stop this?", isPresented: $stopping) {
+            Button("Cancel", role: .cancel) {}
+            Button("Stop", role: .destructive) { if let w { if live.local(w, pm) { pm.stop(); dismiss() } else { send(w, "Playing/Stop") } } }
+        } message: { Text("It stops on \(w.map { LiveSessions.mine($0) ? "this iPhone" : $0.deviceName ?? "their device" } ?? "their device").") }
+        .alert("That didn't work", isPresented: Binding(get: { !failed.isEmpty }, set: { if !$0 { failed = "" } })) { Button("OK", role: .cancel) {} } message: { Text(failed) }
     }
 
-    private func send(_ path: String, _ failed: String, _ body: [String: Any]? = nil) {
+    @ViewBuilder private func full(_ w: Admin.Watching) -> some View {
+        let it = w.nowPlayingItem, song = it?.type == "Audio", here = live.local(w, pm), off = live.paused(w, pm)
+        VStack(spacing: 0) {
+            ZStack { Color(hex: 0x26262b); if let it, let u = Pic.poster(it, h: 700) { Pic_(u, radius: 0) } }
+                .frame(width: song ? 220 : 160, height: song ? 220 : 240).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous)).accessibilityHidden(true)
+                .padding(.top, 34)
+            Text(it?.seriesName ?? it?.title ?? "").font(.qb(22)).foregroundStyle(Color(hex: 0xf2f2f2)).heavy(0.4).multilineTextAlignment(.center).padding(.top, 18)
+            let under = it?.seriesName != nil ? it?.title ?? "" : song ? it?.artistLine ?? "" : it?.productionYear.map(String.init) ?? ""
+            if !under.isEmpty { Text(under).font(.q(16)).foregroundStyle(Color.midText).multilineTextAlignment(.center).padding(.top, 4) }
+            SessionBar(w: w, live: live, times: true).padding(.top, 20)
+            if here || w.supportsRemoteControl == true {
+                HStack(spacing: 10) {
+                    Btn(label: off ? "Resume" : "Pause", kind: .primary) { if here { pm.toggle() } else { send(w, "Playing/PlayPause") } }
+                    if !here { Btn(label: "Message") { text = ""; messaging = true } }
+                    Btn(label: "Stop", kind: .danger) { stopping = true }
+                }
+                .padding(.top, 20)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                SGroup(title: "Who") {
+                    InfoRow(label: "User", value: w.userName ?? "Unknown")
+                    InfoRow(label: "Device", value: (w.deviceName ?? "Unknown") + (LiveSessions.mine(w) ? " (this one)" : ""))
+                    if let c = w.client { InfoRow(label: "App", value: [c, w.applicationVersion].compactMap { $0 }.joined(separator: " ")) }
+                    if let a = w.remoteEndPoint, !a.isEmpty { InfoRow(label: "Address", value: a) }
+                }
+                let t = w.transcodingInfo, conv = w.playState?.playMethod == "Transcode"
+                if w.playState?.playMethod != nil || conv {
+                    SGroup(title: "Playback") {
+                        InfoRow(label: "File", value: !conv ? "Playing the original" : t?.isVideoDirect == true ? "Converting the sound" : "Converting")
+                        if conv {
+                            if let h = t?.height, h > 0 { InfoRow(label: "Picture", value: "\(h)p" + (t?.videoCodec.map { " · " + $0.uppercased() } ?? "")) }
+                            if let a = t?.audioCodec { InfoRow(label: "Sound", value: a.uppercased()) }
+                            if let b = t?.bitrate, b > 0 { InfoRow(label: "Speed", value: String(format: "%.1f Mbps", Double(b) / 1_000_000)) }
+                            if let r = t?.transcodeReasons, !r.isEmpty { InfoRow(label: "Why", value: r.map(Self.words).joined(separator: "\n")) }
+                        }
+                    }
+                }
+            }
+            .padding(.top, 30)
+        }
+        .padding(.horizontal, 20).padding(.bottom, 30)
+    }
+
+    /// "VideoCodecNotSupported" as "Video codec not supported"
+    private static func words(_ s: String) -> String {
+        let t = s.replacingOccurrences(of: "([a-z])([A-Z])", with: "$1 $2", options: .regularExpression).lowercased()
+        return t.prefix(1).uppercased() + t.dropFirst()
+    }
+
+    private func send(_ w: Admin.Watching, _ what: String, _ body: [String: Any]? = nil) {
         Task {
-            guard await attempt(failed, { try await Admin.post(path, body: body) }) else { return }
-            try? await Task.sleep(for: .seconds(1)); await changed()
+            do { try await Admin.post("/Sessions/\(w.id)/\(what)", body: body) } catch { failed = error.localizedDescription; return }
+            try? await Task.sleep(for: .milliseconds(700)); await changed()
         }
     }
 }
@@ -356,7 +513,7 @@ private struct UsersPage: View {
             SGroup {
                 ForEach(users ?? []) { u in
                     let tag = u.policy?.isDisabled == true ? "Turned off" : u.policy?.isAdministrator == true ? "Admin" : nil
-                    GoRow(label: u.name ?? "", sub: "Last here: " + Admin.ago(u.lastActivityDate), value: tag) { nav.go(.server(.user(u.id))) }
+                    GoRow(label: u.name ?? "", sub: "Last Active: " + Admin.ago(u.lastActivityDate), value: tag) { nav.go(.server(.user(u.id))) }
                 }
             }
             SGroup { ActRow(label: "Add a user") { adding = true } }
@@ -437,7 +594,7 @@ private struct UserPage: View {
     var body: some View {
         ServerFrame(title: name.isEmpty ? "User" : name, ready: policy != nil, error: error, load: load) {
             SGroup(note: me ? "This is your own account, so it can't be turned off or lose its admin rights here." : nil) {
-                InfoRow(label: "Last here", value: seen)
+                InfoRow(label: "Last Active", value: seen)
                 toggle("Administrator", "IsAdministrator").disabled(me)
                 toggle("Can sign in", "IsDisabled", flip: true).disabled(me)
             }

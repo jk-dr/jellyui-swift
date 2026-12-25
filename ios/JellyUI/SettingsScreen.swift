@@ -361,7 +361,7 @@ struct SettingsScreen: View {
     }
 }
 
-private struct Avatar: View {
+struct Avatar: View {
     let name: String
     let side: CGFloat
     var body: some View {
