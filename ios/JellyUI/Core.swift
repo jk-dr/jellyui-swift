@@ -256,7 +256,11 @@ enum Api {
         if code == 401 && !quiet {
             await MainActor.run { Session.shared.signOut() }
         }
-        guard (200..<300).contains(code) else { throw ApiError(status: code, message: "Server error (\(code))") }
+        guard (200..<300).contains(code) else {
+            // Monarth's own admin endpoints say what was wrong
+            let why = path.hasPrefix("/JellyUI/Admin/") ? ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["error"] as? String : nil
+            throw ApiError(status: code, message: why ?? "Server error (\(code))")
+        }
         return data
     }
 
