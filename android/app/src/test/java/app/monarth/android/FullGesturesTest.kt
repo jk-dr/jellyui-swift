@@ -52,6 +52,10 @@ class FullGesturesTest {
         assertEquals(1f to true, e(1f, 1.4f, 1.2f, 200f)) // pulled up and flicked back down: small, not full
         assertEquals(1f to true, e(1f, 1.4f, 0.6f, 300f)); assertEquals(2f to false, e(1f, 1.3f, 1.3f, -200f))
         assertEquals(0f to false, e(1f, 1f, 0.7f, 200f)); assertEquals(1f to false, e(2f, 2f, 1.4f, 100f))
+        // one long swipe from no queue, slow or fast, reaches the full queue; brought back down it does not
+        assertEquals(2f to false, e(0f, 1.7f, 1.7f, -300f)); assertEquals(2f to false, e(0f, 1.6f, 1.6f, 0f))
+        assertEquals(QueueEnd(2f, false).level, queueEnd(0f, 1.2f, 1.2f, -300f, high = true).level, 0f)
+        assertEquals(1f to true, e(0f, 1.2f, 1.2f, -300f)); assertEquals(0f to false, e(0f, 1.7f, 1.6f, 200f))
     }
 
     @Test fun zones() {
@@ -70,6 +74,7 @@ class FullGesturesTest {
         Stage().run { drag(strip, Offset(0f, 300f), Offset(0f, 100f)); assertEquals(false, closed) } // brought back up
         Stage().run { drag(strip, Offset(0f, 200f), v = Offset(0f, -400f)); assertEquals(false, closed) }
         Stage().run { drag(controls, Offset(0f, -60f), v = Offset(0f, -1000f)); assertEquals(1f, set!!, 0f); assertTrue(elastic) }
+        Stage().run { drag(controls, Offset(0f, 100f - controls.y), v = Offset(0f, -1500f)); assertEquals(2f, set!!, 0f) } // all the way up
         Stage().run { qp = 1f; drag(Offset(200f, 300f), Offset(0f, 60f), v = Offset(0f, 900f)); assertEquals(0f, set!!, 0f); assertEquals(null, closed) } // only the queue
         Stage().run { qp = 1f; drag(Offset(300f, 70f), Offset(0f, 60f), v = Offset(0f, 900f)); assertEquals(true, closed) }
         Stage().run { assertFalse(drag(strip, Offset(3f, 4f)).taken); assertEquals(null, set) } // a tap
