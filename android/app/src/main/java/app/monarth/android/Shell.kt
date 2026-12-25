@@ -265,8 +265,8 @@ private fun TabStack(tab: RootTab) {
     // Settings in a wide window: its list stays on the left, its pages open beside it
     val panes = tab == RootTab.settings && LocalWide.current == Wide.expanded
     val (listW, gap) = split(0.36f, 320.dp, 400.dp); val all = pageWidth()
-    fun beside(e: Entry) = panes && e.route is Route.SettingsPage
-    val bare by remember { derivedStateOf { shown.none { it.route is Route.SettingsPage && !it.gone && it.p.value >= 1f } } }
+    fun beside(e: Entry) = panes && e.route.ofSettings
+    val bare by remember { derivedStateOf { shown.none { it.route.ofSettings && !it.gone && it.p.value >= 1f } } }
     Box(Modifier.fillMaxSize()) {
         // the first page, then the pushed ones; only the top two are kept laid out, deeper ones keep their state
         val under = shown.size - 1
@@ -339,6 +339,7 @@ private fun Destination(route: Route) = when (route) {
     is Route.Book -> key(route.id) { BookScreen(route.id) }
     Route.Settings -> SettingsScreen()
     is Route.SettingsPage -> SettingsPageScreen(route.page)
+    is Route.Server -> ServerScreen(route.page, route.id)
     is Route.DiscoverArtist -> DiscoverArtistScreen(route.id)
     is Route.DiscoverAlbum -> DiscoverAlbumScreen(route.id)
     is Route.Discover -> if (route.kind == "music") MusicDiscoverScreen() else DiscoverScreen(route.kind)
@@ -387,7 +388,7 @@ private fun TabHeader(tab: RootTab) {
     val last = path.lastOrNull()
     // a library's own page is a place, not a step: no back button
     val pushed = last != null && last !is Route.Library &&
-        !(Insets.rail && tab == RootTab.settings && path.size == 1 && last is Route.SettingsPage) // (its list is beside it)
+        !(Insets.rail && tab == RootTab.settings && path.size == 1 && last.ofSettings) // (its list is beside it)
     val tint = last?.let { Nav.tints[it] }
     Box(Modifier.fillMaxWidth().height(Insets.top + Insets.head).clipToBounds().background(Bg).pointerInput(Unit) { awaitEachGesture { awaitPointerEvent(PointerEventPass.Final).changes.forEach { it.consume() } } }) {
         if (tint != null) { PageTint(tint); Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Bg, Bg.copy(alpha = 0f))))) }

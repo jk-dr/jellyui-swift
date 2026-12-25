@@ -173,6 +173,17 @@ object LyricsMemo {
 /** a song's lyrics changed after they were shown (the server re-timed them): its id */
 object LyricsChanged { val flow = MutableSharedFlow<String>(extraBufferCapacity = 32); fun post(id: String) { flow.tryEmit(id) } }
 
+/** Whether a song has lyrics, as the server says it: on the song itself (`HasLyrics`), then in its live messages. (main thread) */
+object LyricsKnown {
+    private val told = HashMap<String, Boolean>()
+    private val fresh = HashSet<String>()
+    fun tell(id: String, has: Boolean) { told[Scores.norm(id)] = has }
+    /** filed during this run: its "false" can still mean "being looked up", until a live message settles it */
+    fun filing(id: String) { fresh += Scores.norm(id) }
+    /** Nothing to show and nothing on its way: no request, no "Loading lyrics". */
+    fun none(it: Item): Boolean { val id = Scores.norm(it.id); return told[id]?.not() ?: (it.hasLyrics == false && id !in fresh) }
+}
+
 /** Everything here runs on the main thread, but for the files and the network. */
 object LyricsStore {
     private val done = LinkedHashMap<String, List<LyricLine>>()
@@ -196,12 +207,23 @@ object LyricsStore {
     /** A song's lines, ready to show; null when it has none or they couldn't be fetched (didFail). */
     suspend fun load(it: Item): List<LyricLine>? = withContext(Dispatchers.Main.immediate) {
         done[it.id]?.let { c -> recheck(it); return@withContext c }
+        // (one with lyrics kept on the phone still shows them, and asks: the song in hand may be an old copy)
+        if (LyricsKnown.none(it) && withContext(Dispatchers.IO) { LyricsDisk.read(it.id) } == null) return@withContext null
         none[it.id]?.let { at -> if (clock() - at < 1_800_000) return@withContext null }
         running[it.id]?.let { r -> return@withContext r.await() }
         failures.remove(it.id)
         val job = App.scope.async { try { fetch(it).also { r -> keep(it.id, r) } } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; failures += it.id; null } finally { running.remove(it.id) } }
         if (job.isActive) running[it.id] = job
         job.await()
+    }
+
+    /** The server said it live: a song's lyrics are there or changed (asked for again), or there are none. */
+    suspend fun told(id: String, has: Boolean) = withContext(Dispatchers.Main.immediate) {
+        none.remove(id); checked.remove(id)
+        if (has) return@withContext
+        done.remove(id)
+        withContext(Dispatchers.IO) { LyricsDisk.remove(id) }
+        LyricsMemo[id] = emptyList()
     }
 
     private fun keep(id: String, r: List<LyricLine>?) {
@@ -397,19 +419,19 @@ object LiveSocket {
         retry = App.main { delay(wait * 1000); if (task == null) connect() }
     }
 
-    @Serializable private data class Msg(val type: String? = null, val id: String? = null, val messageType: String? = null)
+    @Serializable private data class Msg(val type: String? = null, val id: String? = null, val messageType: String? = null, val hasLyrics: Boolean? = null)
     private fun handle(text: String) {
         val m = runCatching { decode<Msg>(text.toByteArray()) }.getOrNull() ?: return
         // Jellyfin answers a WebSocket on any path with its own socket (it starts with ForceKeepAlive): this server has no Monarth
         // live connection yet, so it is left alone until the app is next opened
         if (m.messageType != null && !connected) { DebugLog.log("live", "the server's own socket, not monarth's: off"); close(); off = true; return }
-        if (m.type == "hello") { connected = true; backoff = 2; DebugLog.log("live", "connected"); DebugLog.flush(); return }
+        if (m.type == "hello") { connected = true; backoff = 2; DebugLog.log("live", "connected"); DebugLog.flush(); PlayerModel.recheckNoLyrics(); return }
         DebugLog.log("live", "${m.type ?: "?"} ${m.id ?: ""}") // Monarth's own: from here the polling is only a fallback
         val id = Scores.norm(m.id ?: return)
         if (!connected) return
         when (m.type) {
-            "lyricsReady", "lyricsChanged" -> LyricsChanged.post(PlayerModel.current?.id?.takeIf { Scores.norm(it) == id } ?: id)
-            "songSaved" -> PlayerModel.serverSaved(id)
+            "lyricsReady", "lyricsChanged", "lyricsNone" -> PlayerModel.lyricsTold(id, m.hasLyrics ?: (m.type != "lyricsNone"))
+            "songSaved" -> { PlayerModel.serverSaved(id); if (m.hasLyrics == true) PlayerModel.lyricsTold(id, true) } // (false: they are still being looked up)
         }
     }
 }

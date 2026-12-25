@@ -23,6 +23,7 @@ object Local {
             "MusicAlbum" -> SongCache.savedItems().any { s -> s.albumId?.let(Scores::norm) == n }
             "MusicArtist" -> SongCache.savedItems().any { s -> it.title in (s.artists ?: emptyList()) || s.albumArtist == it.title }
             "Audio" -> SongCache.isSaved(it.id)
+            "Book" -> BookStore.has(it.id)
             else -> false
         }
     }

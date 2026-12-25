@@ -919,6 +919,7 @@ object PlayerModel {
         index = i
         savedRev = queueRev; savedFrom = 0
         load(autoplay = false, at = Prefs.double("pq.pos"))
+        recheckNoLyrics()
     }
 
     // MARK: online songs
@@ -945,6 +946,7 @@ object PlayerModel {
         onlineNow = if (isOnline(it) && SongCache.cached(it.id) == null) it.id else null
         if (onlineNow == null) return
         val id = it.id
+        LyricsKnown.filing(id)
         watchJob = App.main {
             val until = clockMs() + 240_000
             while (clockMs() < until) {
@@ -967,8 +969,31 @@ object PlayerModel {
         onSaved(id)
     }
 
+    /** The server says a song has lyrics now, or has none: kept with the song, and the lyrics screen looks again. */
+    fun lyricsTold(raw: String, has: Boolean) {
+        val id = queue.firstOrNull { Scores.norm(it.id) == Scores.norm(raw) }?.id ?: raw
+        LyricsKnown.tell(id, has)
+        if (queue.any { it.id == id && it.hasLyrics != has }) {
+            queue = queue.map { if (it.id == id) it.copy(hasLyrics = has) else it }
+            queue.firstOrNull { it.id == id }?.let { SongCache.update(listOf(it)) }
+        }
+        App.main { LyricsStore.told(id, has); LyricsChanged.post(id) }
+    }
+
+    /** Songs in the queue said to have no lyrics may have got them while nothing was listening (the app was closed or away): asked
+     *  in one go, for those coming up. */
+    fun recheckNoLyrics() {
+        val ids = queue.drop(maxOf(0, index)).take(100).filter { LyricsKnown.none(it) }.map { it.id }.distinct()
+        if (ids.isEmpty()) return
+        App.main {
+            val r = attempt { Api.get<ItemsResult>("/Items", mapOf("userId" to Api.uid, "Ids" to ids.joinToString(","), "EnableUserData" to false), quiet = true) } ?: return@main
+            for (it in r.items) if (it.hasLyrics == true) lyricsTold(it.id, true)
+        }
+    }
+
     private fun onSaved(id: String) {
         savedOnline += id
+        LyricsKnown.filing(id)
         LyricsChanged.post(id) // the lyrics screen asks again at once
         val t = seekWhenSaved
         if (current?.id == id && onlineNow == id && t != null) { seekWhenSaved = null; reopen(t) }

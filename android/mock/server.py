@@ -775,6 +775,8 @@ def _(h):
 @on("/Users/{}/Password", "POST")
 def _(h, u):
     b = h.json({}) or {}
+    if USERS[h.me][1] and norm(u) != mk(KIND["user"], USERS[h.me][2]):
+        return  # (an administrator needs no old password for someone else)
     if b.get("CurrentPw") != S.password[h.me]:
         raise Bad(403)
     S.password[h.me] = b.get("NewPw") or ""
@@ -803,6 +805,168 @@ def _(h):
     h.ok([{"Id": "t1", "Name": "Scan the shelves", "State": "Running", "CurrentProgressPercentage": 42.5},
           {"Id": "t2", "Name": "Make scrubbing pictures", "State": "Idle", "LastExecutionResult": {"Status": "Completed", "EndTimeUtc": iso(n - timedelta(hours=5))}},
           {"Id": "t3", "Name": "Tidy the cupboard", "State": "Idle", "LastExecutionResult": {"Status": "Failed", "EndTimeUtc": iso(n - timedelta(hours=11)), "ErrorMessage": "The cupboard was locked"}}])
+
+
+# --- the dashboard (administrators only)
+
+def boss(h):
+    if not USERS[h.me][1]:
+        raise Bad(403)
+
+
+POLICY = {"IsAdministrator": False, "IsDisabled": False, "EnableRemoteAccess": True, "EnableContentDownloading": True, "EnableContentDeletion": False, "EnableLiveTvAccess": True,
+          "EnableVideoPlaybackTranscoding": True, "RemoteClientBitrateLimit": 0, "EnableAllFolders": True, "EnabledFolders": [], "SyncPlayAccess": "CreateAndJoinGroups"}
+FEATURES = {"sections": [
+    {"title": "Songs", "note": "How songs are fetched.", "fields": [
+        {"key": "songs.online", "label": "Find songs online", "type": "toggle", "value": True},
+        {"key": "songs.kind", "label": "Song files", "type": "choice", "value": "opus", "options": [{"value": "opus", "label": "Opus"}, {"value": "flac", "label": "FLAC"}]},
+        {"key": "songs.many", "label": "At once", "type": "number", "value": 3, "min": 1, "max": 8, "step": 1, "unit": "songs"}]},
+    {"title": "Storage", "fields": [
+        {"key": "storage.enabled", "label": "Storage limit", "type": "toggle", "value": False},
+        {"key": "storage.name", "label": "Name", "type": "text", "value": "Pinmoor"},
+        {"key": "storage.version", "label": "Version", "type": "info", "value": "3.2"},
+        {"key": "lyrics.again", "label": "Look for lyrics again", "type": "action", "confirm": "It takes a few minutes."}]}]}
+
+
+@on("/System/Info")
+def _(h):
+    boss(h)
+    h.ok({"ServerName": "Pinmoor Test Server", "Version": "10.11.0", "HasPendingRestart": False})
+
+
+@on("/System/Restart", "POST")
+def _(h):
+    boss(h)
+
+
+@on("/Items/Counts")
+def _(h):
+    n = lambda k: sum(i["Type"] == k for i in S.lib.items.values())
+    h.ok({"MovieCount": n("Movie"), "SeriesCount": n("Series"), "EpisodeCount": n("Episode"), "SongCount": n("Audio")})
+
+
+@on("/Sessions")
+def _(h):
+    boss(h)
+    film, song = mk(KIND["movie"], 3), mk(KIND["song"], 5)
+    who = {"SupportsRemoteControl": True, "RemoteEndPoint": "192.0.2.7", "ApplicationVersion": "2.1"}
+    l = [dict(who, Id="s1", UserName="guest", Client="Pretend TV", DeviceName="Living Room TV", DeviceId="tv", NowPlayingItem=S.lib.items[film],
+              PlayState={"PositionTicks": 60 * 10_000_000, "IsPaused": False, "PlayMethod": "Transcode"},
+              TranscodingInfo={"VideoCodec": "h264", "AudioCodec": "aac", "Bitrate": 6_200_000, "Height": 720, "IsVideoDirect": False, "TranscodeReasons": ["VideoCodecNotSupported", "ContainerBitrateExceedsLimit"]}),
+         dict(who, Id="s2", UserName="Nell", Client="Pretend Web", DeviceName="Laptop", DeviceId="web", NowPlayingItem=S.lib.items[song], PlayState={"PositionTicks": 20 * 10_000_000, "IsPaused": True, "PlayMethod": "DirectPlay"}),
+         {"Id": "s3", "UserName": "Otis", "Client": "Idle", "DeviceId": "idle"}]
+    if S.playing:
+        d = re.search(r'DeviceId="([^"]+)', h.headers.get("Authorization") or "")
+        l.append(dict(who, Id="s4", UserName="demo", Client="Monarth", DeviceName="Android", DeviceId=d and d.group(1), NowPlayingItem=S.find(S.playing.get("ItemId")), PlayState={"PositionTicks": S.playing.get("PositionTicks"), "IsPaused": S.playing.get("IsPaused"), "PlayMethod": "DirectPlay"}))
+    h.ok([{k: ({a: b for a, b in v.items() if a[0] != "_"} if k == "NowPlayingItem" and v else v) for k, v in x.items()} for x in l])
+
+
+@on("/Sessions/{}/(Message|Playing/.+)", "POST")
+def _(h, i, what):
+    boss(h)
+
+
+@on("/JellyUI/Admin/Health")
+def _(h):
+    boss(h)
+    g = 1024 ** 3
+    h.ok({"cpu": 23.4, "memoryUsed": 14 * g, "memoryTotal": 16 * g, "uptimeSeconds": 90000, "disks": [{"name": "System", "free": 90 * g, "total": 256 * g}, {"name": "Films", "free": 100 * g, "total": 4000 * g}]})
+
+
+@on("/JellyUI/Admin/Settings", "GET POST")
+def _(h):
+    boss(h)
+    if h.command == "POST":
+        b = h.json({}) or {}
+        for s in FEATURES["sections"]:
+            for f in s["fields"]:
+                if f["key"] in b:
+                    if b[f["key"]] == "":
+                        return h.send(400, json.dumps({"error": "A name is needed."}).encode())
+                    f["value"] = b[f["key"]]
+    h.ok(FEATURES)
+
+
+@on("/JellyUI/Admin/Action/{}", "POST")
+def _(h, k):
+    boss(h)
+
+
+@on("/Users")
+def _(h):
+    boss(h)
+    n = datetime.now(timezone.utc)
+    h.ok([dict(h.user(u), LastActivityDate=iso(n - timedelta(hours=5 * i, minutes=3)), Policy=dict(POLICY, IsAdministrator=v[1])) for i, (u, v) in enumerate(USERS.items())])
+
+
+@on("/Users/New", "POST")
+def _(h):
+    boss(h)
+    if (h.json({}) or {}).get("Name", "").lower() in USERS:
+        raise Bad(400)
+    h.ok({"Id": "new"})
+
+
+@on("/Users/{}/Policy", "POST")
+def _(h, u):
+    boss(h)
+    POLICY_OF[u] = h.json({})
+
+
+POLICY_OF = {}
+
+
+@on("/Users/([0-9a-f-]{32,36})", "GET DELETE")
+def _(h, u):
+    boss(h)
+    if h.command == "DELETE":
+        return
+    n = next((k for k, v in USERS.items() if mk(KIND["user"], v[2]) == norm(u)), None)
+    if not n:
+        raise Bad(404)
+    h.ok(dict(h.user(n), LastActivityDate=iso(datetime.now(timezone.utc) - timedelta(hours=5)), Policy=POLICY_OF.get(u) or dict(POLICY, IsAdministrator=USERS[n][1])))
+
+
+@on("/Library/VirtualFolders")
+def _(h):
+    boss(h)
+    h.ok([{"Name": n, "CollectionType": k, "Locations": ["/media/" + n.lower()], "ItemId": mk(KIND["view"], i + 1), "RefreshStatus": "Active" if i == 1 else "Idle", "RefreshProgress": 37.0 if i == 1 else None}
+          for i, (n, k) in enumerate([("Films", "movies"), ("Shows", "tvshows"), ("Music", "music"), ("Books", "books")])])
+
+
+@on("/Items/{}/Refresh", "POST")
+def _(h, i):
+    boss(h)
+
+
+@on("/Library/Refresh", "POST")
+def _(h):
+    boss(h)
+
+
+@on("/ScheduledTasks/Running/{}", "POST DELETE")
+def _(h, i):
+    boss(h)
+
+
+@on("/System/ActivityLog/Entries")
+def _(h):
+    boss(h)
+    a, k, n = int(h.q.get("startindex") or 0), int(h.q.get("limit") or 50), datetime.now(timezone.utc)
+    h.ok({"TotalRecordCount": 70, "Items": [{"Id": 70 - i, "Name": "demo played a made-up song (%d)" % i if i % 7 else "A made-up error", "ShortOverview": "" if i % 3 else "A little more about it", "Date": iso(n - timedelta(minutes=9 * i)), "Severity": "Information" if i % 7 else "Error"} for i in range(a, min(70, a + k))]})
+
+
+@on("/System/Logs")
+def _(h):
+    boss(h)
+    n = datetime.now(timezone.utc)
+    h.ok([{"Name": "log_2.log", "DateModified": iso(n - timedelta(minutes=2)), "Size": 481_000}, {"Name": "log_1.log", "DateModified": iso(n - timedelta(days=1)), "Size": 2_900_000}])
+
+
+@on("/System/Logs/Log")
+def _(h):
+    boss(h)
+    h.send(200, "".join("[10:%02d:%02d] [%s] Pretend line %d\n" % (i // 60 % 60, i % 60, "ERR" if i % 40 == 0 else "WRN" if i % 15 == 0 else "INF", i) for i in range(900)).encode(), "text/plain")
 
 
 @on("/(?:socket|Monarth/Live)")

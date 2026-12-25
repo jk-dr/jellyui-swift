@@ -70,6 +70,8 @@ object Session {
 @Serializable data class ChapterInfo(val name: String? = null, val startPositionTicks: Long? = null)
 /** one size of an item's scrubbing pictures: sheets of tileWidth x tileHeight stills, one still every `interval` ms */
 @Serializable data class TrickInfo(val width: Int? = null, val height: Int? = null, val tileWidth: Int? = null, val tileHeight: Int? = null, val thumbnailCount: Int? = null, val interval: Int? = null)
+/** an artist of a song, with the id of their page */
+@Serializable data class ArtistRef(val name: String? = null, val id: String? = null)
 @Serializable data class SourceStub(val id: String? = null)
 @Serializable data class Program(val name: String? = null, val startDate: String? = null, val endDate: String? = null)
 
@@ -90,6 +92,9 @@ data class Item(
     val providerIds: Map<String, String>? = null, val canDelete: Boolean? = null, val remoteTrailers: List<Trailer>? = null,
     val mediaSources: List<SourceStub>? = null, val number: String? = null, val primaryImageAspectRatio: Double? = null,
     val currentProgram: Program? = null, val premiereDate: String? = null, val dateCreated: String? = null, val path: String? = null,
+    val artistItems: List<ArtistRef>? = null,
+    /** a library song: whether there are lyrics to show now (see LyricsKnown). Not there on online songs. */
+    val hasLyrics: Boolean? = null,
 ) {
     val seconds: Double get() = (runTimeTicks ?: 0L) / 10_000_000.0
     val title: String get() = name ?: ""
@@ -178,7 +183,7 @@ object Api {
     /** An address that carries the token, for pictures and streams handed to something that cannot send headers. */
     fun keyed(path: String, query: Map<String, Any?> = emptyMap()): String? = url(path, Session.token?.let { query + ("api_key" to it) } ?: query)
 
-    suspend fun request(path: String, query: Map<String, Any?> = emptyMap(), method: String = "GET", body: Any? = null, quiet: Boolean = false): ByteArray = withContext(Dispatchers.IO) {
+    suspend fun request(path: String, query: Map<String, Any?> = emptyMap(), method: String = "GET", body: Any? = null, quiet: Boolean = false, /** false: the answer is neither kept on the phone nor taken from it */ keep: Boolean = true): ByteArray = withContext(Dispatchers.IO) {
         val u = httpUrl(path, query) ?: throw ApiError(0, "Bad address")
         val r = Request.Builder().url(u).header("Authorization", Session.authHeader()).header("Accept", "application/json")
         val payload = when { body != null -> toJson(body).toString().toRequestBody(JSON); method == "GET" || method == "HEAD" -> null; else -> ByteArray(0).toRequestBody(null) }
@@ -187,13 +192,14 @@ object Api {
         try { client.newCall(r.build()).await().use { code = it.code; data = it.body.bytes() } } catch (e: IOException) {
             Net.requestFailed(e)
             // no connection: what the server said last time (saved below), if there is one
-            if (method == "GET") Disk.read(Disk.answers, u.toString())?.let { oldAt = System.nanoTime(); return@withContext it }
+            if (method == "GET" && keep) Disk.read(Disk.answers, u.toString())?.let { oldAt = System.nanoTime(); return@withContext it }
             throw e
         }
         Net.requestWorked()
-        if (method == "GET" && code in 200..299 && data.size < 4_000_000) Disk.write(Disk.answers, u.toString(), data)
+        if (method == "GET" && keep && code in 200..299 && data.size < 4_000_000) Disk.write(Disk.answers, u.toString(), data)
         if (code == 401 && !quiet) withContext(Dispatchers.Main) { Session.signOut() }
-        if (code !in 200..299) throw ApiError(code, "Server error ($code)")
+        // Monarth's own admin addresses say what was wrong
+        if (code !in 200..299) throw ApiError(code, (if (path.startsWith("/JellyUI/Admin/")) parseJson(data)["error"].str else null) ?: "Server error ($code)")
         data
     }
 

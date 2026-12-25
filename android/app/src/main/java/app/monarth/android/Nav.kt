@@ -28,6 +28,8 @@ sealed interface Route {
     data class Book(val id: String) : Route
     data object Settings : Route
     data class SettingsPage(val page: app.monarth.android.SettingsPage) : Route
+    /** the server's dashboard, for administrators; `id`: whose page, or which log */
+    data class Server(val page: ServerPage, val id: String = "") : Route
     /** Discover › Music: an artist / album not in the library, by Deezer id */
     data class DiscoverArtist(val id: Int) : Route
     data class DiscoverAlbum(val id: Int) : Route
@@ -36,6 +38,9 @@ sealed interface Route {
     /** a library's page opened from Home */
     data class Library(val lib: Lib) : Route
 }
+
+/** a page of Settings: beside its list in a wide window */
+val Route?.ofSettings: Boolean get() = this is Route.SettingsPage || this is Route.Server
 
 /** What to play in the video player: a library item, or an on-demand title by its TMDB id. */
 data class PlayRequest(val itemId: String? = null, val tmdb: String? = null, val live: Boolean = false) { val id: String get() = itemId ?: "tmdb-$tmdb" }

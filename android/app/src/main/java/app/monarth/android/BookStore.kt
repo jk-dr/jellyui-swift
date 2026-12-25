@@ -1,5 +1,6 @@
 package app.monarth.android
 
+import kotlinx.coroutines.ensureActive
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -43,12 +44,26 @@ fun caughtUp(b: SavedBook, ud: UserData?): SavedBook {
     return if ((t / 10_000).toInt() != b.part) o.copy(part = (t / 10_000).toInt()) else o
 }
 
+/** A bookmark, or a passage highlighted (`start` until `end`: its characters within the part's text). */
+@Serializable
+data class BookNote(val id: String = java.util.UUID.randomUUID().toString(), val part: Int, val partPlace: Double, val place: Double, val text: String = "",
+                    val start: Int? = null, val end: Int? = null, val added: Long = System.currentTimeMillis()) { val isLight: Boolean get() = start != null }
+
+/** A book downloaded again, back where it was left. */
+fun resumed(b: SavedBook, left: SavedBook): SavedBook = b.copy(place = left.place, part = left.part, partPlace = left.partPlace, done = left.done, needsSync = left.needsSync, opened = left.opened)
+
 fun bookKind(path: String?): String = (path ?: "").replace('\\', '/').substringAfterLast('/').substringAfterLast('.', "").lowercase()
 
 object BookStore {
     val books = mutableStateMapOf<String, SavedBook>()
     /** being fetched: how far along */
     val getting = mutableStateMapOf<String, Double>()
+    /** bookmarks and highlights, kept on this phone. Removing the book leaves them, for when it is downloaded again. */
+    val notes = mutableStateMapOf<String, List<BookNote>>()
+    /** asked for with the Download button and still coming */
+    val fetching = mutableStateMapOf<String, Item>()
+    /** where removed books were left */
+    private val left = HashMap<String, SavedBook>()
     private val jobs = HashMap<String, Deferred<SavedBook>>()
     private val root: File by lazy { File(App.ctx.noBackupFilesDir, "Books").apply { mkdirs() } } // they can be fetched again
     private val covers = LruCache<String, Bitmap>(24)
@@ -56,13 +71,32 @@ object BookStore {
 
     init {
         runCatching { json.decodeFromString<Map<String, SavedBook>>(File(root, "books.json").readText()) }.getOrNull()?.let { books.putAll(it) }
+        runCatching { json.decodeFromString<Map<String, List<BookNote>>>(File(root, "notes.json").readText()) }.getOrNull()?.let { notes.putAll(it) }
+        runCatching { json.decodeFromString<Map<String, SavedBook>>(File(root, "left.json").readText()) }.getOrNull()?.let { left.putAll(it) }
         // read with no connection: the server hears of it when it is back
         Net.onBack { App.main { sync() } }
     }
     private fun save() {
-        val all = books.toMap()
-        writes.launch { runCatching { val t = File(root, "books.json.tmp"); t.writeText(json.encodeToString(all)); t.renameTo(File(root, "books.json")) } }
+        val all = books.toMap(); val gone = left.toMap()
+        put("books.json") { json.encodeToString(all) }; put("left.json") { json.encodeToString(gone) }
     }
+    private fun put(name: String, d: () -> String) { writes.launch { runCatching { val t = File(root, "$name.tmp"); t.writeText(d()); t.renameTo(File(root, name)) } } }
+
+    fun add(n: BookNote, id: String) { notes[id] = ((notes[id] ?: emptyList()) + n).sortedWith(compareBy({ it.part }, { it.start ?: 0 }, { it.partPlace })); saveNotes() }
+    fun drop(ids: Set<String>, id: String) { notes[id] = (notes[id] ?: return).filter { it.id !in ids }; saveNotes() }
+    private fun saveNotes() { val n = notes.toMap(); put("notes.json") { json.encodeToString(n) } }
+
+    /** Downloads without opening it. */
+    fun download(it: Item) {
+        if (has(it.id) || it.id in fetching) return
+        fetching[it.id] = it
+        App.main {
+            try { get(it) } catch (e: Exception) {
+                if (e !is kotlinx.coroutines.CancellationException) Confirm.ask(Notice("Couldn’t download the book", (e as? ApiError)?.message ?: (e as? BookError)?.message ?: "Check the connection and try again."))
+            } finally { fetching.remove(it.id) }
+        }
+    }
+    fun stop(id: String) { jobs[id]?.cancel() }
 
     fun dir(id: String): File = File(root, id.filter { it.isLetterOrDigit() || it == '-' }.ifEmpty { "x" })
     fun has(id: String): Boolean = id in books
@@ -92,6 +126,7 @@ object BookStore {
         val tmp = File(App.ctx.cacheDir, "book-${to.name}.part")
         try {
             var author = it.people?.firstOrNull { p -> p.type == "Author" }?.name
+            writes.launch { }.join() // (an earlier copy, just removed, is gone first)
             withContext(Dispatchers.IO) {
                 download(id, tmp)
                 try { unpack(tmp, to, kind)?.takeIf { a -> a.isNotEmpty() }?.let { a -> if (author == null) author = a } } catch (e: Throwable) {
@@ -101,12 +136,11 @@ object BookStore {
                 }
             }
             val b = SavedBook(id, it.title, author, kind)
-            books[id] = b
-            // where another device is in it
-            caughtUp(b, it.userData).let { c -> if (c != b) books[id] = c }
+            // where it was left here, else where another device is in it
+            books[id] = left.remove(id)?.let { l -> resumed(b, l) } ?: caughtUp(b, it.userData)
             save()
             return books.getValue(id)
-        } finally { withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { tmp.delete() } }
+        } finally { withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { tmp.delete(); if (!has(id)) to.deleteRecursively() } }
     }
 
     private suspend fun download(id: String, tmp: File) {
@@ -117,6 +151,7 @@ object BookStore {
             tmp.outputStream().use { o ->
                 val buf = ByteArray(65_536); val s = r.body.byteStream()
                 while (true) {
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     val n = s.read(buf); if (n < 0) break
                     o.write(buf, 0, n); got += n
                     val pct = if (all > 0) (got * 100 / all).toInt() else 0
@@ -139,11 +174,13 @@ object BookStore {
         return author
     }
 
-    fun remove(id: String) {
+    fun remove(id: String) { App.main {
+        if (books[id]?.needsSync == true) sync() // its place goes to the server first
+        books[id]?.let { left[id] = it } // the exact place, for when it is downloaded again (and for the server, if it couldn't be told)
         books.remove(id); covers.remove(id)
         writes.launch { dir(id).deleteRecursively() }
         save()
-    }
+    } }
 
     // the place
 
@@ -153,6 +190,12 @@ object BookStore {
         if (any) save()
     }
 
+    /** Opened, where it was left: nothing for the server to hear (another device may be further on). */
+    fun landed(id: String, part: Int, partPlace: Double, pages: Int?) {
+        val b = books[id] ?: return
+        books[id] = (if (b.part < 0) b.copy(part = part, partPlace = partPlace) else b).copy(pages = pages ?: b.pages, opened = System.currentTimeMillis())
+        save()
+    }
     fun moved(id: String, place: Double, part: Int, partPlace: Double, pages: Int?) {
         val b = books[id] ?: return
         books[id] = b.copy(place = place, part = part, partPlace = partPlace, pages = pages ?: b.pages, opened = System.currentTimeMillis(), needsSync = true, done = place >= 0.985)
@@ -166,11 +209,12 @@ object BookStore {
 
     /** Sends the places read since the server last heard. */
     suspend fun sync() {
-        val waiting = books.values.filter { it.needsSync }
+        val waiting = (books.values + left.values).filter { it.needsSync }
         if (waiting.isEmpty()) return
         for (b in waiting) {
             attempt { Api.request("/UserItems/${b.id}/UserData", mapOf("userId" to Api.uid), "POST", mapOf("PlaybackPositionTicks" to if (b.done) 0 else bookTicks(b), "Played" to b.done), quiet = true) } ?: continue
             books[b.id]?.let { now -> if (now.place == b.place && now.part == b.part) books[b.id] = now.copy(needsSync = false) }
+            left[b.id]?.let { now -> if (now.place == b.place && now.part == b.part) left[b.id] = now.copy(needsSync = false) }
         }
         save()
     }
@@ -186,6 +230,9 @@ class PdfBook private constructor(private val fd: ParcelFileDescriptor, private 
     /** page `i` as large as fits in `w` x `h` pixels */
     suspend fun page(i: Int, w: Int, h: Int): Bitmap? = withContext(line) { if (closed) null else draw(i) { p ->
         val k = minOf(w / p.width.toFloat(), h / p.height.toFloat()); (p.width * k).roundToInt() to (p.height * k).roundToInt() to Rect(0f, 0f, 1f, 1f) } }
+
+    /** a page's words ("" on Android before 15, which can't read them out of a PDF) */
+    suspend fun text(i: Int): String = if (!READS) "" else withContext(line) { if (closed) "" else runCatching { pdf.openPage(i).use { p -> p.textContents.joinToString(" ") { it.text } } }.getOrDefault("") }
 
     fun fine(i: Int): Fine = object : Fine {
         override suspend fun piece(at: Rect, wide: Float, shown: Int): Sharp? = withContext(line) {
@@ -214,6 +261,7 @@ class PdfBook private constructor(private val fd: ParcelFileDescriptor, private 
     fun close() { App.scope.launch(line) { if (!closed) { closed = true; runCatching { pdf.close() }; runCatching { fd.close() } } } }
 
     companion object {
+        @androidx.annotation.ChecksSdkIntAtLeast(api = 35) val READS = android.os.Build.VERSION.SDK_INT >= 35
         private val line = Dispatchers.IO.limitedParallelism(1)
         private fun make(f: File): PdfBook {
             val fd = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)

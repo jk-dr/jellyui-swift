@@ -339,18 +339,25 @@ fun DownloadsScreen() {
     val lists by remember { derivedStateOf { DownloadLists(VideoDownloads.all) } }
     LaunchedEffect(Unit) { VideoDownloads.sync() }
     val n = rowsAcross()
+    val books by remember { derivedStateOf { BookStore.books.values.sortedBy { it.title.lowercase() } } }
+    val coming by remember { derivedStateOf { BookStore.fetching.values.filter { !BookStore.has(it.id) }.sortedBy { it.title } } }
     Page(refresh = { VideoDownloads.sync() }) {
         item(key = "top") { Column { LibraryRoom(root); Summary(lists) } }
-        if (lists.empty) item(key = "none") {
+        if (lists.empty && books.isEmpty() && coming.isEmpty()) item(key = "none") {
             Column(Modifier.fillMaxWidth().padding(horizontal = 40.dp).padding(top = 60.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
                 Sym(Icons.Rounded.ArrowCircleDown, 40, DimText)
                 Txt("Nothing downloaded yet", q(18, MidText))
-                Txt("Tap the download button on a film or an episode to watch it without a connection.", q(14, DimText, TextAlign.Center))
+                Txt("Tap the download button on a film, an episode or a book to have it without a connection.", q(14, DimText, TextAlign.Center))
             }
         }
         for ((name, l) in lists.groups) {
             item(key = "h-$name", contentType = "head") { Txt(name, q(20, Pink, shadow = HEAD_SHADOW), Modifier.animateItem().padding(horizontal = 28.dp).padding(top = 28.dp, bottom = 6.dp)) }
             items(l.chunked(n), key = { it.first().id }, contentType = { "row" }) { r -> Box(Modifier.animateItem()) { SideBySide(r, n, { it.id }) { DownloadRow(it) } } }
+        }
+        if (books.isNotEmpty() || coming.isNotEmpty()) {
+            item(key = "h-the books", contentType = "head") { Txt("Books", q(20, Pink, shadow = HEAD_SHADOW), Modifier.animateItem().padding(horizontal = 28.dp).padding(top = 28.dp, bottom = 6.dp)) }
+            items(coming.chunked(n), key = { "coming-" + it.first().id }, contentType = { "book" }) { r -> SideBySide(r, n, { it.id }) { BookComing(it) } }
+            items(books.chunked(n), key = { "book-" + it.first().id }, contentType = { "book" }) { r -> SideBySide(r, n, { it.id }) { BookRow(it) } }
         }
     }
 }
@@ -373,7 +380,10 @@ private class DownloadLists(all: List<DLItem>) {
 @Composable
 private fun Summary(l: DownloadLists) {
     val free by produceState(0L, l) { value = withContext(Dispatchers.IO) { VideoDownloads.freeBytes } }
-    Txt("${l.count} ${if (l.count == 1) "title" else "titles"} · ${sizeText(l.bytes)}" + if (free > 0) " · ${sizeText(free)} free" else "", q(14, DimText), Modifier.padding(horizontal = 28.dp).padding(top = 8.dp))
+    val b = BookStore.books.size
+    val room by produceState(0L, b) { value = if (b == 0) 0L else withContext(Dispatchers.IO) { BookStore.bytes } }
+    val what = listOfNotNull(if (l.count > 0 || b == 0) "${l.count} ${if (l.count == 1) "title" else "titles"}" else null, if (b > 0) "$b ${if (b == 1) "book" else "books"}" else null).joinToString(" · ")
+    Txt("$what · ${sizeText(l.bytes + room)}" + if (free > 0) " · ${sizeText(free)} free" else "", q(14, DimText), Modifier.padding(horizontal = 28.dp).padding(top = 8.dp))
 }
 
 @Composable

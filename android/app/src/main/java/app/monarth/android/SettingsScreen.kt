@@ -41,6 +41,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.Cancel
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MusicNote
@@ -172,7 +173,7 @@ private val SWITCH = hex(0xE07F8B)
 
 /** The page's name, large. */
 @Composable
-private fun Title(text: String) = Txt(text, q(36, Pink, shadow = Shadow(Color.Black, Offset(0f, 2f), 8f)), Modifier.padding(start = 28.dp, end = 28.dp, top = 40.dp).fillMaxWidth().semantics { heading() }.heavy(1.1f), 1)
+internal fun SettingsTitle(text: String) = Txt(text, q(36, Pink, shadow = Shadow(Color.Black, Offset(0f, 2f), 8f)), Modifier.padding(start = 28.dp, end = 28.dp, top = 40.dp).fillMaxWidth().semantics { heading() }.heavy(1.1f), 1)
 
 /** The coloured square with a symbol before a page's name. */
 @Composable
@@ -183,7 +184,7 @@ internal class Rows { val all = mutableListOf<@Composable () -> Unit>(); fun row
 /** A group of rows in one card with thin lines between them, a small heading over it and a note under it. `inset`: where the lines
  *  start (past the icons on the first page). */
 @Composable
-private fun SGroup(title: String? = null, note: String? = null, inset: Dp = 16.dp, content: Rows.() -> Unit) = Column(Modifier.padding(bottom = 28.dp), Arrangement.spacedBy(8.dp)) {
+internal fun SGroup(title: String? = null, note: String? = null, inset: Dp = 16.dp, content: Rows.() -> Unit) = Column(Modifier.padding(bottom = 28.dp), Arrangement.spacedBy(8.dp)) {
     if (title != null) Txt(title, q(14, DimText), Modifier.padding(start = 16.dp).semantics { heading() })
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(CARD).animateContentSize(tween(200))) {
         Rows().apply(content).all.forEachIndexed { i, r -> if (i > 0) Box(Modifier.padding(start = inset).fillMaxWidth().height(0.5.dp).background(Color.White.copy(alpha = 0.08f))); r() }
@@ -192,7 +193,7 @@ private fun SGroup(title: String? = null, note: String? = null, inset: Dp = 16.d
 }
 
 /** A row that is pressed: it lights up under the finger. `name` and `state` are what a screen reader says. */
-private fun Modifier.rowTap(enabled: Boolean = true, name: String? = null, state: String? = null, action: () -> Unit): Modifier = composed {
+internal fun Modifier.rowTap(enabled: Boolean = true, name: String? = null, state: String? = null, action: () -> Unit): Modifier = composed {
     val src = remember { MutableInteractionSource() }
     val down by src.collectIsPressedAsState()
     drawBehind { if (down) drawRect(Color.White.copy(alpha = 0.08f)) }.clickable(src, null, enabled, role = Role.Button, onClick = action)
@@ -200,10 +201,10 @@ private fun Modifier.rowTap(enabled: Boolean = true, name: String? = null, state
 }
 
 @Composable
-private fun SRow(label: String, modifier: Modifier = Modifier, control: @Composable () -> Unit) =
+internal fun SRow(label: String, modifier: Modifier = Modifier, control: @Composable () -> Unit) =
     Row(modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Txt(label, q(16, INK), Modifier.weight(1f)); control() }
 
-@Composable private fun Chevron() = Sym(Icons.AutoMirrored.Rounded.KeyboardArrowRight, 22, hex(0x5A5A60))
+@Composable internal fun Chevron() = Sym(Icons.AutoMirrored.Rounded.KeyboardArrowRight, 22, hex(0x5A5A60))
 
 /** iPhone's switch: a white knob sliding in a capsule. */
 @Composable
@@ -222,7 +223,7 @@ internal fun ToggleRow(label: String, value: Boolean, set: (Boolean) -> Unit) = 
 
 /** One choice out of several: the row shows the one picked, the whole row opens the menu. */
 @Composable
-private fun <T> SelectRow(label: String, options: List<Pair<T, String>>, value: T, set: (T) -> Unit) {
+internal fun <T> SelectRow(label: String, options: List<Pair<T, String>>, value: T, set: (T) -> Unit) {
     var open by remember { mutableStateOf(false) }
     val cur = options.firstOrNull { it.first == value }?.second ?: options[0].second
     SRow(label, Modifier.rowTap(name = label, state = cur) { open = true }) {
@@ -234,7 +235,7 @@ private fun <T> SelectRow(label: String, options: List<Pair<T, String>>, value: 
 }
 
 @Composable
-private fun StepperRow(label: String, value: Double, range: ClosedFloatingPointRange<Double>, step: Double, text: (Double) -> String, set: (Double) -> Unit) {
+internal fun StepperRow(label: String, value: Double, range: ClosedFloatingPointRange<Double>, step: Double, text: (Double) -> String, set: (Double) -> Unit) {
     val h = LocalHapticFeedback.current
     fun move(by: Double) { h.performHapticFeedback(HapticFeedbackType.SegmentTick); set((((value + by) * 100).roundToInt() / 100.0).coerceIn(range)) }
     SRow(label) {
@@ -254,14 +255,14 @@ private fun StepBtn(icon: ImageVector, name: String, on: Boolean, action: () -> 
 
 /** A row that does something: coloured words, no arrow. */
 @Composable
-private fun ActRow(label: String, danger: Boolean = false, disabled: Boolean = false, action: () -> Unit) =
+internal fun ActRow(label: String, danger: Boolean = false, disabled: Boolean = false, action: () -> Unit) =
     Box(Modifier.rowTap(!disabled, action = action).fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp).alpha(if (disabled) 0.4f else 1f), Alignment.CenterStart) { Txt(label, q(16, if (danger) Danger else Pink)) }
 
 @Composable
-private fun InfoRow(label: String, value: String) = SRow(label, Modifier.semantics(mergeDescendants = true) {}) { SelectionContainer(Modifier.widthIn(max = 230.dp)) { Txt(value, q(15, DimText, TextAlign.End)) } }
+internal fun InfoRow(label: String, value: String) = SRow(label, Modifier.semantics(mergeDescendants = true) {}) { SelectionContainer(Modifier.widthIn(max = 230.dp)) { Txt(value, q(15, DimText, TextAlign.End)) } }
 
 /** the row of the page open beside the list, where both fit */
-@Composable private fun Modifier.beside(p: SettingsPage): Modifier = if (Insets.rail && ((Nav.paths.getValue(RootTab.settings).lastOrNull() as? Route.SettingsPage)?.page ?: SettingsPage.account) == p) background(Color.White.copy(alpha = 0.07f)) else this
+@Composable private fun Modifier.beside(p: SettingsPage): Modifier = if (Insets.rail && (Nav.paths.getValue(RootTab.settings).lastOrNull() ?: Route.SettingsPage(SettingsPage.account)) == Route.SettingsPage(p)) background(Color.White.copy(alpha = 0.07f)) else this
 
 /** A row that opens another page of Settings. */
 @Composable
@@ -275,7 +276,7 @@ private fun LinkRow(page: SettingsPage, label: String? = null, value: String? = 
 
 private fun size(b: Long): String = if (b <= 0) "None" else Formatter.formatFileSize(App.ctx, b)
 private val videoBytes: Long get() = VideoDownloads.all.filter { it.done }.sumOf { it.bytes }
-private val admin: Boolean get() = Prefs.bool("admin")
+internal val admin: Boolean get() = Prefs.bool("admin")
 
 // MARK: - The first page
 
@@ -291,7 +292,7 @@ fun SettingsScreen() {
         override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset { if (source == NestedScrollSource.UserInput && abs(available.y) > 2f) focus.clearFocus(); return Offset.Zero }
     } }
     Box(Modifier.nestedScroll(conn)) { Page {
-        item(key = "title") { Box(Modifier.limited()) { Title("Settings") } }
+        item(key = "title") { Box(Modifier.limited()) { SettingsTitle("Settings") } }
         item(key = "search") { Box(Modifier.limited().padding(horizontal = 20.dp).padding(top = 14.dp, bottom = 22.dp)) { SearchBox(q) { q = it } } }
         item(key = "body") { Column(Modifier.limited().padding(horizontal = 20.dp)) { if (q.isBlank()) Pages(songs) else Results(q) } }
     } }
@@ -339,17 +340,21 @@ private fun Pages(songs: Long) {
         row { LinkRow(SettingsPage.photos) }
     }
     SGroup(inset = 60.dp) { row { LinkRow(SettingsPage.downloads) }; row { LinkRow(SettingsPage.storage, value = size(songs + videoBytes)) } }
+    if (admin) SGroup(inset = 60.dp) { row {
+        val here = Insets.rail && Nav.paths.getValue(RootTab.settings).firstOrNull() is Route.Server
+        PageRow("Server", icon = Icons.Rounded.Dns, tint = hex(0x8A5AB0), modifier = if (here) Modifier.background(Color.White.copy(alpha = 0.07f)) else Modifier) { Nav.beside(Route.Server(ServerPage.home)) }
+    } }
     SGroup(inset = 60.dp) { row { LinkRow(SettingsPage.about) } }
 }
 
 @Composable
-private fun Avatar(name: String, side: Dp) = Box(Modifier.size(side).background(Pink, CircleShape).clearAndSetSemantics {}, Alignment.Center) { Txt(name.take(1).uppercase(), q(side.value * 0.43f, Bg)) }
+internal fun Avatar(name: String, side: Dp) = Box(Modifier.size(side).background(Pink, CircleShape).clearAndSetSemantics {}, Alignment.Center) { Txt(name.take(1).uppercase(), q(side.value * 0.43f, Bg)) }
 
 // MARK: - The other pages
 
 @Composable
 fun SettingsPageScreen(page: SettingsPage) = Page {
-    item(key = "title") { Box(Modifier.limited()) { Title(page.title) } }
+    item(key = "title") { Box(Modifier.limited()) { SettingsTitle(page.title) } }
     item(key = "body") {
         Column(Modifier.limited().padding(horizontal = 20.dp).padding(top = 18.dp)) {
             when (page) {

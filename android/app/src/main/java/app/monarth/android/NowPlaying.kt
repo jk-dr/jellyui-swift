@@ -198,6 +198,7 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
         // lyrics (or the knowledge that there are none) loaded ahead are there from the first frame: no spinner swapped for the
         // cover after the opening (read from the phone's copy when not in memory yet: the first open after launch)
         if (first != null) (LyricsMemo[first.id] ?: LyricsStore.savedLines(first)?.also { LyricsMemo[first.id] = it })?.let { lines = it; loading = false; lyricsFor = first.id }
+        if (first != null && loading && LyricsKnown.none(first)) { loading = false; lyricsFor = first.id }
         // the cover's colours for the text and the edge fades, known already: the first frame has them
         first?.let { Pic.square(it, 160) }?.let(CoverInk::cached)?.let { lookFrom = it; lookTo = it }
         aim = if (showsLyrics) 0f else 1f
@@ -268,6 +269,7 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
         val on = on; val before = on && (loading || lines.isNotEmpty())
         val after: Boolean
         if (m != null && (m.isNotEmpty() || !PlayerModel.isNewToServer(c.id))) { LyricsMemo[c.id] = m; lines = m; loading = false; after = on && m.isNotEmpty() }
+        else if (LyricsKnown.none(c)) { lines = emptyList(); loading = false; after = false }
         else { lines = emptyList(); loading = true; after = on }
         lyricsFor = c.id; offline = false
         // a cover held while its song ends is let go of
@@ -281,6 +283,8 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
         // (a new song's remembered "none" isn't trusted: its lyrics may be on their way)
         if (it == null) { lines = emptyList(); loading = false; return }
         LyricsMemo[it.id]?.let { m -> if (m.isNotEmpty() || !PlayerModel.isNewToServer(it.id)) { lines = m; loading = false; lyricsFor = it.id; return } }
+        // a song the server says has no lyrics: straight to its cover, nothing asked
+        if (LyricsKnown.none(it) && withContext(Dispatchers.IO) { LyricsStore.savedLines(it) } == null) { if (it.id == PlayerModel.current?.id) { lines = emptyList(); loading = false; lyricsFor = it.id; offline = false }; return }
         lines = emptyList(); loading = true; lyricsFor = it.id; offline = false
         // an answer for a song that is no longer the current one must not overwrite the new song's lyrics
         fun gone() = it.id != PlayerModel.current?.id
@@ -296,7 +300,7 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
         // means "not yet". Asked again every 3 s for 90 s, "Loading lyrics" up meanwhile.
         if (r == null && PlayerModel.isNewToServer(it.id)) {
             val until = System.currentTimeMillis() + 90_000
-            while (r == null && System.currentTimeMillis() < until) {
+            while (r == null && System.currentTimeMillis() < until && !LyricsKnown.none(it)) {
                 // the live connection says when they are ready: then this is only a slow fallback
                 delay(if (LiveSocket.connected) 10_000 else 3_000)
                 if (gone()) return
@@ -311,7 +315,7 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
         val c = PlayerModel.current ?: return
         if (c.id != id) return
         val r = if (lines.isEmpty()) LyricsStore.loadFresh(c) else LyricsStore.load(c)
-        if (PlayerModel.current?.id != id || (r == null && loading)) return // still waiting for a new song's lyrics: the wait above goes on
+        if (PlayerModel.current?.id != id || (r == null && loading && !LyricsKnown.none(c))) return // still waiting for a new song's lyrics: the wait above goes on
         lines = r ?: emptyList(); loading = false; lyricsFor = id
     }
 }

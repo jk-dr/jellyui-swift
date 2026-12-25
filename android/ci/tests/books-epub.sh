@@ -17,12 +17,12 @@ wait_log 'book.*part 1/5'
 swipe 900 1200 200 1200 200; sleep 2; shot third-page
 swipe 900 1200 700 1210 500; sleep 1; shot let-go # not far enough: it falls back
 tap 540 1200; sleep 1; shot bars
-tap_text Contents; sleep 1; shot contents
+tap_text "Contents, bookmarks and highlights"; sleep 1; shot contents
 tap_text "What the Tide Brought"
 wait_log 'book.*part 3/5 page 1/'; sleep 2; shot chapter
 tap 60 1200; wait_log 'book.*part 2/5'; sleep 2; shot back-a-part # the last page of the part before
 tap 1000 1200; sleep 3; shot forward-a-part
-tap 540 1200; sleep 1; tap_text "Text and colours"; sleep 1; shot look
+tap 540 1200; sleep 1; tap_text "Reading settings"; sleep 1; shot look
 tap_text Sepia; sleep 2; shot sepia
 tap_text Sans; sleep 1; for _ in 1 2 3; do tap_text "Larger text"; done; sleep 2; shot larger-sans
 tap_text Paper; sleep 2; key BACK; sleep 1; shot paper

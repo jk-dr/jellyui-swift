@@ -31,4 +31,9 @@ shot delete-ask
 tap_text Delete
 sleep 3
 shot deleted
+tap_text "More for Line By Line"
+sleep 1
+tap_text "Go to artist"      # the page of the song's artist
+sleep 3
+shot artist
 assert_no_crash

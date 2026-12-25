@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
@@ -109,7 +110,6 @@ fun songName(name: String): SongName {
     return SongName(name.replaceRange(m.range, if (rest.isEmpty()) "" else " ($rest)").trim().ifEmpty { name }, true)
 }
 
-private val admin: Boolean get() = Prefs.bool("admin")
 
 // MARK: - Menus
 
@@ -199,23 +199,40 @@ fun SongMenuItems(it: Item, close: () -> Unit, player: Boolean = false) {
     var lists by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { PlaylistCache.load() }
     if (lists) return AddToPlaylistItems(listOf(it.id), close) { lists = false }
-    MenuItem("Play next", Icons.AutoMirrored.Rounded.PlaylistPlay) { close(); PlayerModel.playNext(it) }
-    MenuItem("Add to queue", Icons.AutoMirrored.Rounded.PlaylistAdd) { close(); PlayerModel.addToQueue(listOf(it)) }
+    // the artist's page; a song by several lists them to choose from
+    var artists by remember { mutableStateOf(false) }
+    val who = remember(it) { (it.artistItems ?: emptyList()).filter { a -> a.id != null } }
+    fun open(a: ArtistRef) { close(); PlayerModel.showFull = false; Nav.go(Route.Artist(a.id!!)) }
+    if (artists) {
+        MenuItem("Back", Icons.AutoMirrored.Rounded.ArrowBack) { artists = false }
+        for (a in who) MenuItem(a.name ?: "Artist", Icons.Rounded.Person) { open(a) }
+        return
+    }
+    if (!player) { // the full screen's song is the one playing
+        MenuItem("Play next", Icons.AutoMirrored.Rounded.PlaylistPlay) { close(); PlayerModel.playNext(it) }
+        MenuItem("Add to queue", Icons.AutoMirrored.Rounded.PlaylistAdd) { close(); PlayerModel.addToQueue(listOf(it)) }
+    }
     MenuItem("Start radio", Icons.Rounded.Radio) { close(); App.main { Plugin.startRadio(it.id) } }
     MenuItem("Add to playlist", Icons.AutoMirrored.Rounded.QueueMusic) { lists = true }
     val fav = Favs.isFav(it)
     MenuItem(if (fav) "Remove from favourites" else "Add to favourites", if (fav) Icons.Rounded.HeartBroken else Icons.Rounded.Favorite) { close(); Favs.toggle(it) }
     it.albumId?.let { a -> MenuItem("Go to album", Icons.Rounded.Album) { close(); PlayerModel.showFull = false; Nav.go(Route.Album(a)) } }
-    if (SongCache.isSaved(it.id)) MenuItem("Delete my download", Icons.Rounded.ArrowCircleDown, danger = true) { close(); SongCache.drop(it.id) }
+    if (who.size > 1) MenuItem("Go to artist", Icons.Rounded.Person) { artists = true }
+    else if (who.size == 1) MenuItem("Go to artist", Icons.Rounded.Person) { open(who[0]) }
+    else if (it.artistLine.isNotEmpty() && Net.online && !PlayerModel.isOnline(it)) MenuItem("Go to artist", Icons.Rounded.Person) {
+        // a list saved before artists were kept with their ids: asked for now
+        close()
+        App.main {
+            val a = Api.freshSong(it.id)?.artistItems?.firstOrNull { a -> a.id != null }
+            if (a != null) open(a) else Confirm.ask(Notice("Couldn’t open the artist", "The server has no page for ${it.artistLine}."))
+        }
+    }
     // only a song that is in the library
     if (admin && Net.online && !PlayerModel.isOnline(it)) MenuItem("Edit", Icons.Rounded.Edit) { close(); Editor.target = it.id }
+    // the deletes come last, the one that can't be undone at the very bottom
+    if (SongCache.isSaved(it.id)) MenuItem("Delete my download", Icons.Rounded.ArrowCircleDown, danger = true) { close(); SongCache.drop(it.id) }
     // only where the server lets this account delete it
     if (it.canDelete == true) MenuItem("Delete from storage", Icons.Rounded.Delete, danger = true) { close(); Confirm.ask(DeleteSong(it)) }
-    if (player) {
-        MenuItem("Shuffle", Icons.Rounded.Shuffle, PlayerModel.shuffleOn) { close(); PlayerModel.toggleShuffle() }
-        val r = PlayerModel.repeatMode
-        MenuItem(when (r) { "one" -> "Repeat: one song"; "all" -> "Repeat: all"; else -> "Repeat: off" }, if (r == "one") Icons.Rounded.RepeatOne else Icons.Rounded.Repeat) { close(); PlayerModel.cycleRepeat() }
-    }
 }
 
 /** A song's menu, opening where it is put (inside a Box). */

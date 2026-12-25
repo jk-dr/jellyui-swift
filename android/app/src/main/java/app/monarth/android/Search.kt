@@ -1,5 +1,7 @@
 package app.monarth.android
 
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.async
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -106,8 +108,8 @@ private val EASE = CubicBezierEasing(0.22f, 0.61f, 0.36f, 1f)
 private const val CLOUD_D = "M7 18.5h10.5a4 4 0 0 0 .6-7.95A5.5 5.5 0 0 0 7.4 9.1 4.75 4.75 0 0 0 7 18.5z"
 private const val PLUS_D = "M12 10.4v4.4M9.8 12.6h4.4"
 
-private data class Results(val movies: List<Item> = emptyList(), val shows: List<Item> = emptyList(), val artists: List<Item> = emptyList(), val albums: List<Item> = emptyList(), val songs: List<Item> = emptyList(), val playlists: List<Item> = emptyList()) {
-    val total: Int get() = movies.size + shows.size + artists.size + albums.size + songs.size + playlists.size
+private data class Results(val movies: List<Item> = emptyList(), val shows: List<Item> = emptyList(), val artists: List<Item> = emptyList(), val albums: List<Item> = emptyList(), val songs: List<Item> = emptyList(), val playlists: List<Item> = emptyList(), val books: List<Item> = emptyList()) {
+    val total: Int get() = movies.size + shows.size + artists.size + albums.size + songs.size + playlists.size + books.size
 }
 
 /** what a cloud tile found past the library for `term`: `pool` was fetched, `shown` of it is in the row */
@@ -155,11 +157,11 @@ private enum class Shape { poster, square, round }
 private const val K = 0.72f // tiles smaller than Home's; names and row titles keep their size
 private fun wide(s: Shape): Dp = (if (s == Shape.poster) 130 else 140).dp * K
 private fun high(s: Shape): Dp = (if (s == Shape.poster) 195 else 140).dp * K
-private fun shapeOf(it: Item) = when (it.type) { "Movie", "Series" -> Shape.poster; "MusicArtist" -> Shape.round; else -> Shape.square }
+private fun shapeOf(it: Item) = when (it.type) { "Movie", "Series", "Book" -> Shape.poster; "MusicArtist" -> Shape.round; else -> Shape.square }
 private val MUSIC = setOf("Audio", "MusicAlbum", "MusicArtist", "Playlist")
 private fun yr(it: Item) = it.productionYear?.let { y -> " · $y" } ?: ""
 private fun songSub(it: Item) = it.artistLine.ifEmpty { "Song" }
-private fun recentSub(it: Item) = when (it.type) { "Movie" -> "Movie" + yr(it); "Series" -> "Show" + yr(it); "MusicArtist" -> "Artist"; "MusicAlbum" -> it.albumArtist ?: "Album"; "Playlist" -> "Playlist"; else -> songSub(it) }
+private fun recentSub(it: Item) = when (it.type) { "Movie" -> "Movie" + yr(it); "Series" -> "Show" + yr(it); "MusicArtist" -> "Artist"; "MusicAlbum" -> it.albumArtist ?: "Album"; "Playlist" -> "Playlist"; "Book" -> bookAuthor(it) ?: "Book"; else -> songSub(it) }
 
 @Composable
 fun SearchScreen() {
@@ -194,11 +196,14 @@ fun SearchScreen() {
             // the library's own films, shows, artists, albums, songs and playlists, searched on the server with nothing online.
             // (Jellyfin's own search is what the YouTube / SoundCloud plugin hooks into: it went online on every search)
             val plain = term.filter { it !in "\u2019\u2018'`" } // "don't" also as "dont"
-            val r = Api.get<ItemsResult>("/JellyUI/Find", mapOf("q" to term, "limit" to 80, "alt" to plain.takeIf { it != term })).items.filter { !it.isVirtual }.distinctBy { it.id }
+            val ask = mapOf("q" to term, "limit" to 80, "alt" to plain.takeIf { it != term })
+            val (found, books) = coroutineScope { val shelf = async { findBooks(term) }; attempt { Api.get<ItemsResult>("/JellyUI/Find", ask) } to shelf.await() }
+            // (nothing at all: asked once more, to say what went wrong)
+            val r = (found ?: if (books.isEmpty()) Api.get<ItemsResult>("/JellyUI/Find", ask) else ItemsResult()).items.filter { !it.isVirtual }.distinctBy { it.id }
             fun by(t: String) = r.filter { it.type == t }
             // the server's results, with anything saved here that it left out still in front
             fun keep(local: List<Item>, server: List<Item>): List<Item> { val ids = server.mapTo(HashSet()) { it.id }; return local.filter { it.id !in ids } + server }
-            res = Results(keep(mine.movies, by("Movie")), by("Series"), by("MusicArtist"), by("MusicAlbum"), keep(mine.songs, by("Audio")), by("Playlist"))
+            res = Results(keep(mine.movies, by("Movie")), by("Series"), by("MusicArtist"), by("MusicAlbum"), keep(mine.songs, by("Audio")), by("Playlist"), keep(mine.books, books))
             if (res.total == 0) dym = attempt { Api.get<SuggestAnswer>("/JellyUI/Suggest", mapOf("q" to term), quiet = true) }?.suggestion ?: ""
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { if (res.total == 0) error = if (e is java.io.IOException) "The server can’t be reached" else e.message ?: "Something went wrong" }
@@ -276,7 +281,7 @@ fun SearchScreen() {
                 val rec = if (offline) SearchStore.recent.filter { Local.has(it) } else SearchStore.recent
                 val act = { it: Item, b: ZoomBox -> tapped(it, b, true) }
                 carousel("Recent music", rec.filter { it.type in MUSIC }, null, term, headTop = if (offline) 8.dp else 30.dp, recent = true, sub = ::recentSub, tap = act)
-                carousel("Recent movies & TV", rec.filter { it.type !in MUSIC }, null, term, headTop = 30.dp, recent = true, sub = ::recentSub, tap = act)
+                carousel(if (rec.any { it.type == "Book" }) "Recent movies, TV & books" else "Recent movies & TV", rec.filter { it.type !in MUSIC }, null, term, headTop = 30.dp, recent = true, sub = ::recentSub, tap = act)
                 // under an empty search: the trending and popular rows, from Home's data
                 val secs = home?.takeIf { it.ready == true && !offline }?.sections ?: emptyList()
                 secs.forEachIndexed { i, s ->
@@ -290,7 +295,7 @@ fun SearchScreen() {
                 // one row per kind; the first three end in a cloud tile that looks past the library, 10 at a time. Rows that found something
                 // come first, in their usual order. Only the library's own finds count: a row filled from its cloud tile stays where it was tapped
                 val songs = res.songs.filter { it.id !in SearchStore.gone }
-                val rows = listOf("movies" to res.movies, "shows" to res.shows, "music" to songs, "artists" to res.artists, "albums" to res.albums, "playlists" to res.playlists)
+                val rows = listOf("movies" to res.movies, "shows" to res.shows, "books" to res.books, "music" to songs, "artists" to res.artists, "albums" to res.albums, "playlists" to res.playlists)
                 val act = { it: Item, b: ZoomBox -> tapped(it, b, false) }
                 fun grid(t: String) = room?.let { Grid(it, t in whole.split('|')) { whole += "|$t" } }
                 fun <T> cur(d: Disc<T>) = if (d.term == term) d else Disc()
@@ -300,6 +305,7 @@ fun SearchScreen() {
                     "movies" -> carousel("Movies", res.movies, Shape.poster, term, cur(dMovies).visible, cloud(dMovies, tapFilms), pick = pick, sub = { "Movie" + yr(it) }, grid = grid("Movies"), tap = act)
                     "shows" -> carousel("TV Shows", res.shows, Shape.poster, term, cur(dShows).visible, cloud(dShows, tapShows), pick = pick, sub = { "Show" + yr(it) }, grid = grid("TV Shows"), tap = act)
                     "music" -> carousel("Music", (songs + cur(dMusic).visible).distinctBy { it.id }, Shape.square, term, cloud = cloud(dMusic, tapMusic), sub = ::songSub, grid = grid("Music"), tap = act)
+                    "books" -> carousel("Books", res.books, Shape.poster, term, sub = ::recentSub, grid = grid("Books"), tap = act)
                     "artists" -> carousel("Artists", res.artists, Shape.round, term, sub = { "Artist" }, grid = grid("Artists"), tap = act)
                     "albums" -> carousel("Albums", res.albums, Shape.square, term, sub = { it.albumArtist ?: "Album" }, grid = grid("Albums"), tap = act)
                     else -> carousel("Playlists", res.playlists, Shape.square, term, sub = { "Playlist" }, grid = grid("Playlists"), tap = act)
@@ -365,7 +371,26 @@ private fun localHits(query: String): Results {
     fun hit(text: String): Boolean { val t = looseText(text); return words.all { it in t } }
     val songs = SongCache.savedItems().filter { it.type == "Audio" && hit("${it.title} ${it.artistLine} ${it.album ?: ""}") }
     val films = VideoDownloads.all.filter { it.done && it.kind == "Movie" && hit(it.title) }.map { Item(id = it.id, name = it.title, type = "Movie", productionYear = it.year) }
-    return Results(movies = films, songs = songs.take(30).distinctBy { it.id })
+    val books = BookStore.books.values.filter { hit("${it.title} ${it.author ?: ""}") }.sortedBy { it.title }.map { Item(id = it.id, name = it.title, type = "Book") }
+    return Results(movies = films, songs = songs.take(30).distinctBy { it.id }, books = books)
+}
+
+private fun bookAuthor(it: Item): String? = BookStore.books[it.id]?.author ?: it.people?.firstOrNull { p -> p.type == "Author" }?.name
+
+/** every book on the server, asked for at most every five minutes (the server's own search looks at titles only, and goes online) */
+private var shelf: Triple<Long, String, List<Item>>? = null
+private suspend fun findBooks(term: String): List<Item> {
+    val now = android.os.SystemClock.elapsedRealtime()
+    if (shelf?.let { now - it.first > 300_000 || it.second != Api.uid } != false)
+        attempt { Api.items(mapOf("Recursive" to true, "IncludeItemTypes" to "Book", "SortBy" to "SortName", "Limit" to 5000, "Fields" to "Path,People", "EnableImageTypes" to "Primary", "ImageTypeLimit" to 1)) }?.let { l -> shelf = Triple(now, Api.uid, l.filter { it.type == "Book" }) }
+    return withContext(Dispatchers.Default) { rankBooks(shelf?.takeIf { it.second == Api.uid }?.third ?: emptyList(), term, ::bookAuthor) }
+}
+/** the books whose title and author hold every word typed: the exact title, then titles starting with it, then containing it */
+fun rankBooks(all: List<Item>, term: String, author: (Item) -> String?): List<Item> {
+    val whole = looseText(term); val words = whole.split(' ').filter { it.isNotEmpty() }
+    if (words.isEmpty()) return emptyList()
+    fun rel(it: Item): Int { val t = looseText(it.title); return if (t == whole) 3 else if (t.startsWith(whole)) 2 else if (whole in t) 1 else 0 }
+    return all.filter { val t = looseText("${it.title} ${author(it) ?: ""}"); words.all { w -> w in t } }.sortedByDescending(::rel).take(60)
 }
 
 // MARK: Rows of tiles
@@ -402,7 +427,7 @@ private fun LazyListScope.carousel(title: String, items: List<Item>, shape: Shap
 
 /** the results with every word typed in their name or artist, and the looser ones */
 private fun nearest(l: List<Item>, term: String): Pair<List<Item>, List<Item>> { val words = looseText(term).split(' ').filter { it.isNotEmpty() }
-    return l.partition { val hay = looseText(listOf(it.title, it.artistLine, it.albumArtist ?: "", it.seriesName ?: "").joinToString(" ")); words.all { w -> w in hay } } }
+    return l.partition { val hay = looseText(listOf(it.title, it.artistLine, it.albumArtist ?: "", it.seriesName ?: "", if (it.type == "Book") bookAuthor(it) ?: "" else "").joinToString(" ")); words.all { w -> w in hay } } }
 
 private class Grid(val room: Dp, val whole: Boolean, val all: () -> Unit)
 
@@ -436,7 +461,8 @@ private fun ResultTile(it: Item, shape: Shape?, term: String, recent: Boolean, s
     Column(Modifier.graphicsLayer { alpha = if (dim) 0.35f else 1f }.tap(long = hold) { tap(it, box) }.width(w), horizontalAlignment = if (s == Shape.round) Alignment.CenterHorizontally else Alignment.Start) {
         Box(Modifier.size(w, h).zoomBox(box).then(if (song) Modifier.savedEdge(it.id, r) else Modifier).clip(RoundedCornerShape(r)).background(hex(0x18181C)), Alignment.Center) {
             val u = if (s == Shape.poster) VideoDownloads.entry(it.id)?.poster?.let(VideoDownloads::pic).takeIf { _ -> !Net.online } ?: Pic.poster(it, 240) else Pic.thumb(it, 170)
-            if (u != null) Pic_(u, Modifier.fillMaxSize(), 0.dp) else Txt(it.title.take(1), q(18, Pink))
+            if (it.type == "Book") BookCover(it, w, radius = 0.dp) // its own cover, or the one inside the file
+            else if (u != null) Pic_(u, Modifier.fillMaxSize(), 0.dp) else Txt(it.title.take(1), q(18, Pink))
         }
         Mark(it.title, term)
         Txt(sub(it), q(10.5f, DimText), Modifier.padding(top = 1.dp), 1)

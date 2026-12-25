@@ -1,5 +1,11 @@
 package app.monarth.android
 
+import androidx.compose.material.icons.rounded.StopCircle
+import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowCircleDown
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
@@ -30,7 +36,6 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.PhonelinkErase
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -167,10 +172,21 @@ private fun Head(t: String, first: Boolean) = Txt(t, q(20, Pink), Modifier.paddi
 @Composable
 private fun Tile(it: Item, w: Dp) {
     val r = readPart(it)
-    Column(Modifier.offline { BookStore.has(it.id) }.tap { Nav.go(Route.Book(it.id)) }.width(w), Arrangement.spacedBy(5.dp)) {
+    var menu by remember { mutableStateOf(false) }
+    val has = BookStore.has(it.id)
+    Column(Modifier.offline { BookStore.has(it.id) }.tap(long = { menu = true }) { Nav.go(Route.Book(it.id)) }.width(w), Arrangement.spacedBy(5.dp)) {
+        Menu(menu, { menu = false }) {
+            MenuItem("Read", Icons.AutoMirrored.Rounded.MenuBook) { menu = false; App.main { Nav.read(it) } }
+            if (has) MenuItem("Remove download", Icons.Rounded.Delete, danger = true) { menu = false; BookStore.remove(it.id) }
+            else if (it.id in BookStore.getting) MenuItem("Stop the download", Icons.Rounded.StopCircle) { menu = false; BookStore.stop(it.id) }
+            else MenuItem("Download", Icons.Rounded.ArrowCircleDown) { menu = false; BookStore.download(it) }
+        }
         Box {
             BookCover(it, w)
             if (r.going) ReadBar(r.f, Modifier.align(Alignment.BottomCenter).width(w).padding(6.dp))
+            val g = BookStore.getting[it.id]
+            if (g != null && it.id in BookStore.fetching) Txt("${(g * 100).toInt()}%", q(12, Color.White), Modifier.padding(6.dp).background(Color.Black.copy(alpha = 0.65f), CircleShape).padding(horizontal = 7.dp, vertical = 3.dp), 1)
+            else if (has) Box(Modifier.padding(6.dp).size(20.dp).background(Color.Black.copy(alpha = 0.65f), CircleShape).called("Downloaded"), Alignment.Center) { Sym(Icons.Rounded.ArrowDownward, 14, Color.White) }
             if (r.done) Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(22.dp), Alignment.Center) { Box(Modifier.size(16.dp).background(Bg, CircleShape)); Sym(Icons.Rounded.CheckCircle, 22, Pink) }
         }
         Txt(it.title, q(13, hex(0xE6E6E6)), lines = 2)
@@ -238,7 +254,9 @@ fun BookScreen(id: String) {
                         done = !done; val on = done
                         App.main { if (attempt { Api.request("/UserItems/$id/UserData", mapOf("userId" to Api.uid), "POST", mapOf("Played" to on, "PlaybackPositionTicks" to 0)) } == null) done = !on else BookStore.setDone(id, on) }
                     }
-                    if (kept != null) Small(Icons.Rounded.PhonelinkErase, "Remove from phone", false) { BookStore.remove(id) }
+                    if (kept != null) Small(Icons.Rounded.DownloadDone, "Downloaded", true) { askRemove(id) }
+                    else if (g != null) Small(Icons.Rounded.StopCircle, "${(g * 100).toInt()}%", true) { BookStore.stop(id) }
+                    else Small(Icons.Rounded.ArrowCircleDown, "Download", false) { BookStore.download(it) }
                 }
                 it.overview?.takeIf { o -> o.isNotEmpty() }?.let { o ->
                     Txt(o, q(16, hex(0xD4D4D4)).copy(lineHeight = androidx.compose.ui.unit.TextUnit(23f, androidx.compose.ui.unit.TextUnitType.Sp)), Modifier.padding(top = 26.dp).fillMaxWidth().animateContentSize(tween(200)).tap(press = false) { whole = !whole }, if (whole) Int.MAX_VALUE else 6)
@@ -252,6 +270,27 @@ fun BookScreen(id: String) {
 private fun Small(icon: ImageVector, label: String, on: Boolean, action: () -> Unit) = (if (on) Pink else hex(0xD4D4D4)).let { c ->
     Column(Modifier.tap(action = action).widthIn(min = 72.dp, max = 110.dp).heightIn(min = 50.dp), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) { Sym(icon, 24, c); Txt(label, q(12, c, TextAlign.Center), lines = 2) }
 }
+
+fun askRemove(id: String) = Confirm.ask(ConfirmRequest("Remove this book from the phone?", "Your place, bookmarks and highlights are kept.", "Remove download") { BookStore.remove(id) })
+
+/** A book on the Downloads page. */
+@Composable
+fun BookRow(b: SavedBook) = Row(Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 6.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+    val size by androidx.compose.runtime.produceState(0L, b.id) { value = withContext(Dispatchers.IO) { Disk.size(BookStore.dir(b.id)) } }
+    Row(Modifier.weight(1f).tap(label = "Read ${b.title}") { Nav.reading = b }, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        BookCover(Item(id = b.id, name = b.title, type = "Book"), 46.dp, radius = 6.dp)
+        Words(b.title, listOfNotNull(b.author, if (b.done) "Finished" else if (b.place > 0) "${(b.place * 100).roundToInt()}% read" else null, if (size > 0) sizeText(size) else null).joinToString(" · "))
+    }
+    Box(Modifier.tap(label = "Downloaded, remove ${b.title}") { askRemove(b.id) }.size(44.dp), Alignment.Center) { Sym(Icons.Rounded.CheckCircle, 24, Pink) }
+}
+@Composable
+fun BookComing(it: Item) = Row(Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 6.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+    BookCover(it, 46.dp, radius = 6.dp)
+    Row(Modifier.weight(1f)) { Words(it.title, "Downloading ${((BookStore.getting[it.id] ?: 0.0) * 100).toInt()}%") }
+    Box(Modifier.tap(label = "Stop the download") { BookStore.stop(it.id) }.size(44.dp), Alignment.Center) { Sym(Icons.Rounded.StopCircle, 24, Pink) }
+}
+@Composable
+private fun Words(a: String, b: String) = Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(3.dp)) { Txt(a, q(15, hex(0xE6E6E6)), lines = 2); Txt(b, q(12, DimText).copy(fontFeatureSettings = "tnum"), lines = 1) }
 
 /** Opens a book, fetching it first if it isn't on the phone. */
 suspend fun Nav.read(it: Item) {

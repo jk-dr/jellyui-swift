@@ -141,7 +141,8 @@ fun KeepPlace(state: LazyListState, across: Int, first: Int) {
 }
 
 /** opens a page of Settings: beside the list where there is room, in place of the one there */
-fun Nav.settings(p: SettingsPage) { val r = Route.SettingsPage(p); if (Insets.rail && tab == RootTab.settings && path.lastOrNull() != r && path.all { it is Route.SettingsPage }) { path.clear(); path.add(r) } else go(r) }
+fun Nav.settings(p: SettingsPage) = beside(Route.SettingsPage(p))
+fun Nav.beside(r: Route) { if (Insets.rail && tab == RootTab.settings && path.lastOrNull() != r && path.all { it.ofSettings }) { path.clear(); path.add(r) } else go(r) }
 
 /** Where a page in two parts is parted: the left part's width and the gap after it, at the fold where one parts the window. */
 @Composable

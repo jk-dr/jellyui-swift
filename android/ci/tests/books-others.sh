@@ -10,7 +10,7 @@ tap_text Read; wait_log 'book.*open pdf at 1/8'; sleep 4; shot pdf
 swipe 900 1200 150 1200 200; sleep 2; shot pdf-next
 adb shell "input tap 540 900 & sleep 0.12; input tap 540 900; wait"; sleep 3; shot pdf-zoomed
 adb shell "input tap 540 900 & sleep 0.12; input tap 540 900; wait"; sleep 2
-tap 540 1200; sleep 1; tap_text "Text and colours"; sleep 1; tap_text Sepia; sleep 1; shot pdf-sepia
+tap 540 1200; sleep 1; tap_text "Reading settings"; sleep 1; tap_text Sepia; sleep 1; shot pdf-sepia
 key BACK; sleep 1; key BACK; sleep 2; shot pdf-closed
 tap_text Continue; wait_log 'book.*open pdf at 2/8'; sleep 3; shot pdf-again
 key BACK; sleep 2; key BACK; sleep 2

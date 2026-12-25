@@ -210,8 +210,34 @@ class Epub(dir: File) {
     companion object {
         /** "a%20b" -> "a b" (a plus sign is only a plus sign in a file's name) */
         fun plain(s: String): String = runCatching { URLDecoder.decode(s.replace("+", "%2B"), "UTF-8") }.getOrDefault(s)
+
+        /** A part's words in reading order, as the page holds them. */
+        fun words(f: File): String = runCatching { val d = f.readBytes(); text(String(d, runCatching { java.nio.charset.Charset.forName(pageCharset(d)) }.getOrDefault(Charsets.UTF_8))) }.getOrDefault("")
+        fun text(page: String): String {
+            var s = page
+            Regex("<body", RegexOption.IGNORE_CASE).find(s)?.let { s = s.substring(it.range.first) }
+            // (a mark where a paragraph ends, for showing: the page's own text has nothing there, so it must not count as a space)
+            s = s.replace(Regex("<!--[\\s\\S]*?-->"), "").replace(Regex("</(p|h[1-6]|li|div|blockquote|td|dd|dt)>|<br[^>]*>", RegexOption.IGNORE_CASE), "\uE000").replace(Regex("<[^>]+>"), "")
+            if ('&' !in s) return s
+            for ((a, b) in NAMED) s = s.replace("&$a;", b)
+            s = Regex("&#(x?)([0-9a-fA-F]+);").replace(s) { m ->
+                val v = m.groupValues[2].toIntOrNull(if (m.groupValues[1].isEmpty()) 10 else 16)
+                if (v != null && Character.isValidCodePoint(v)) String(Character.toChars(v)) else m.value
+            }
+            return s.replace("&amp;", "&")
+        }
+        private val NAMED = mapOf("nbsp" to "\u00A0", "lt" to "<", "gt" to ">", "quot" to "\"", "apos" to "'", "mdash" to "—", "ndash" to "–", "hellip" to "…", "lsquo" to "‘", "rsquo" to "’", "ldquo" to "“", "rdquo" to "”")
+        /** What to look for: any case, any spacing, straight or curly quotes. (Read the same way here and by the page.) */
+        fun pattern(q: String): String = q.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString("[\\s\\u00a0]+") { w ->
+            w.map { c -> when (c) { '\'', '‘', '’' -> "['‘’]"; '"', '“', '”' -> "[\"“”]"; in "\\^$.|?*+()[]{}" -> "\\$c"; else -> "$c" } }.joinToString("")
+        }
+        fun finder(q: String): Regex = Regex(pattern(q), RegexOption.IGNORE_CASE)
+        fun tidy(s: String, n: Int): String { val t = s.split(Regex("[\\s\\u00A0\\uE000]+")).filter { it.isNotEmpty() }.joinToString(" "); return if (t.length > n) t.take(n).trim() + "…" else t }
     }
 }
+
+/** The charset a page names for itself near its start, else UTF-8. */
+fun pageCharset(d: ByteArray): String = Regex("(?:encoding|charset)\\s*=\\s*[\"']?\\s*([A-Za-z0-9._-]+)").find(String(d, 0, minOf(d.size, 1024), Charsets.ISO_8859_1))?.groupValues?.get(1) ?: "utf-8"
 
 private val picKinds = setOf("jpg", "jpeg", "png", "webp", "gif")
 fun isPicFile(name: String): Boolean = name.substringAfterLast('/').substringAfterLast('.', "").lowercase() in picKinds

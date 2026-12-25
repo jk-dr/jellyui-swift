@@ -81,6 +81,7 @@ object Tour {
             else -> if (r.startsWith("play-")) Nav.play = PlayRequest(r.drop(5)) // an item's id
             else if (r.startsWith("tmdb-")) Nav.play = PlayRequest(tmdb = r.drop(5))
             else if (r.startsWith("kept-")) keptVideo(r.drop(5))
+            else if (r.startsWith("server-")) { Nav.tab = RootTab.settings; ServerPage.entries.firstOrNull { it.name == r.drop(7) }?.let { Nav.go(Route.Server(it)) } }
             else if (r.startsWith("settings-")) { Nav.tab = RootTab.settings; SettingsPage.entries.firstOrNull { it.name == r.drop(9) }?.let { Nav.go(Route.SettingsPage(it)) } }
         }
     }

@@ -50,4 +50,8 @@ shot did-you-mean
 key BACK
 sleep 1
 shot after-back
+launch search; sleep 5; tap 540 300; sleep 1
+typed "lighthouse"; wait_request /JellyUI/Find; sleep 3; shot books
+tap_text "The Lighthouse Accountant"; sleep 4; shot book-page
+at_text Read | grep -q . || fail "the book's page did not open"
 assert_no_crash
