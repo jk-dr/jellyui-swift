@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The films and shows libraries, their grid, and a page that grows out of its tile and shrinks back.
 . "$(dirname "$0")/../lib.sh"
+. "$(dirname "$0")/../screen.sh"
 fresh
 launch movies
 sleep 6

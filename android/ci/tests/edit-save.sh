@@ -60,7 +60,12 @@ assert_no_crash
 
 launch edit-song
 see "Change picture" 25
-tap_text "Title"; sleep 2; key MOVE_END; typed " Live"; sleep 2
+# (a slow phone may still be sliding the page up: tapped again until the box has the keyboard, or the words go elsewhere)
+for _ in 1 2 3 4; do
+  sleep 2; tap_text "Title"; sleep 2
+  [ "$(adb shell dumpsys input_method | grep -c 'mInputShown=true')" -eq 0 ] || break
+done
+sleep 1; key MOVE_END; typed " Live"; see "Amber Avenue Live" 10
 keyboard_away
 into "Add to artists" "Guest Pigeon"
 keyboard_away
