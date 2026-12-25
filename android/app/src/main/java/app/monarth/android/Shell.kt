@@ -103,6 +103,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -170,6 +171,9 @@ fun RootView() {
                 if (!Insets.rail) TabBar()
             }
         }
+        // a field being typed in on the page behind lets go, or its keyboard would stay up over the full screen
+        val focus = LocalFocusManager.current
+        LaunchedEffect(PlayerModel.showFull) { if (PlayerModel.showFull) focus.clearFocus() }
         if (PlayerModel.showFull) NowPlaying()
         NotificationsLayer()
         Over(Nav.photos) { s -> PhotoViewer(s) { Nav.photos = null } }

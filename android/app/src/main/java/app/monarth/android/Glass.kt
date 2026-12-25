@@ -23,7 +23,7 @@ val LocalGlass = compositionLocalOf<HazeState?> { null }
 /** iPhone's Liquid Glass: what is behind, blurred and bent at the rim, under a tint. Put it first, before the padding of the bar. */
 fun Modifier.glass(shape: RoundedCornerShape, tint: Color = Bg.copy(alpha = 0.45f)): Modifier = composed {
     val state = LocalGlass.current
-    if (state == null || Tour.plainGlass) return@composed glassPlain(shape, tint, 0.87f)
+    if (state == null || Tour.plainGlass) return@composed glassPlain(shape, tint, 0.93f)
     val t = rememberUpdatedState(tint)
     val style = remember(shape) { GlassStyle.regular.then(GlassStyle { shape(shape); tint(t.value); fallbackColor(Color(0xE61A1A1C)) }) }
     clip(shape).hazeGlass(HazeInput.Sources(state), style)

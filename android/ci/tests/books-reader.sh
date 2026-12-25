@@ -2,6 +2,7 @@
 # The reader as an e-reader: a download kept, bookmarks, a highlight, finding words, its settings.
 . "$(dirname "$0")/../lib.sh"
 . "$(dirname "$0")/../screen.sh"
+. "$(dirname "$0")/../video.sh"
 fresh
 launch books
 wait_request /Images/Primary; sleep 8
@@ -21,11 +22,18 @@ tap 540 1200; sleep 1
 tap_text "Contents, bookmarks and highlights"; sleep 1; tap_text Bookmarks; sleep 1; shot bookmarks
 tap_text Highlights; sleep 1; see "Hold a word"; shot no-highlights
 key BACK; sleep 1; tap 540 1200; sleep 1
-hold 400 1000 900; sleep 2; shot picked-out   # (the bar over the words is Android's own window: its button is tapped by place)
-tap 400 880; wait_log 'book.*marks 1'; sleep 1; shot highlighted
+# (the bar over the words is Android's own window: its button is tapped by place, which is first or, after Define, second)
+n=$(count 'book.*marks 1')
+for x in 160 400; do
+  hold 400 1000 900; sleep 3; shot picked-out-$x
+  tap $x 885; sleep 4
+  [ "$(count 'book.*marks 1')" -le "$n" ] || break
+  key BACK; sleep 1
+done
+wait_more 'book.*marks 1' "$n" 5; sleep 1; shot highlighted
 tap 540 1900; sleep 1; shot bars
 tap_text "Reading settings"; sleep 1; shot settings
-tap_text Grey; sleep 1; tap_text Casual; sleep 2; shot grey-round
+tap_text Grey; sleep 1; swipe 850 1687 250 1687 400; sleep 1; tap_text Casual; sleep 2; shot grey-round
 swipe 540 2000 540 1500 400; sleep 1; tap_text Wide; tap_text Open; sleep 2; shot wide-open
 swipe 540 2000 540 1300 400; sleep 1; tap_text "Pages left"; sleep 1; shot settings-end
 tap_text Reset; sleep 2; key BACK; sleep 1; shot reset

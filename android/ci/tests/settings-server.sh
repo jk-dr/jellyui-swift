@@ -28,5 +28,6 @@ curl -fsS "$SERVER/__log?path=/Admin/Settings" | python3 -c '
 import json, sys
 p = [e["body"] for e in json.load(sys.stdin) if e["method"] == "POST"]; print(p)
 sys.exit(0 if p[0] == {"songs.online": False} and p[-1] == {"songs.many": 5.0} and not any("storage.enabled" in x for x in p) else 1)' || fail "not what was chosen"
+adb shell pm clear "$PKG" >/dev/null; sleep 3            # someone else, who is no administrator
 launch server-home -e user guest -e pass guest; sleep 4; see "Only administrators"; shot guest
 assert_no_crash
