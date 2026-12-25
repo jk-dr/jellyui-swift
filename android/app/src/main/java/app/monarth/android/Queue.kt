@@ -258,11 +258,15 @@ private fun QueueRow(song: Item, i: Int, now: Boolean, played: Boolean, carry: C
                             c.consume()
                             // a busy phone may hear only of the finger's coming and going: where it went and how long it stayed
                             // still tell a swipe or a hold from a tap
+                            // (all of it counts, to where it let go: the last word before may be from the swipe's beginning)
+                            t = c.position - down.position
+                            for (it in c.historical) vt.addPosition(it.uptimeMillis, it.position)
+                            vt.addPosition(c.uptimeMillis, c.position)
                             if (mode == 0) {
-                                t = c.position - down.position
                                 if (hypot(t.x, t.y) > slop * 2) { if (t.x > abs(t.y) * 1.3f) mode = 1 else return@awaitEachGesture }
                                 else if (past >= viewConfiguration.longPressTimeoutMillis) { mode = 2; menu = true }
                             }
+                            DebugLog.log("queue", "let go: ${arrayOf("tap", "swipe", "hold", "carry")[mode.coerceIn(0, 3)]}, ${(t.x / density).roundToInt()} across, ${(t.y / density).roundToInt()} down, $past ms")
                             when (mode) {
                                 0 -> play()
                                 1 -> { val v = vt.calculateVelocity().x / density; val x = max(0f, t.x); val w = size.width.toFloat()
@@ -279,6 +283,7 @@ private fun QueueRow(song: Item, i: Int, now: Boolean, played: Boolean, carry: C
                             }
                             return@awaitEachGesture
                         }
+                        for (it in c.historical) vt.addPosition(it.uptimeMillis, it.position)
                         vt.addPosition(c.uptimeMillis, c.position)
                         t = c.position - down.position
                         if (mode == 0 && hypot(t.x, t.y) > slop) {
