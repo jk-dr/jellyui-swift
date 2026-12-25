@@ -42,6 +42,8 @@ for n in re.findall(r"<node [^>]*>", sys.stdin.read()):
 }
 # the name of the first whole picture tile under the header, right of a side rail
 top_tile() { nodes 'if t and y1 > H * 0.12 and y2 < H * 0.8 and x1 > 10 and (y2 - y1) > (x2 - x1) * 1.3 and (x2 - x1) > 120: print(t)'; }
+# the first words well under the header, right of a side rail (a page of rows: a row's title or a tile's name)
+top_words() { nodes 'if t and y1 > H * 0.2 and y2 < H * 0.6 and x1 > 10 and y2 - y1 > 20: print(t)'; }
 # the middle of the box to type in, and what is in it
 box() { nodes 'if "EditText" in k: print((x1 + x2) // 2, (y1 + y2) // 2)'; }
 box_says() { nodes 'if "EditText" in k: print(a.get("text", ""))'; }
@@ -52,4 +54,4 @@ down() {
   for _ in $(seq "${1:-1}"); do swipe $((w * 6 / 10)) $((h * 7 / 10)) $((w * 6 / 10)) $((h * 3 / 10)) 400; sleep 1; done
 }
 # still TEXT WHAT: the tile at the top before is on screen after a change of size
-still() { [ -n "$1" ] || fail "no tile found before: $2"; [ -n "$(at_text "$1")" ] || fail "$2: \"$1\" is no longer in view"; }
+still() { [ -n "$1" ] || fail "nothing found before: $2"; [ -n "$(at_text "$1")" ] || fail "$2: \"$1\" is no longer in view"; }

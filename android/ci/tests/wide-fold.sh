@@ -6,11 +6,11 @@ fresh
 . "$(dirname "$0")/../wide.sh"
 launch movies; sleep 7
 down 4; sleep 1
-t=$(top_tile); shot folded-scrolled
+t=$(top_words); shot folded-scrolled
 unfolded; shot unfolded; still "$t" "opened"
-t=$(top_tile); sideways; shot unfolded-sideways; still "$t" "turned"
-t=$(top_tile); upright; still "$t" "turned back"
-t=$(top_tile); folded; shot folded-again; still "$t" "shut"
+t=$(top_words); sideways; shot unfolded-sideways; still "$t" "turned"
+t=$(top_words); upright; still "$t" "turned back"
+t=$(top_words); folded; shot folded-again; still "$t" "shut"
 assert_no_crash
 
 # a show's page stays open, and so does its season's list
