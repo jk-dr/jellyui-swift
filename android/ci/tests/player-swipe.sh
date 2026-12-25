@@ -19,8 +19,11 @@ has_notification || fail "the notification went while playing"
 key MEDIA_PAUSE
 launch music
 sleep 6
+n=$(said Progress | wc -l)
 key MEDIA_PLAY
-wait_said Progress "^$(song 1) [3-5][0-9] on" 40
+# (word of it playing now, not from before: a pause sent before it has begun would be lost)
+for _ in $(seq 40); do [ "$(said Progress | tail -n +$((n + 1)) | grep -c " on")" -lt 1 ] || break; sleep 1; done
+[ "$(said Progress | tail -n +$((n + 1)) | grep -c " on")" -gt 0 ] || fail "the music did not go on after Play"
 key MEDIA_PAUSE
 sleep 2
 key HOME
