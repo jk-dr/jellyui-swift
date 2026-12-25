@@ -16,7 +16,10 @@ final class PlayerModel {
     var isPlaying = false
     var position: Double = 0 // updated about twice a second, for bars and labels
     var duration: Double = 0
-    var showFull = false
+    var showFull = false {
+        // a field being typed in on the page behind lets go, or its keyboard would stay up over the full screen
+        didSet { if showFull, !oldValue { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) } }
+    }
     /// the full screen is up and still: nothing behind it can be seen, so the pages under it stop moving
     var covered = false
     var loading = false
