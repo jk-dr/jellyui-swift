@@ -522,7 +522,7 @@ struct LibraryTile: View {
             case "music": nav.root(.music)
             case "livetv": nav.root(.live)
             // any other library (home videos, books…): its page, in the Libraries tab too, so the tab bar moves with it
-            default: nav.paths[.libraries] = [.photos(v.id)]; nav.tab = .libraries
+            default: nav.root(other: v.id)
             }
         } label: {
             // a wide tile with the newest title's artwork, and the library's name under it

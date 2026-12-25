@@ -548,7 +548,7 @@ private suspend fun signOut() {
     Mem.clear()
     Session.signOut()
     delay(400) // (once this has faded away) the next person starts at Home, not on this page
-    Nav.paths.values.forEach { it.clear() }; Nav.tab = RootTab.home
+    Nav.paths.values.forEach { it.clear() }; Nav.other = null; Nav.tab = RootTab.home
 }
 
 /** The code another device shows, typed here to sign it in. */

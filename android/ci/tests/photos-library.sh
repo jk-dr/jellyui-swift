@@ -24,6 +24,13 @@ tap_text "Coast Trip"; sleep 5; shot folder
 tap_text "Day One"; sleep 5; shot folder-in-folder
 key BACK; sleep 2; shot folder-again
 tap_text "Oldest first"; sleep 1; shot order; tap_text "Newest first"; sleep 4; shot newest-first
+# Libraries again: from a folder to the library's own page, and from there it stays (it used to go to Music)
+tap_text Libraries; sleep 3; shot libraries-again
+[ -n "$(at_text Favourites)" ] || fail "Libraries in a folder didn't go to the photo library"
+tap_text Libraries; sleep 3
+[ -n "$(at_text Favourites)" ] || fail "Libraries again left the photo library"
+tap_text Home; sleep 2; tap_text Libraries; sleep 3
+[ -n "$(at_text Favourites)" ] || fail "coming back to Libraries left the photo library"
 assert_no_crash
 # five across, as after pinching (a pinch can't be made from here)
 adb shell am force-stop "$PKG"

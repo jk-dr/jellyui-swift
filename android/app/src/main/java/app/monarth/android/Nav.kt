@@ -55,6 +55,10 @@ object Nav {
     var tab by mutableStateOf(RootTab.home)
     private var libS by mutableStateOf(Lib.entries.firstOrNull { it.name == Prefs.string("nav.lib") } ?: Lib.music)
     var lib: Lib get() = libS; set(v) { libS = v; Prefs.set("nav.lib", v.name) }
+    private var otherS by mutableStateOf(Prefs.string("nav.other")?.takeIf { it.isNotEmpty() })
+    /** the library open in the Libraries tab when it is one with no section of its own (books, home videos…), by id: it is the
+     *  tab's first page like any other library, so tapping Libraries again stays in it */
+    var other: String? get() = otherS; set(v) { otherS = v; Prefs.set("nav.other", v ?: "") }
     val paths: Map<RootTab, SnapshotStateList<Route>> = RootTab.entries.associateWith { mutableStateListOf() }
     val path: SnapshotStateList<Route> get() = paths.getValue(tab)
 
@@ -89,9 +93,9 @@ object Nav {
         if (path.lastOrNull() != r) path.add(r)
     }
     /** open a library in the Libraries tab, at its root */
-    fun root(l: Lib) { lib = l; paths.getValue(RootTab.libraries).clear(); tab = RootTab.libraries }
-    /** a library with no section of its own, opened as a page in the Libraries tab */
-    fun other(id: String) { val p = paths.getValue(RootTab.libraries); p.clear(); p.add(Route.Photos(id)); tab = RootTab.libraries }
+    fun root(l: Lib) { lib = l; other = null; paths.getValue(RootTab.libraries).clear(); tab = RootTab.libraries }
+    /** the same for a library with no section of its own */
+    fun other(id: String) { other = id; paths.getValue(RootTab.libraries).clear(); tab = RootTab.libraries }
     fun back() { if (path.isNotEmpty()) path.removeAt(path.lastIndex) }
     fun select(t: RootTab) { if (t == tab) paths.getValue(t).clear(); tab = t }
 }

@@ -348,11 +348,27 @@ private fun Destination(route: Route) = when (route) {
 /** The Libraries tab: the library last chosen. Each stays mounted once visited, so switching back keeps its place. */
 @Composable
 fun LibraryRoot() {
-    val visited = remember { mutableStateListOf(Nav.lib) }
-    LaunchedEffect(Nav.lib) { if (Nav.lib !in visited) visited += Nav.lib }
+    val open = if (Nav.other == null) Nav.lib else null
+    val visited = remember { mutableStateListOf<Lib>() }
+    LaunchedEffect(open) { if (open != null && open !in visited) visited += open }
+    // the last one with no section of its own is kept too
+    var lastOther by remember { mutableStateOf(Nav.other) }
+    LaunchedEffect(Nav.other) { Nav.other?.let { lastOther = it } }
+    LaunchedEffect(Unit) {
+        // the library left open last time may be gone, or belong to another account
+        val all = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { otherLibraries() }
+        if (all.isNotEmpty() && Nav.other != null && all.none { it.id == Nav.other }) { Nav.other = null; lastOther = null }
+    }
     Box(Modifier.fillMaxSize()) {
-        for (l in Lib.entries) if (l in visited || l == Nav.lib) key(l) {
-            val on = l == Nav.lib
+        (Nav.other ?: lastOther)?.let { id -> key(id) {
+            val on = Nav.other != null
+            // (these pages bring their own room at the top)
+            CompositionLocalProvider(LocalStill provides (LocalStill.current || !on), LocalRootPage provides false) {
+                Box(Modifier.fillMaxSize().layout { m, c -> val p = m.measure(c); layout(p.width, p.height) { if (on) p.place(0, 0) } }) { OtherLibrary(id) }
+            }
+        } }
+        for (l in Lib.entries) if (l in visited || l == open) key(l) {
+            val on = l == open
             CompositionLocalProvider(LocalStill provides (LocalStill.current || !on)) {
                 Box(Modifier.fillMaxSize().layout { m, c -> val p = m.measure(c); layout(p.width, p.height) { if (on) p.place(0, 0) } }) { LibraryPage(l) }
             }
@@ -370,7 +386,7 @@ private fun TabHeader(tab: RootTab) {
     val path = Nav.paths.getValue(tab)
     val last = path.lastOrNull()
     // a library's own page is a place, not a step: no back button
-    val pushed = last != null && last !is Route.Library && !(tab == RootTab.libraries && path.size == 1 && last is Route.Photos) &&
+    val pushed = last != null && last !is Route.Library &&
         !(Insets.rail && tab == RootTab.settings && path.size == 1 && last is Route.SettingsPage) // (its list is beside it)
     val tint = last?.let { Nav.tints[it] }
     Box(Modifier.fillMaxWidth().height(Insets.top + Insets.head).clipToBounds().background(Bg).pointerInput(Unit) { awaitEachGesture { awaitPointerEvent(PointerEventPass.Final).changes.forEach { it.consume() } } }) {
@@ -411,8 +427,7 @@ private fun LibrarySwitcher(tab: RootTab, rail: Boolean = false) {
         if (others.isEmpty()) attempt { Api.views() }?.let { Mem.set("views", it); others = otherLibraries() }
     }
     val path = Nav.paths.getValue(tab)
-    val first = path.firstOrNull()
-    val other = if (tab == RootTab.libraries && first is Route.Photos) others.firstOrNull { it.id == first.id } else null
+    val other = if (tab == RootTab.libraries) others.firstOrNull { it.id == Nav.other } else null
     val lib = if (tab == RootTab.libraries) Nav.lib else (path.lastOrNull { it is Route.Library } as? Route.Library)?.lib
     val home = tab == RootTab.home && lib == null
     Box {
