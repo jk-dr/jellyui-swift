@@ -29,6 +29,11 @@ struct MarqueeText: View {
     @State private var box: CGFloat = 0
     @State private var w: CGFloat = 0
     @State private var x: CGFloat = 0
+    /// a new one for every slide: what is left of the last (the app was left in the middle of it) isn't added to it.
+    /// It was: the line stood too far right after coming back, mostly empty, and rushed in
+    @State private var slide = 0
+    /// set by the system when a slide has really ended, however long the app was away during it
+    private final class Ended { var yes = false }
     private let HOLD = 3.0, SPEED: CGFloat = 38, GAPX: CGFloat = 36
 
     @ViewBuilder private var line: some View {
@@ -36,6 +41,11 @@ struct MarqueeText: View {
         // (a new name is a new view, at its full width at once: the old one's width grew into it, cutting it short on the way)
         Group { if bold > 0 { t.heavy(bold).accessibilityElement(children: .ignore).accessibilityLabel(text) } else { t } }
             .id(text).transition(.identity)
+    }
+
+    private func reset() {
+        var t = Transaction(); t.disablesAnimations = true
+        withTransaction(t) { x = 0; slide += 1 }
     }
 
     var body: some View {
@@ -48,16 +58,18 @@ struct MarqueeText: View {
                 HStack(spacing: GAPX) {
                     line.fixedSize()
                     line.fixedSize()
-                }.offset(x: x).frame(width: box, alignment: .leading)
+                }.offset(x: x).id(slide).transition(.identity).frame(width: box, alignment: .leading)
                 .task(id: "\(text)|\(d)|\(hidden || still)") {
-                    if hidden || still { var t = Transaction(); t.disablesAnimations = true; withTransaction(t) { x = 0 }; return }
+                    if hidden || still { reset(); return }
                     while !Task.isCancelled {
-                        var t = Transaction(); t.disablesAnimations = true
-                        withTransaction(t) { x = 0 }
+                        reset()
                         try? await Task.sleep(nanoseconds: UInt64(HOLD * 1e9))
+                        await Front.wait()
                         if Task.isCancelled { return }
-                        withAnimation(.linear(duration: cruise)) { x = -d }
+                        let end = Ended()
+                        withAnimation(.linear(duration: cruise)) { x = -d } completion: { end.yes = true }
                         try? await Task.sleep(nanoseconds: UInt64(cruise * 1e9))
+                        while !end.yes, !Task.isCancelled { try? await Task.sleep(nanoseconds: 50_000_000) }
                         await Front.wait()
                     }
                 }
