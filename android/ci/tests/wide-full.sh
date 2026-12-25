@@ -8,7 +8,7 @@ fresh
 . "$(dirname "$0")/../wide.sh"
 # (Android gives the screen's contents only while nothing moves: the song is paused to find a button by its name, then goes on)
 press() { key MEDIA_PAUSE; sleep 2; tap_text "$1"; sleep 1; key MEDIA_PLAY; sleep 2; }
-paused_see() { key MEDIA_PAUSE; sleep 2; see "$1"; key MEDIA_PLAY; sleep 1; }
+paused_see() { key MEDIA_PAUSE; sleep 2; see "$1" 25; key MEDIA_PLAY; sleep 1; }
 # whole NAME...: these are on screen, not cut off by its edge
 whole() {
   local b h
