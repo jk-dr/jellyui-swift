@@ -13,7 +13,7 @@ typealias Rgb = (Double, Double, Double)
 struct Ink: Equatable {
     var r: Double, g: Double, b: Double
     var a: Double
-    /// how bright the words not yet sung are: 0.3, more on a vivid cover, where faint text sinks into the colour
+    /// how bright the words not yet sung are, next to the sung ones: set by `CoverInk.fit` for the backdrop they are on
     var dim = 0.3
     static let white = Ink(r: 240, g: 240, b: 240, a: 0.95)
     func color(_ k: Double = 1) -> Color { Color(red: r / 255, green: g / 255, blue: b / 255).opacity(a * k) }
@@ -24,7 +24,7 @@ struct CoverLook: Equatable {
     var ink: Ink = .white
     var top: Rgb = (38, 38, 42)
     var bottom: Rgb = (38, 38, 42)
-    static let monarth = CoverLook(ink: .white, top: (46, 13, 18), bottom: (40, 11, 15))
+    static let monarth = CoverLook(ink: CoverInk.fit(.white, on: Lava.monarth), top: (46, 13, 18), bottom: (40, 11, 15))
     static func == (a: CoverLook, b: CoverLook) -> Bool { a.ink == b.ink && a.top == b.top && a.bottom == b.bottom }
 }
 
@@ -36,8 +36,8 @@ extension EnvironmentValues {
 @MainActor
 enum CoverInk {
     private static func luma(_ c: Rgb) -> Double { 0.299 * c.0 + 0.587 * c.1 + 0.114 * c.2 }
-    private static func lin(_ v: Double) -> Double { let s = v / 255; return s <= 0.03928 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4) }
-    private static func relLum(_ c: Rgb) -> Double { 0.2126 * lin(c.0) + 0.7152 * lin(c.1) + 0.0722 * lin(c.2) }
+    nonisolated private static func lin(_ v: Double) -> Double { let s = v / 255; return s <= 0.03928 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4) }
+    nonisolated private static func relLum(_ c: Rgb) -> Double { 0.2126 * lin(c.0) + 0.7152 * lin(c.1) + 0.0722 * lin(c.2) }
     private static func contrast(_ a: Double, _ b: Double) -> Double { (max(a, b) + 0.05) / (min(a, b) + 0.05) }
 
     private static func hueOf(_ c: Rgb) -> Double {
@@ -109,7 +109,38 @@ enum CoverInk {
                 ink = ((ink.0 + (to - ink.0) * 0.3).rounded(), (ink.1 + (to - ink.1) * 0.3).rounded(), (ink.2 + (to - ink.2) * 0.3).rounded())
             }
         }
-        return Ink(r: ink.0, g: ink.1, b: ink.2, a: (a * 1000).rounded() / 1000, dim: 0.3 + 0.17 * vivid)
+        return Ink(r: ink.0, g: ink.1, b: ink.2, a: (a * 1000).rounded() / 1000)
+    }
+
+    /// The ink made to suit the backdrop it is really on (`palette`: the lamp's colours). The sung words stand about as far from the
+    /// unsung ones on every cover: with one fixed strength they were 2 times as bright on a glowing orange and 7 times on black.
+    nonisolated static func fit(_ ink: Ink, on palette: [Float]) -> Ink {
+        guard palette.count >= (Lava.count + 1) * 3 else { return ink }
+        // the lamp's usual brightness behind the lyrics: its shapes', by their size, with the darker liquid between them
+        let size = [0.182, 0.150, 0.126, 0.168, 0.112, 0.080, 0.066, 0.090, 0.062, 0.074]
+        var sum: Rgb = (0, 0, 0), light = 0.0, all = 0.0
+        for i in 0..<Lava.count {
+            let c: Rgb = (Double(palette[3 + i * 3]) * 255, Double(palette[4 + i * 3]) * 255, Double(palette[5 + i * 3]) * 255), k = size[i % size.count]
+            light += relLum(c) * k; all += k
+            sum = (sum.0 + c.0 * k, sum.1 + c.1 * k, sum.2 + c.2 * k)
+        }
+        light = light / all * 0.62
+        // one colour of that brightness stands for the whole backdrop
+        let mean: Rgb = (sum.0 / all, sum.1 / all, sum.2 / all), k = pow(light / max(0.0005, relLum(mean)), 1 / 2.2)
+        let bg: Rgb = (min(255, mean.0 * k), min(255, mean.1 * k), min(255, mean.2 * k)), bgL = relLum(bg) + 0.05
+        var o = ink
+        func seen(_ a: Double) -> Double { relLum((o.r * a + bg.0 * (1 - a), o.g * a + bg.1 * (1 - a), o.b * a + bg.2 * (1 - a))) + 0.05 }
+        // the sung words first: clear of the backdrop themselves
+        for _ in 0..<12 where seen(o.a) / bgL < 7.5 {
+            if o.a < 1 { o.a = min(1, o.a + 0.08) } else { o.r += (255 - o.r) * 0.3; o.g += (255 - o.g) * 0.3; o.b += (255 - o.b) * 0.3 }
+        }
+        let sung = seen(o.a), clear = sung / bgL
+        // then the unsung ones, that much fainter (a little more on a dark backdrop, which has the room), but never lost in it
+        let want = max(sung / (3.9 * pow(max(1, clear / 7.5), 0.2)), bgL * 1.75)
+        var lo = 0.1, hi = 0.8
+        for _ in 0..<12 { let m = (lo + hi) / 2; if seen(o.a * m) < want { lo = m } else { hi = m } }
+        o.dim = lo
+        return o
     }
 
     /// The fade's alpha at each stop (top fade from the top edge down; the bottom one is the mirror image).
@@ -135,7 +166,9 @@ enum CoverInk {
             return true
         }
         guard ok else { return nil }
-        let look = CoverLook(ink: inkFor(dominant(px, N, 0, N)), top: edgeColour(px, N, 0, 10), bottom: edgeColour(px, N, N - 10, N))
+        var ink = inkFor(dominant(px, N, 0, N))
+        if let cells = await CoverColours.load(u) { ink = fit(ink, on: Lava.palette(cells)) }
+        let look = CoverLook(ink: ink, top: edgeColour(px, N, 0, 10), bottom: edgeColour(px, N, N - 10, N))
         looks[u] = look
         if looks.count > 20, let k = looks.keys.first(where: { $0 != u }) { looks[k] = nil }
         return look
