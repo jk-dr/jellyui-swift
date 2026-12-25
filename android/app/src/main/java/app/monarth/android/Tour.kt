@@ -7,7 +7,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
 
-/** Debug builds only: signs in and opens one screen from launch extras (route, server, user, pass), for the GitHub tests. */
+/** Debug and smoothness-test builds only: signs in and opens one screen from launch extras (route, server, user, pass), for the GitHub tests. */
 object Tour {
     private var route: String? = null
     private var server: String? = null
@@ -28,21 +28,21 @@ object Tour {
     var fold: String? = null; private set
 
     fun read(i: Intent) {
-        if (!BuildConfig.DEBUG) return
+        if (!BuildConfig.DOORS) return
         plainGlass = i.hasExtra("plain"); fold = i.getStringExtra("fold")
         route = i.getStringExtra("route"); server = i.getStringExtra("server"); user = i.getStringExtra("user") ?: ""; pass = i.getStringExtra("pass") ?: ""
         songs = i.getStringExtra("songs")?.split(",") ?: emptyList(); more = i.getStringExtra("more"); seek = i.getStringExtra("seek")?.toDoubleOrNull() ?: 0.0; show = i.getStringExtra("show")
     }
     suspend fun signIn() {
         val s = server
-        if (!BuildConfig.DEBUG || Session.isSignedIn || s.isNullOrEmpty()) return
+        if (!BuildConfig.DOORS || Session.isSignedIn || s.isNullOrEmpty()) return
         attempt { Api.login(s, user, pass) } ?: DebugLog.log("tour", "sign-in failed")
     }
     private suspend fun first(kind: String) = attempt { Api.items(mapOf("IncludeItemTypes" to kind, "Recursive" to true, "SortBy" to "SortName", "Limit" to 1)) }?.firstOrNull()
 
     suspend fun apply() {
         val r = route ?: return
-        if (!BuildConfig.DEBUG) return
+        if (!BuildConfig.DOORS) return
         route = null
         delay(800)
         DebugLog.log("tour", r)

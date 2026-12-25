@@ -410,7 +410,7 @@ fun NowPlaying() = BoxWithConstraints(Modifier.fillMaxSize()) {
     DisposableEffect(awake) { view.keepScreenOn = awake; onDispose { view.keepScreenOn = false } }
     val haptic = LocalHapticFeedback.current
     LaunchedEffect(st.held) { if (st.held) haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) }
-    if (BuildConfig.DEBUG) LaunchedEffect(Unit) { while (true) { if (Tour.openQueue) { Tour.openQueue = false; st.openQueue() }; delay(200) } }
+    if (BuildConfig.DOORS) LaunchedEffect(Unit) { while (true) { if (Tour.openQueue) { Tour.openQueue = false; st.openQueue() }; delay(200) } }
 
     // back: the queue first, then the screen
     PredictiveBackHandler(!st.leaving) { p ->

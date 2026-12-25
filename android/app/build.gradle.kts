@@ -21,6 +21,7 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "1.0.0"
+        buildConfigField("boolean", "DOORS", "false") // the tests' own ways in (Tour)
     }
     signingConfigs {
         if (signing.containsKey("storeFile")) create("own") {
@@ -31,12 +32,19 @@ android {
         }
     }
     buildTypes {
-        debug { applicationIdSuffix = ".debug" }
+        debug { applicationIdSuffix = ".debug"; buildConfigField("boolean", "DOORS", "true") }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.findByName("own") ?: signingConfigs.getByName("debug")
+        }
+        // the app as people get it, but one the smoothness test (:perf) can open on a screen and sign in
+        create("perf") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".perf"
+            buildConfigField("boolean", "DOORS", "true")
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
     buildFeatures { compose = true; buildConfig = true }

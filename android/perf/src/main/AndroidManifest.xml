@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <queries><package android:name="app.monarth.android.perf" /></queries>
+    <!-- it tests itself, so that the pretend server's work is not done inside Monarth's own process -->
+    <instrumentation android:name="androidx.test.runner.AndroidJUnitRunner" android:targetPackage="app.monarth.perftest" />
+    <application android:label="Monarth smoothness test" android:usesCleartextTraffic="true"><uses-library android:name="android.test.runner" android:required="false" /></application>
+</manifest>

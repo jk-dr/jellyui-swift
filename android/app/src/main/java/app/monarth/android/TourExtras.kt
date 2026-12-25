@@ -10,11 +10,11 @@ import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resumeWithException
 
-/** Debug builds only: the test routes of the extras (car, cast). */
+/** Debug and smoothness-test builds only: the test routes of the extras (car, cast). */
 @OptIn(UnstableApi::class)
 object TourExtras {
     suspend fun apply(r: String): Boolean {
-        if (!BuildConfig.DEBUG) return false
+        if (!BuildConfig.DOORS) return false
         when (r) { "car" -> car(); "cast" -> cast(); else -> return false }
         return true
     }

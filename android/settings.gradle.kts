@@ -5,3 +5,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "Monarth"
 include(":app")
+include(":perf") // the smoothness test for real phones
