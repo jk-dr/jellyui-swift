@@ -186,6 +186,22 @@ extension Notification.Name {
     static let lyricsChanged = Notification.Name("lyricsChanged")
 }
 
+/// Whether a song has lyrics, as the server says it: on the song itself (`HasLyrics`), then in its live messages.
+enum LyricsKnown {
+    private static let lock = NSLock()
+    private static var told: [String: Bool] = [:]
+    private static var fresh: Set<String> = []
+
+    static func tell(_ id: String, _ has: Bool) { lock.withLock { told[Scores.norm(id)] = has } }
+    /// filed during this run: its "false" can still mean "being looked up", until a live message settles it
+    static func filing(_ id: String) { _ = lock.withLock { fresh.insert(Scores.norm(id)) } }
+    /// Nothing to show and nothing on its way: no request, no "Loading lyrics".
+    static func none(_ it: Item) -> Bool {
+        let id = Scores.norm(it.id)
+        return lock.withLock { if let t = told[id] { return !t }; return it.hasLyrics == false && !fresh.contains(id) }
+    }
+}
+
 actor LyricsStore {
     static let shared = LyricsStore()
     private var done: [String: [LyricLine]] = [:]
@@ -206,8 +222,19 @@ actor LyricsStore {
         return await load(it)
     }
 
+    /// The server said it live: a song's lyrics are there or changed (asked for again), or there are none.
+    func told(_ id: String, _ has: Bool) async {
+        none[id] = nil; checked[id] = nil
+        if has { return }
+        done[id] = nil
+        LyricsDisk.remove(id)
+        await MainActor.run { LyricsMemo.map[id] = [] }
+    }
+
     func load(_ it: Item) async -> [LyricLine]? {
         if let c = done[it.id] { recheck(it); return c }
+        // (one with lyrics kept on the phone still shows them, and asks: the song in hand may be an old copy)
+        if LyricsKnown.none(it), LyricsDisk.read(it.id) == nil { return nil }
         if let at = none[it.id], Date().timeIntervalSince(at) < 1800 { return nil }
         failures[it.id] = nil
         if let t = running[it.id] { return await t.value }
@@ -567,21 +594,22 @@ final class LiveSocket {
     }
 
     private func handle(_ text: String) {
-        struct Msg: Decodable { var type: String?; var id: String?; var MessageType: String? }
+        struct Msg: Decodable { var type: String?; var id: String?; var MessageType: String?; var hasLyrics: Bool? }
         guard let m = try? JSONDecoder().decode(Msg.self, from: Data(text.utf8)) else { return }
         // Jellyfin answers a WebSocket on any path with its own socket (it starts with ForceKeepAlive): this server has no
         // Monarth live connection yet, so it is left alone until the app is next opened
         if m.MessageType != nil, !connected { DebugLog.log("live", "jellyfin's socket, not monarth's: off"); close(); off = true; return }
-        if m.type == "hello" { connected = true; backoff = 2; DebugLog.log("live", "connected"); DebugLog.flush(); return }
+        if m.type == "hello" { connected = true; backoff = 2; DebugLog.log("live", "connected"); DebugLog.flush(); PlayerModel.shared.recheckNoLyrics(); return }
         DebugLog.log("live", "\(m.type ?? "?") \(m.id ?? "")") // Monarth's own: from here the polling is only a fallback
         guard connected, let raw = m.id else { return }
         // the app's ids are the server's 32 hex characters; with or without dashes
         let id = raw.replacingOccurrences(of: "-", with: "").lowercased()
         switch m.type {
-        case "lyricsReady", "lyricsChanged":
-            NotificationCenter.default.post(name: .lyricsChanged, object: PlayerModel.shared.current.map { Scores.norm($0.id) == Scores.norm(id) ? $0.id : id } ?? id)
+        case "lyricsReady", "lyricsChanged", "lyricsNone":
+            PlayerModel.shared.lyricsTold(id, m.hasLyrics ?? (m.type != "lyricsNone"))
         case "songSaved":
             PlayerModel.shared.serverSaved(id)
+            if m.hasLyrics == true { PlayerModel.shared.lyricsTold(id, true) } // (false: they are still being looked up)
         default: break
         }
     }

@@ -397,6 +397,8 @@ struct NowPlaying: View {
             LyricsMemo.map[c.id] = m // (read from the phone's copy when not in memory yet: the first open after launch)
             _lines = State(initialValue: m); _loading = State(initialValue: false); _lyricsFor = State(initialValue: c.id)
             _early = State(initialValue: true) // the column is there from the first frame, so it slides up with the sheet (and down with it on closing)
+        } else if let c = PlayerModel.shared.current, LyricsKnown.none(c) {
+            _loading = State(initialValue: false); _lyricsFor = State(initialValue: c.id)
         }
     }
 
@@ -686,6 +688,7 @@ struct NowPlaying: View {
             if let m = LyricsMemo.map[c.id] ?? LyricsStore.savedLines(c), !m.isEmpty || !pm.isNewToServer(c.id) {
                 LyricsMemo.map[c.id] = m
                 lines = m; loading = false; after = on && !m.isEmpty
+            } else if LyricsKnown.none(c) { lines = []; loading = false; after = false
             } else { lines = []; loading = true }
             lyricsFor = c.id
             // a cover held while its song ends is let go of
@@ -704,8 +707,10 @@ struct NowPlaying: View {
             Task {
                 let r = lines.isEmpty ? await LyricsStore.shared.loadFresh(c) : await LyricsStore.shared.load(c)
                 guard pm.current?.id == id else { return }
-                if r == nil && loading { return } // still waiting for a new song's lyrics: the wait below goes on
-                lines = r ?? []; loading = false; lyricsFor = id
+                if r == nil && loading && !LyricsKnown.none(c) { return } // still waiting for a new song's lyrics: the wait below goes on
+                // (from no lyrics to lyrics or back, the cover moves to its other place)
+                withAnimation(lines.isEmpty == (r ?? []).isEmpty ? nil : Self.swap) { lines = r ?? []; loading = false }
+                lyricsFor = id
             }
         }
         .task(id: cover) {
@@ -723,6 +728,8 @@ struct NowPlaying: View {
         // lines loaded ahead (the next song's always are) go up at once; otherwise the last song's go and the new ones load
         // (a new song's remembered "none" isn't trusted: its lyrics may be on their way)
         if let it, let m = LyricsMemo.map[it.id], !m.isEmpty || !pm.isNewToServer(it.id) { lines = m; loading = false; lyricsFor = it.id; return }
+        // a song the server says has no lyrics: straight to its cover, nothing asked
+        if let it, LyricsKnown.none(it), LyricsStore.savedLines(it) == nil { lines = []; loading = false; lyricsOffline = false; lyricsFor = it.id; return }
         lines = []; loading = true; lyricsFor = it?.id
         guard let it else { loading = false; return }
         // an answer for a song that is no longer the current one must not overwrite the new song's lyrics
@@ -739,7 +746,7 @@ struct NowPlaying: View {
         // usually means "not yet". Asked again every 3 s for 90 s, "Loading lyrics" up meanwhile.
         if r == nil, pm.isNewToServer(it.id) {
             let until = Date().addingTimeInterval(90)
-            while r == nil, Date() < until {
+            while r == nil, Date() < until, !LyricsKnown.none(it) {
                 // the live connection says when they are ready: then this is only a slow fallback
                 try? await Task.sleep(nanoseconds: LiveSocket.shared.connected ? 10_000_000_000 : 3_000_000_000)
                 if Task.isCancelled || it.id != pm.current?.id { return }
