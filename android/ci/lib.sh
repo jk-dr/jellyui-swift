@@ -72,7 +72,7 @@ for n in re.findall(r"<node [^>]*>", sys.stdin.read()):
 # (Android gives no screen contents while something on it never stops moving: use tap X Y there.)
 tap_text() {
   local at
-  for _ in 1 2 3 4 5; do
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
     at=$(at_text "$1")
     # shellcheck disable=SC2086
     if [ -n "$at" ]; then tap $at; return; fi

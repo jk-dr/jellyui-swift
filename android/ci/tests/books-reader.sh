@@ -22,13 +22,13 @@ tap 540 1200; sleep 1
 tap_text "Contents, bookmarks and highlights"; sleep 1; tap_text Bookmarks; sleep 1; shot bookmarks
 tap_text Highlights; sleep 1; see "Hold a word"; shot no-highlights
 key BACK; sleep 1; tap 540 1200; sleep 1
-# (the bar over the words is Android's own window: its button is tapped by place, which is first or, after Define, second)
+# (the bar over the words is Android's own window: its button is tapped by place, second after Android's own Define, or first. Tried second first: that is Copy when there is no Define, which does no harm)
 n=$(count 'book.*marks 1')
-for x in 160 400; do
-  hold 400 1000 900; sleep 3; shot picked-out-$x
+try=0
+for x in 400 400 160; do
+  try=$((try + 1)); hold 400 1000 900; sleep 3; shot picked-out-$try
   tap $x 885; sleep 4
   [ "$(count 'book.*marks 1')" -le "$n" ] || break
-  key BACK; sleep 1
 done
 wait_more 'book.*marks 1' "$n" 5; sleep 1; shot highlighted
 tap 540 1900; sleep 1; shot bars
