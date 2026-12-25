@@ -34,6 +34,7 @@ from data import KIND, SEC, iso, mk, num  # noqa: E402
 SWITCHES = {
     "latency": 0,          # ms added to every answer
     "imageLatency": 0,     # ms added to every picture
+    "slowFind": 0,         # seconds the library search takes to answer
     "down": False,         # every connection is dropped without an answer (as if the server were gone)
     "audioBps": 0,         # most bytes a second for songs, 0: no limit
     "videoBps": 0,         # the same for films
@@ -1286,6 +1287,7 @@ def _(h, i):
 
 @on("/JellyUI/Find")
 def _(h):
+    time.sleep(float(S.sw["slowFind"]))
     out = []
     for text in (h.q.get("q"), h.q.get("alt")):
         w = loose(text).split()

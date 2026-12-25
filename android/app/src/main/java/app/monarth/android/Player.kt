@@ -679,8 +679,8 @@ object PlayerModel {
         // the phone's own sound output, not the song
         val output = e != null && e.errorCode in 5000..5999
         if (t.file != null && !output) {
-            // a saved copy that will not play is forgotten, and not saved again
-            SongCache.drop(it.id, unplayable = true)
+            // a saved copy that will not play is forgotten, and not saved again (one that is only gone, cleared to make room, may be)
+            SongCache.drop(it.id, unplayable = t.file.exists())
             load(autoplay = wantsPlay, at = at)
             return
         }

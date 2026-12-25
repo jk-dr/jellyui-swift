@@ -100,6 +100,18 @@ private data class Results(val movies: List<Item> = emptyList(), val shows: List
     val total: Int get() = movies.size + shows.size + artists.size + albums.size + songs.size + playlists.size + books.size
 }
 
+/** these, in their places, with the others behind them */
+private fun Results.joined(o: Results): Results {
+    fun both(a: List<Item>, b: List<Item>) = (a + b).distinctBy { it.id }
+    return Results(both(movies, o.movies), both(shows, o.shows), both(artists, o.artists), both(albums, o.albums), both(songs, o.songs), both(playlists, o.playlists), both(books, o.books))
+}
+/** the ones that have every word of `term` too */
+private fun Results.fitting(term: String): Results {
+    fun f(l: List<Item>): List<Item> = if (l.isEmpty()) l else nearest(l, term).first
+    return Results(f(movies), f(shows), f(artists), f(albums), f(songs), f(playlists), f(books))
+}
+private val Results.kinds: List<String> get() = listOf("movies" to movies, "shows" to shows, "books" to books, "music" to songs, "artists" to artists, "albums" to albums, "playlists" to playlists).filter { it.second.isNotEmpty() }.map { it.first }
+
 /** what a cloud tile found past the library for `term`: `pool` was fetched, `shown` of it is in the row */
 private data class Disc<T>(val term: String = "", val pool: List<T> = emptyList(), val shown: Int = 0, val page: Int = 0, val busy: Boolean = false, val done: Boolean = false) {
     val visible: List<T> get() = pool.take(shown)
@@ -155,6 +167,8 @@ private fun recentSub(it: Item) = when (it.type) { "Movie" -> "Movie" + yr(it); 
 fun SearchScreen() {
     var q by remember { mutableStateOf("") }
     var res by remember { mutableStateOf(Results()) }
+    /** the kinds with a row of finds, from the top */
+    var order by remember { mutableStateOf<List<String>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var dym by remember { mutableStateOf("") }
@@ -175,8 +189,11 @@ fun SearchScreen() {
     LaunchedEffect(term, offline) {
         if (term.isEmpty()) { res = Results(); loading = false; dym = ""; error = ""; return@LaunchedEffect }
         // what is saved on this phone shows at once, before the server answers (on slow Wi-Fi that can take a while)
-        val mine = withContext(Dispatchers.Default) { localHits(term) }
+        // with what the last words found that still fits: typing on doesn't empty the page and fill it again
+        val was = res
+        val mine = withContext(Dispatchers.Default) { localHits(term).let { m -> if (offline) m else m.joined(was.fitting(term)) } }
         res = mine; error = ""; dym = ""
+        order = mine.kinds
         if (offline) { loading = false; return@LaunchedEffect }
         loading = true
         delay(250)
@@ -189,9 +206,10 @@ fun SearchScreen() {
             // (nothing at all: asked once more, to say what went wrong)
             val r = (found ?: if (books.isEmpty()) Api.get<ItemsResult>("/JellyUI/Find", ask) else ItemsResult()).items.filter { !it.isVirtual }.distinctBy { it.id }
             fun by(t: String) = r.filter { it.type == t }
-            // the server's results, with anything saved here that it left out still in front
-            fun keep(local: List<Item>, server: List<Item>): List<Item> { val ids = server.mapTo(HashSet()) { it.id }; return local.filter { it.id !in ids } + server }
-            res = Results(keep(mine.movies, by("Movie")), by("Series"), by("MusicArtist"), by("MusicAlbum"), keep(mine.songs, by("Audio")), by("Playlist"), keep(mine.books, books))
+            // what is showing stays exactly where it is: the server's other finds go in behind it, and rows it adds go under the ones there
+            val all = mine.joined(Results(by("Movie"), by("Series"), by("MusicArtist"), by("MusicAlbum"), by("Audio"), by("Playlist"), books))
+            order = order + (all.kinds - order.toSet())
+            res = all
             if (res.total == 0) dym = attempt { Api.get<SuggestAnswer>("/JellyUI/Suggest", mapOf("q" to term), quiet = true) }?.suggestion ?: ""
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { if (res.total == 0) error = if (e is java.io.IOException) "The server can’t be reached" else e.message ?: "Something went wrong" }
@@ -287,9 +305,10 @@ fun SearchScreen() {
                 val act = { it: Item, b: ZoomBox -> tapped(it, b, false) }
                 fun grid(t: String) = room?.let { Grid(it, t in whole.split('|')) { whole += "|$t" } }
                 fun <T> cur(d: Disc<T>) = if (d.term == term) d else Disc()
-                fun <T> cloud(d: Disc<T>, f: () -> Unit) = if (offline) null else cur(d).let { Cloud(it.busy, it.done, it.shown, f) }
+                // (not before the server has answered: they would be pushed along by what it finds)
+                fun <T> cloud(d: Disc<T>, f: () -> Unit) = if (offline || loading && d.term != term) null else cur(d).let { Cloud(it.busy, it.done, it.shown, f) }
                 val pick = { r: Route, c: Card, b: ZoomBox -> remember(); focus.clearFocus(); Nav.open(r, c.title, c.img, b) }
-                for (key in rows.filter { it.second.isNotEmpty() }.map { it.first } + rows.filter { it.second.isEmpty() }.map { it.first }) when (key) {
+                for (key in order + (rows.map { it.first } - order.toSet())) when (key) {
                     "movies" -> carousel("Movies", res.movies, Shape.poster, term, cur(dMovies).visible, cloud(dMovies, tapFilms), pick = pick, sub = { "Movie" + yr(it) }, grid = grid("Movies"), tap = act)
                     "shows" -> carousel("TV Shows", res.shows, Shape.poster, term, cur(dShows).visible, cloud(dShows, tapShows), pick = pick, sub = { "Show" + yr(it) }, grid = grid("TV Shows"), tap = act)
                     "music" -> carousel("Music", (songs + cur(dMusic).visible).distinctBy { it.id }, Shape.square, term, cloud = cloud(dMusic, tapMusic), sub = ::songSub, grid = grid("Music"), tap = act)
@@ -415,7 +434,7 @@ private fun LazyListScope.carousel(title: String, items: List<Item>, shape: Shap
 
 /** the results with every word typed in their name or artist, and the looser ones */
 private fun nearest(l: List<Item>, term: String): Pair<List<Item>, List<Item>> { val words = looseText(term).split(' ').filter { it.isNotEmpty() }
-    return l.partition { val hay = looseText(listOf(it.title, it.artistLine, it.albumArtist ?: "", it.seriesName ?: "", if (it.type == "Book") bookAuthor(it) ?: "" else "").joinToString(" ")); words.all { w -> w in hay } } }
+    return l.partition { val hay = looseText(listOf(it.title, it.artistLine, it.album ?: "", it.albumArtist ?: "", it.seriesName ?: "", if (it.type == "Book") bookAuthor(it) ?: "" else "").joinToString(" ")); words.all { w -> w in hay } } }
 
 private class Grid(val room: Dp, val whole: Boolean, val all: () -> Unit)
 
