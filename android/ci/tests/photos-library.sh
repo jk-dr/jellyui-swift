@@ -29,7 +29,7 @@ tap_text Libraries; sleep 3; shot libraries-again
 [ -n "$(at_text Favourites)" ] || fail "Libraries in a folder didn't go to the photo library"
 tap_text Libraries; sleep 3
 [ -n "$(at_text Favourites)" ] || fail "Libraries again left the photo library"
-tap_text Home; sleep 2; tap_text Libraries; sleep 3
+tap_text Search; sleep 2; tap_text Libraries; sleep 3   # (Home has a heading called Libraries too)
 [ -n "$(at_text Favourites)" ] || fail "coming back to Libraries left the photo library"
 assert_no_crash
 # five across, as after pinching (a pinch can't be made from here)

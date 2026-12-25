@@ -112,13 +112,23 @@ class LyricsTest {
     @Test fun inks() {
         fun ink(r: Int, g: Int, b: Int) = CoverInk.inkFor(Rgb(r.toDouble(), g.toDouble(), b.toDouble())).let { listOf(it.c.r, it.c.g, it.c.b, it.a, it.dim) }
         fun same(want: List<Double>, got: List<Double>) = want.zip(got).forEach { (a, b) -> assertEquals(a, b, 1e-6) }
-        same(listOf(204.0, 247.0, 247.0, 0.836, 0.4511111111), ink(200, 30, 30))
+        same(listOf(204.0, 247.0, 247.0, 0.836, 0.3), ink(200, 30, 30))
         same(listOf(255.0, 255.0, 255.0, 0.647, 0.3), ink(120, 120, 125))
         same(listOf(255.0, 255.0, 255.0, 1.0, 0.3), ink(240, 240, 240))
-        same(listOf(243.0, 246.0, 252.0, 1.0, 0.4511111111), ink(230, 180, 60))
+        same(listOf(243.0, 246.0, 252.0, 1.0, 0.3), ink(230, 180, 60))
         same(listOf(244.0, 233.0, 206.0, 0.844, 0.3), ink(20, 40, 90))
         same(listOf(255.0, 255.0, 255.0, 0.961, 0.3), ink(10, 10, 10))
         same(listOf(220.0, 200.0, 216.0, 1.0, 0.3), ink(90, 140, 100))
+    }
+
+    /** the same strengths as on the iPhone: an orange cover, a black one, a pale one */
+    @Test fun inksFitTheirBackdrop() {
+        fun on(r: Float, g: Float, b: Float) = CoverInk.fit(Ink(Rgb(204.0, 247.0, 247.0), 0.7), Lava.palette(FloatArray(108) { listOf(r, g, b)[it % 3] })).let { listOf(it.c.r, it.c.g, it.c.b, it.a, it.dim) }
+        fun same(want: List<Double>, got: List<Double>) = want.zip(got).forEach { (a, b) -> assertEquals(a, b, 2e-3) }
+        same(listOf(204.0, 247.0, 247.0, 1.0, 0.293115234375), on(0.9f, 0.5f, 0.1f))
+        same(listOf(204.0, 247.0, 247.0, 0.7, 0.36420898437500004), on(0.04f, 0.03f, 0.05f))
+        same(listOf(252.05995149, 254.53881592000002, 254.53881592000002, 1.0, 0.24987792968750006), on(0.6f, 0.6f, 0.62f))
+        same(listOf(240.0, 0.95, 0.34199218750000004), CoverLook.monarth.ink.let { listOf(it.c.r, it.a, it.dim) })
     }
 
     @Test fun aPictureShrinksByAverage() {

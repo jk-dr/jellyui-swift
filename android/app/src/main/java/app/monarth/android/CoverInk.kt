@@ -25,7 +25,7 @@ data class Rgb(val r: Double, val g: Double, val b: Double) {
     fun to(o: Rgb, k: Double) = Rgb(r + (o.r - r) * k, g + (o.g - g) * k, b + (o.b - b) * k)
 }
 
-/** `dim`: how bright the words not yet sung are: 0.3, more on a vivid cover, where faint text sinks into the colour */
+/** `dim`: how bright the words not yet sung are, next to the sung ones: set by `CoverInk.fit` for the backdrop they are on */
 @Immutable
 data class Ink(val c: Rgb, val a: Double, val dim: Double = 0.3) {
     fun color(k: Double = 1.0): Color = c.color(1.0, (a * k).toFloat())
@@ -37,7 +37,7 @@ data class Ink(val c: Rgb, val a: Double, val dim: Double = 0.3) {
 @Immutable
 data class CoverLook(val ink: Ink = Ink.white, val top: Rgb = Rgb(38.0, 38.0, 42.0), val bottom: Rgb = Rgb(38.0, 38.0, 42.0)) {
     fun to(o: CoverLook, k: Double) = if (k >= 1) o else CoverLook(ink.to(o.ink, k), top.to(o.top, k), bottom.to(o.bottom, k))
-    companion object { val monarth = CoverLook(Ink.white, Rgb(46.0, 13.0, 18.0), Rgb(40.0, 11.0, 15.0)) }
+    companion object { val monarth by lazy { CoverLook(CoverInk.fit(Ink.white, Lava.monarth), Rgb(46.0, 13.0, 18.0), Rgb(40.0, 11.0, 15.0)) } }
 }
 
 val LocalInk = compositionLocalOf { Ink.white }
@@ -152,7 +152,35 @@ object CoverInk {
                 ink = ink.to(Rgb(v, v, v), 0.3).let { Rgb(round(it.r), round(it.g), round(it.b)) }
             }
         }
-        return Ink(ink, round(a * 1000) / 1000, 0.3 + 0.17 * vivid)
+        return Ink(ink, round(a * 1000) / 1000)
+    }
+
+    /** The ink made to suit the backdrop it is really on (`palette`: the lamp's colours). The sung words stand about as far from the
+     *  unsung ones on every cover: with one fixed strength they were 2 times as bright on a glowing orange and 7 times on black. */
+    fun fit(ink: Ink, palette: FloatArray): Ink {
+        val size = doubleArrayOf(0.182, 0.150, 0.126, 0.168, 0.112, 0.080, 0.066, 0.090, 0.062, 0.074)
+        val n = palette.size / 3 - 1; if (n < 1) return ink
+        // the lamp's usual brightness behind the lyrics: its shapes', by their size, with the darker liquid between them
+        var sum = Rgb(0.0, 0.0, 0.0); var light = 0.0; var all = 0.0
+        for (i in 0 until n) {
+            val c = Rgb(palette[3 + i * 3] * 255.0, palette[4 + i * 3] * 255.0, palette[5 + i * 3] * 255.0); val k = size[i % size.size]
+            light += relLum(c) * k; all += k
+            sum = Rgb(sum.r + c.r * k, sum.g + c.g * k, sum.b + c.b * k)
+        }
+        light = light / all * 0.62
+        // one colour of that brightness stands for the whole backdrop
+        val mean = Rgb(sum.r / all, sum.g / all, sum.b / all); val k = (light / maxOf(0.0005, relLum(mean))).pow(1 / 2.2)
+        val bg = Rgb(minOf(255.0, mean.r * k), minOf(255.0, mean.g * k), minOf(255.0, mean.b * k)); val bgL = relLum(bg) + 0.05
+        var c = ink.c; var a = ink.a
+        fun seen(x: Double) = relLum(bg.to(c, x)) + 0.05
+        // the sung words first: clear of the backdrop themselves
+        for (i in 0 until 12) { if (seen(a) / bgL >= 7.5) break; if (a < 1) a = minOf(1.0, a + 0.08) else c = c.to(Rgb(255.0, 255.0, 255.0), 0.3) }
+        val sung = seen(a)
+        // then the unsung ones, that much fainter (a little more on a dark backdrop, which has the room), but never lost in it
+        val want = maxOf(sung / (3.9 * maxOf(1.0, sung / bgL / 7.5).pow(0.2)), bgL * 1.75)
+        var lo = 0.1; var hi = 0.8
+        repeat(12) { val m = (lo + hi) / 2; if (seen(a * m) < want) lo = m else hi = m }
+        return Ink(c, a, lo)
     }
 
     /** The fade's alpha at each stop (top fade from the top edge down; the bottom one is the mirror image). */
@@ -165,7 +193,7 @@ object CoverInk {
     suspend fun load(u: String): CoverLook? {
         looks[u]?.let { return it }
         val px = cells(u, N) ?: return null
-        val look = CoverLook(inkFor(dominant(px, N, 0, N)), edgeColour(px, N, 0, 10), edgeColour(px, N, N - 10, N))
+        val look = CoverLook(inkFor(dominant(px, N, 0, N)).let { i -> CoverColours.load(u)?.let { fit(i, Lava.palette(it)) } ?: i }, edgeColour(px, N, 0, 10), edgeColour(px, N, N - 10, N))
         looks[u] = look
         if (looks.size > 20) looks.remove(looks.keys.first { it != u })
         return look
