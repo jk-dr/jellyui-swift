@@ -55,6 +55,7 @@ final class Session {
     }
 
     func signOut() {
+        UserDefaults.standard.removeObject(forKey: "nav.other") // (the next account has libraries of its own)
         token = nil
         userId = nil
     }

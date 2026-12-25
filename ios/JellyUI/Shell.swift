@@ -85,6 +85,11 @@ final class Nav {
     var lib: Lib = Lib(rawValue: UserDefaults.standard.string(forKey: "nav.lib") ?? "") ?? .music {
         didSet { UserDefaults.standard.set(lib.rawValue, forKey: "nav.lib") }
     }
+    /// the library open in the Libraries tab when it is one with no section of its own (books, home videos…), by id: it is the
+    /// tab's first page like any other library, so tapping Libraries again stays in it
+    var other: String? = UserDefaults.standard.string(forKey: "nav.other") {
+        didSet { UserDefaults.standard.set(other, forKey: "nav.other") }
+    }
     var paths: [RootTab: [Route]] = [.home: [], .libraries: [], .search: [], .settings: []]
     var play: PlayRequest?
     /// the photo viewer, and the book being read: both over everything, like a film
@@ -132,7 +137,9 @@ final class Nav {
         path.append(r)
     }
     /// open a library in the Libraries tab, at its root
-    func root(_ l: Lib) { FrameMonitor.event("lib", l.rawValue); lib = l; paths[.libraries] = []; tab = .libraries }
+    func root(_ l: Lib) { FrameMonitor.event("lib", l.rawValue); lib = l; other = nil; paths[.libraries] = []; tab = .libraries }
+    /// the same for a library with no section of its own
+    func root(other id: String) { FrameMonitor.event("lib", "other"); other = id; paths[.libraries] = []; tab = .libraries }
     func back() { if !path.isEmpty { path.removeLast() } }
 }
 
@@ -261,8 +268,7 @@ private struct TabHeader: View {
     /// on Home: the library a page was opened from (the last library page in the stack), else Home
     /// the Libraries tab: one of its own sections, or another library (home videos, books…) opened as a page
     private var libPlace: LibrarySwitcher.Place {
-        if let first = nav.paths[.libraries]?.first, case .photos(let id) = first,
-           let v = LibrarySwitcher.others().first(where: { $0.id == id }) { return .other(v.id, v.title) }
+        if let id = nav.other { return .other(id, LibrarySwitcher.others().first { $0.id == id }?.title ?? "Library") }
         return .lib(nav.lib)
     }
     private var homePlace: LibrarySwitcher.Place {
@@ -275,8 +281,6 @@ private struct TabHeader: View {
         let pushed: Bool = {
             guard let last = path.last else { return false }
             if case .library = last { return false }
-            // a library opened from the switcher (home videos, books…) is a place too
-            if tab == .libraries, path.count == 1, case .photos = last { return false }
             return true
         }()
         // fixed over every page: the status bar's band, then MONARTH (with the back button before it on a pushed page),
@@ -382,17 +386,31 @@ private struct Destination: View {
 struct LibraryRoot: View {
     @Environment(Nav.self) private var nav
     @State private var visited: Set<Lib> = []
+    @State private var lastOther: String? // the last one with no section of its own: kept too
 
     var body: some View {
+        let open: Lib? = nav.other == nil ? nav.lib : nil
         ZStack {
             ForEach(Lib.allCases, id: \.self) { l in
-                if visited.contains(l) || nav.lib == l {
-                    Self.page(l).opacity(nav.lib == l ? 1 : 0).allowsHitTesting(nav.lib == l).zIndex(nav.lib == l ? 1 : 0)
+                if visited.contains(l) || open == l {
+                    Self.page(l).opacity(open == l ? 1 : 0).allowsHitTesting(open == l).accessibilityHidden(open != l).zIndex(open == l ? 1 : 0)
                 }
             }
+            if let id = nav.other ?? lastOther {
+                let on = nav.other != nil
+                // (these pages bring their own room at the top)
+                OtherLibrary(id: id).id(id).environment(\.rootPage, false)
+                    .opacity(on ? 1 : 0).allowsHitTesting(on).accessibilityHidden(!on).zIndex(on ? 1 : 0)
+            }
         }
-        .onAppear { visited.insert(nav.lib) }
-        .onChange(of: nav.lib) { _, l in visited.insert(l) }
+        .onAppear {
+            // the library left open last time may be gone, or belong to another account
+            let all = LibrarySwitcher.others()
+            if let o = nav.other, !all.isEmpty, !all.contains(where: { $0.id == o }) { nav.other = nil }
+            if let o = nav.other { lastOther = o } else { visited.insert(nav.lib) }
+        }
+        .onChange(of: open) { _, l in if let l { visited.insert(l) } }
+        .onChange(of: nav.other) { _, o in if let o { lastOther = o } }
     }
 
     @ViewBuilder static func page(_ l: Lib) -> some View {
@@ -519,7 +537,7 @@ struct LibrarySwitcher: View {
     @Environment(Nav.self) private var nav
     @State private var extra: [Item] = LibrarySwitcher.others()
     private var title: String {
-        switch place { case .lib(let l): l.title; case .other(_, let n): n; case .home: "Home" }
+        switch place { case .lib(let l): l.title; case .other(let id, let n): extra.first { $0.id == id }?.title ?? n; case .home: "Home" }
     }
     /// the server's libraries the switcher has no section of its own for (home videos, books, photos…)
     static func others() -> [Item] {
@@ -534,7 +552,7 @@ struct LibrarySwitcher: View {
                 case .home: nav.paths[.home] = []; nav.tab = .home
                 case .lib(let l): nav.root(l)
                 // opened as a page in the Libraries tab, so the tab bar moves there too
-                case .other(let id, _): nav.paths[.libraries] = [.photos(id)]; nav.tab = .libraries
+                case .other(let id, _): nav.root(other: id)
                 }
             })) {
                 Label("Home", systemImage: "house").tag(Place.home)
