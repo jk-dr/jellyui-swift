@@ -280,8 +280,11 @@ private fun QueueRow(song: Item, i: Int, now: Boolean, played: Boolean, carry: C
                         vt.addPosition(c.uptimeMillis, c.position)
                         t = c.position - down.position
                         if (mode == 0 && hypot(t.x, t.y) > slop) {
+                            // a busy phone may hear of the hold and the move after it together: when the finger first left its place tells them apart
+                            val left = c.historical.firstOrNull { (it.position - down.position).getDistance() > slop }?.uptimeMillis ?: c.uptimeMillis
+                            if (left - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis) mode = 2
                             // only a swipe that goes mostly to the right: an up or down drag is left to the list, which scrolls
-                            if (t.x > 0 && t.x > abs(t.y) * 1.3f) mode = 1 else return@awaitEachGesture
+                            else if (t.x > 0 && t.x > abs(t.y) * 1.3f) mode = 1 else return@awaitEachGesture
                         }
                         if (mode == 1) { c.consume(); scope.launch { dx.snapTo(max(0f, t.x)) } }
                         // held, then moved: its menu goes, and it is carried to another place

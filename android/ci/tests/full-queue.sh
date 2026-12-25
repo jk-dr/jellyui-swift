@@ -14,7 +14,7 @@ swipe 200 490 900 490 400; sleep 2                       # song 9 out
 shot one-removed
 hold 400 490 1500; sleep 4                               # (a phone this slow puts the menu up seconds later)
 shot menu
-key BACK; sleep 1
+key BACK; sleep 4                                        # (its menu gone, or that takes the finger)
 finger DOWN 400 490; sleep 4; for y in 520 560 620 680 720; do finger MOVE 400 $y; done; sleep 1
 shot carried
 finger UP 400 720; sleep 2                                # song 3 one row down: 4, 1, 3
