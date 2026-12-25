@@ -31,6 +31,21 @@ class PlayClockTest {
             last = p
         }
     }
+    @Test fun runsSmoothlyWhenReadingsAreRare() {
+        // a reading only every 0.28 s: it moves at every look, evenly, and stays with the song
+        val c = PlayClock(); var last = 0.0
+        for (i in 0..600) {
+            val t = i / 60.0
+            val p = c.read(Math.floor(t / 0.28) * 0.28, (t * 1e9).toLong(), true)
+            if (t > 1) { assertTrue("a step of ${p - last} at $t", p - last in 0.008..0.03); assertTrue("off by ${p - t} at $t", abs(p - t) < 0.05) }
+            last = p
+        }
+    }
+    @Test fun stopsSoonAfterAReadingThatStopsMoving() {
+        val c = PlayClock(); for (i in 0..60) c.read(i / 60.0, i * 16_666_667L, true)
+        for (i in 61..100) assertTrue(c.read(1.0, i * 16_666_667L, true) <= 1.6 + 1e-9)
+        assertEquals(1.0, c.read(1.0, 3_000_000_000, true), 1e-9)
+    }
     @Test fun takesASeekAtOnce() { val c = PlayClock(); c.read(10.0, 0, true); assertEquals(70.0, c.read(70.0, 16_000_000, true), 1e-9); assertEquals(5.0, c.read(5.0, 32_000_000, true), 1e-9) }
     @Test fun doesNotRunAheadOfASongJustStarting() { val c = PlayClock(); for (i in 0..12) assertTrue(c.read(3.0, i * 16_000_000L, true) <= 3.05 + 1e-9) }
     @Test fun stopsWithThePlayer() {

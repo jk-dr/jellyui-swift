@@ -1,5 +1,7 @@
 package app.monarth.android
 
+import kotlinx.coroutines.ensureActive
+import androidx.compose.foundation.systemGestureExclusion
 import android.app.Activity
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
@@ -218,10 +220,18 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
         leaving = true
         PlayerModel.covered = false
         // (outlives this screen: closing half way must not leave it marked open)
-        App.main { withContext(scope.coroutineContext[androidx.compose.runtime.MonotonicFrameClock]!!) { sheet.animateTo(1f, tween(300, easing = CubicBezierEasing(0.4f, 0f, 0.6f, 1f))) }; PlayerModel.showFull = false }
+        // And it always gets there: a last touch of the drag that comes in late takes the sheet over and ends this animation, which left
+        // the screen where it was, half way down and deaf to every touch. So it sets off again, and is gone at the end whatever happens.
+        App.main {
+            try {
+                withContext(scope.coroutineContext[androidx.compose.runtime.MonotonicFrameClock]!!) {
+                    for (go in 1..4) try { sheet.animateTo(1f, tween(300, easing = CubicBezierEasing(0.4f, 0f, 0.6f, 1f))); break } catch (e: CancellationException) { ensureActive() }
+                }
+            } finally { PlayerModel.showFull = false; DebugLog.log("full", "closed") }
+        }
     }
-    override fun dragSheet(y: Float) { if (leaving) return; if (PlayerModel.covered) PlayerModel.covered = false; scope.launch { sheet.snapTo(y / geo.H) } }
-    override fun endSheet(close: Boolean) { if (close) close() else if (!leaving) scope.launch { sheet.animateTo(0f, SHEET) } }
+    override fun dragSheet(y: Float) { if (leaving) return; if (PlayerModel.covered) PlayerModel.covered = false; scope.launch { if (!leaving) sheet.snapTo(y / geo.H) } }
+    override fun endSheet(close: Boolean) { if (close) close() else if (!leaving) scope.launch { if (!leaving) sheet.animateTo(0f, SHEET) } }
     /** Android's back, as it is drawn in from the edge: the screen gives way a little, and goes when it is let go */
     suspend fun peek(p: Float) { if (leaving) return; PlayerModel.covered = false; sheet.snapTo(0.12f * p) }
 
@@ -423,8 +433,11 @@ fun NowPlaying() = BoxWithConstraints(Modifier.fillMaxSize()) {
         } catch (e: CancellationException) { scope.launch { if (!st.leaving) st.endSheet(false) }; throw e }
     }
 
+    val px = LocalDensity.current.density
     // (the swipes are followed here, on what doesn't move; gone while it leaves, so what is under it can be touched already)
-    Box(Modifier.fillMaxSize().then(if (st.leaving) Modifier else Modifier.pointerInput(st) { swipes(st) })) {
+    Box(Modifier.fillMaxSize().then(if (st.leaving) Modifier else Modifier.pointerInput(st) { swipes(st) })
+        // the small cover stands in the strip where Android's back begins: a drag of it is the app's
+        .then(if (!st.leaving && plan.phone && showLyrics && st.carries) Modifier.systemGestureExclusion { val r = reach(st.places().small); androidx.compose.ui.geometry.Rect(r.left * px, r.top * px, r.right * px, r.bottom * px) } else Modifier)) {
         // it slides, solid, and is never faded: see-through, the whole screen had to be drawn aside and blended for every frame
         Box(Modifier.fillMaxSize().graphicsLayer { translationY = st.sheet.value * size.height; clip = true }.background(hex(0x0A0A0C))) {
             val glass = rememberGlass()

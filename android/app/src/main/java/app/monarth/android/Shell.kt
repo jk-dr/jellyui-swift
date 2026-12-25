@@ -1,5 +1,7 @@
 package app.monarth.android
 
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.foundation.layout.width
@@ -435,7 +437,11 @@ private fun LibrarySwitcher(tab: RootTab, rail: Boolean = false) {
     val other = if (tab == RootTab.libraries) others.firstOrNull { it.id == Nav.other } else null
     val lib = if (tab == RootTab.libraries) Nav.lib else (path.lastOrNull { it is Route.Library } as? Route.Library)?.lib
     val home = tab == RootTab.home && lib == null
-    Box {
+    // the menu hangs under the middle of the title (a menu by itself starts at its left edge), a little below it
+    var title by remember { mutableStateOf(0) }
+    val d = LocalDensity.current
+    val wide = (240.dp * d.fontScale).coerceIn(240.dp, 280.dp)
+    Box(Modifier.onSizeChanged { title = it.width }) {
         if (rail) Column(Modifier.fillMaxWidth().height(70.dp).tap(label = "Choose a library") { open = true }.padding(horizontal = 4.dp), Arrangement.Center, Alignment.CenterHorizontally) {
             Sym(if (other != null) libSymbol(other.collectionType) else lib?.icon ?: Icons.Rounded.VideoLibrary, 23, Pink)
             Txt(if (home) "Browse" else other?.title ?: lib?.title ?: "Library", q(10.5f, Pink), Modifier.padding(top = 1.dp), 1)
@@ -444,7 +450,7 @@ private fun LibrarySwitcher(tab: RootTab, rail: Boolean = false) {
             Txt(other?.title ?: lib?.title ?: "Home", q(19, Pink), Modifier.weight(1f, false).heavy(0.6f), 1)
             Sym(Icons.Rounded.KeyboardArrowDown, 16, Pink.copy(alpha = 0.7f))
         }
-        Menu(open, { open = false }) {
+        Menu(open, { open = false }, if (rail) Modifier else Modifier.width(wide), if (rail) DpOffset.Zero else DpOffset((with(d) { title.toDp() } - wide) / 2, 8.dp)) {
             MenuItem("Home", Icons.Rounded.Home, home) { open = false; Nav.paths.getValue(RootTab.home).clear(); Nav.tab = RootTab.home }
             for (l in Lib.entries) if (l != Lib.downloads) MenuItem(l.title, l.icon, other == null && l == lib) { open = false; Nav.root(l) }
             for (v in others) MenuItem(v.title, libSymbol(v.collectionType), v.id == other?.id) { open = false; Nav.other(v.id) }

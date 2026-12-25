@@ -233,8 +233,8 @@ fun ActionRow(items: List<Act>, modifier: Modifier = Modifier, gap: Dp = 10.dp) 
 // MARK: - Menus (a dark rounded list; iPhone's context menus and pull-down buttons)
 
 @Composable
-fun Menu(open: Boolean, close: () -> Unit, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) =
-    androidx.compose.material3.DropdownMenu(open, close, containerColor = hex(0x222226), shape = RoundedCornerShape(18.dp), content = content)
+fun Menu(open: Boolean, close: () -> Unit, modifier: Modifier = Modifier, offset: androidx.compose.ui.unit.DpOffset = androidx.compose.ui.unit.DpOffset.Zero, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) =
+    androidx.compose.material3.DropdownMenu(open, close, modifier, offset, containerColor = hex(0x222226), shape = RoundedCornerShape(18.dp), content = content)
 
 @Composable
 fun MenuItem(label: String, icon: ImageVector? = null, checked: Boolean = false, danger: Boolean = false, enabled: Boolean = true, action: () -> Unit) {
