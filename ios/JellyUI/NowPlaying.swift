@@ -501,7 +501,8 @@ struct NowPlaying: View {
 
             // the strip down the right edge: a swipe up there raises the queue a level (closed -> small -> full), down lowers it or closes the screen.
             // It reaches down to the risen controls, so it works over the small queue too (the shrunk cover no longer covers the right side).
-            if qp < 1.5 {
+            // (it stays while a swipe is on it: taken away half way up, it took the finger with it and the full queue never opened)
+            if qp < 1.5 || zoneDrag {
                 // the web's strip is 46, but its lines run nearly to it; here the lines stop 92 from the edge, so the strip takes all of that empty
                 // margin (88) and is easy to hit without covering any words
                 Color.clear.contentShape(Rectangle()).frame(width: 88).frame(maxWidth: .infinity, alignment: .trailing)
@@ -631,7 +632,7 @@ struct NowPlaying: View {
                 .frame(height: 222).padding(.bottom, bottom + 4)
                 .frame(maxHeight: .infinity, alignment: .bottom)
                 .offset(y: -L)
-                .allowsHitTesting(qp < 1.5)
+                .allowsHitTesting(qp < 1.5 || zoneDrag)
                 .gesture(zone(H))
 
             controls(it, noLyrics: noLyrics, bottom: bottom, H: H)
@@ -639,7 +640,7 @@ struct NowPlaying: View {
                 // no fade on the way to the full queue: they slide up and are cut off at the status bar's edge (cut, not masked: a
                 // mask had the whole screen of controls drawn aside and blended back every time the bar moved)
                 .padding(.top, -top).frame(height: H - top, alignment: .bottom).clipped().frame(maxHeight: .infinity, alignment: .bottom)
-                .allowsHitTesting(qp < 1.5)
+                .allowsHitTesting(qp < 1.5 || zoneDrag)
         }
         // lyrics on or off, by the button or because the next song has none: the cover glides between its places, the rest fades
         .animation(Self.swap, value: showLyrics)
@@ -647,6 +648,8 @@ struct NowPlaying: View {
         .sensoryFeedback(trigger: armed || grab != nil) { _, on in on ? .impact(weight: .light) : nil }
         // (a drag the system cut short never says it ended: the cover goes back)
         .onChange(of: touching || armed) { _, on in if !on { DispatchQueue.main.async { if !touching, !armed, grab != nil { settle(large: grabbed?.wasLarge ?? !showsLyrics) } } } }
+        // (the same for a swipe of the queue: it settles on the nearest level)
+        .onChange(of: touching) { _, on in if !on { DispatchQueue.main.async { if !touching, zoneDrag { gestureStart = nil; mode = 0; setQ(qp.rounded()) } } } }
         .task(id: showLyrics) {
             if showLyrics { lyricsUp = true; return }
             try? await Task.sleep(nanoseconds: 600_000_000)
@@ -916,6 +919,8 @@ struct NowPlaying: View {
                     let up = v.predictedEndTranslation.height < dy
                     var to = at.rounded()
                     if flick { to = up ? min(2, qBase + 1, at.rounded(.up)) : max(0, qBase - 1, at.rounded(.down)) }
+                    // one long swipe, from no queue to near the top of the screen: the full queue, not only the next level
+                    if qBase == 0, at >= 1.5 || (at > 1.1 && v.location.y < H * 0.25) { to = 2 }
                     // let go while moving back to where it came from: it goes there, at any speed
                     if (at > qBase + 0.02 && speed > 30) || (at < qBase - 0.02 && speed < -30) { to = qBase }
                     // on the way to the full queue and brought back: the small queue, however far down the finger ends
