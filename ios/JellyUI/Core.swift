@@ -148,6 +148,8 @@ struct Item: Codable, Identifiable, Hashable {
     var premiereDate: String?
     var dateCreated: String?
     var path: String?
+    /// a library song: whether there are lyrics to show now (see LyricsKnown). Not there on online songs.
+    var hasLyrics: Bool?
 
     var seconds: Double { Double(runTimeTicks ?? 0) / 10_000_000 }
     var title: String { name ?? "" }

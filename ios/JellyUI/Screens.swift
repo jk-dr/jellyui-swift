@@ -23,7 +23,7 @@ struct JellyUIApp: App {
             }
             .environment(session)
             .environment(player)
-            .onChange(of: session.isSignedIn) { _, on in if !on { PlayerModel.shared.stop() } }
+            .onChange(of: session.isSignedIn) { _, on in if on { LiveSocket.shared.start() } else { PlayerModel.shared.stop(); LiveSocket.shared.stop() } }
             // places watched in downloads with no connection go to the server when the app comes back
             .onChange(of: scenePhase) { _, p in
                 if p == .active && session.isSignedIn { Task { await VideoDownloads.shared.sync() }; Task { await LyricsStore.shared.syncSaved() }; PlayerModel.shared.fixFileNames(); LiveSocket.shared.start() }

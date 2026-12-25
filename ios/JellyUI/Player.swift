@@ -859,6 +859,7 @@ final class PlayerModel {
         onlineNow = isOnline(it) && SongCache.shared.cached(it.id) == nil ? it.id : nil
         guard onlineNow != nil else { return }
         let id = it.id
+        LyricsKnown.filing(id)
         watchTask = Task { [weak self] in
             struct Ensure: Decodable { var saved: Bool?; var error: String? }
             let until = Date().addingTimeInterval(240)
@@ -890,8 +891,33 @@ final class PlayerModel {
         onSaved(id)
     }
 
+    /// The server says a song has lyrics now, or has none: kept with the song, and the lyrics screen looks again.
+    func lyricsTold(_ raw: String, _ has: Bool) {
+        let id = queue.first { Scores.norm($0.id) == Scores.norm(raw) }?.id ?? raw
+        LyricsKnown.tell(id, has)
+        var q = queue
+        for i in q.indices where q[i].id == id { q[i].hasLyrics = has }
+        if q != queue { queue = q; if let it = q.first(where: { $0.id == id }) { SongCache.shared.update([it]) } }
+        Task {
+            await LyricsStore.shared.told(id, has)
+            NotificationCenter.default.post(name: .lyricsChanged, object: id)
+        }
+    }
+
+    /// Songs in the queue said to have no lyrics may have got them while nothing was listening (the app was closed or away):
+    /// asked in one go, for those coming up.
+    func recheckNoLyrics() {
+        let ids = Array(Set(queue.dropFirst(index).prefix(100).filter { LyricsKnown.none($0) }.map(\.id)))
+        guard !ids.isEmpty else { return }
+        Task { [weak self] in
+            let r: ItemsResult? = try? await Api.get("/Items", ["userId": Api.uid, "Ids": ids.joined(separator: ","), "EnableUserData": false], quiet: true)
+            for it in r?.items ?? [] where it.hasLyrics == true { self?.lyricsTold(it.id, true) }
+        }
+    }
+
     private func onSaved(_ id: String) {
         savedOnline.insert(id)
+        LyricsKnown.filing(id)
         NotificationCenter.default.post(name: .lyricsChanged, object: id) // the lyrics screen asks again at once
         if current?.id == id, let t = seekWhenSaved { seekWhenSaved = nil; reopen(at: t) }
         else if current?.id == id, onlineNow == id, stalled, pendingStart == nil, !holding { reopen(at: now) } // it had run dry waiting for more
@@ -1051,6 +1077,7 @@ final class PlayerModel {
         queue = s.queue
         index = i
         load(autoplay: false, at: pos)
+        recheckNoLyrics()
     }
 
     private func needPrep() {
