@@ -180,6 +180,7 @@ struct SongMenuItems: View {
         let fav = Favs.isFav(it)
         Button { Favs.toggle(it) } label: { Label(fav ? "Remove from favourites" : "Add to favourites", systemImage: fav ? "heart.slash" : "heart") }
         if let a = it.albumId { Button { pm.showFull = false; nav.go(.album(a)) } label: { Label("Go to album", systemImage: "square.stack") } }
+        goToArtist
         if Session.shared.isAdmin, Net.shared.online, !pm.isOnline(it) { // only a song that is in the library
             Button { Editor.shared.open(it.id) } label: { Label("Edit", systemImage: "pencil") }
         }
@@ -190,6 +191,30 @@ struct SongMenuItems: View {
         if it.canDelete == true { // only where the server lets this account delete it (the web's CanDelete)
             Button(role: .destructive) { Confirm.shared.ask(DeleteSong(it: it)) } label: { Label("Delete from storage", systemImage: "trash") }
         }
+    }
+
+    /// The artist's page; a song by several lists them to choose from.
+    @ViewBuilder private var goToArtist: some View {
+        let who = (it.artistItems ?? []).filter { $0.id != nil }
+        if who.count > 1 {
+            Menu {
+                ForEach(who, id: \.self) { a in Button(a.name ?? "Artist") { open(a) } }
+            } label: { Label("Go to artist", systemImage: "music.mic") }
+        } else if let a = who.first {
+            Button { open(a) } label: { Label("Go to artist", systemImage: "music.mic") }
+        } else if !it.artistLine.isEmpty, Net.shared.online, !pm.isOnline(it) {
+            // a list saved before artists were kept with their ids: asked for now
+            Button {
+                Task { @MainActor in
+                    if let a = (try? await Api.item(it.id, live: true))?.artistItems?.first(where: { $0.id != nil }) { open(a) }
+                    else { Confirm.shared.ask(Notice(title: "Couldn\u{2019}t open the artist", message: "The server has no page for \(it.artistLine).")) }
+                }
+            } label: { Label("Go to artist", systemImage: "music.mic") }
+        }
+    }
+    private func open(_ a: ArtistRef) {
+        guard let id = a.id else { return }
+        pm.showFull = false; nav.go(.artist(id))
     }
 }
 
