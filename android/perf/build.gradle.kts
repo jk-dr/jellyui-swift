@@ -10,7 +10,7 @@ android {
     compileSdk { version = release(37) { minorApiLevel = 1 } }
     defaultConfig {
         applicationId = "app.monarth.perftest"; minSdk = 31; targetSdk = 36; versionCode = 1; versionName = "1"
-        ndk { abiFilters += (System.getenv("PERF_ABI") ?: "arm64-v8a").split(",") // (x86_64 for a simulated phone) }
+        ndk { abiFilters += (System.getenv("PERF_ABI") ?: "arm64-v8a").split(",") } // (x86_64 for a simulated phone)
     }
     buildFeatures { buildConfig = false }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_21; targetCompatibility = JavaVersion.VERSION_21 }
