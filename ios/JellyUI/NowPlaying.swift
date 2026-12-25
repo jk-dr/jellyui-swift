@@ -1,3 +1,4 @@
+import AVKit
 import SwiftUI
 import UIKit
 
@@ -308,7 +309,7 @@ private struct ArtStage<Cover: View, Under: View, Beside: View>: View, Animatabl
                 .scaleEffect(max(0.01, shrink), anchor: .top)
                 .opacity(Double(big))
                 .offset(x: x + side / 2 - (W - 36) / 2, y: y + side)
-            beside.frame(width: W - 90, alignment: .leading).frame(minHeight: 44)
+            beside.frame(width: W - 134, alignment: .leading).frame(minHeight: 44)
                 .opacity(Double(1 - big))
                 .offset(x: x + side + 14, y: y)
             // laid out at its large size and scaled down, never resized: under a finger, a new layout for every step dropped frames
@@ -593,6 +594,16 @@ struct NowPlaying: View {
             .padding(.bottom, max(4, bottom - 18))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             .zIndex(4)
+
+            // AirPlay: the top right corner, level with the small cover (Android's Chromecast button stands in the same place)
+            AirPlayButton(ink: look.ink)
+                .frame(width: 44, height: 44)
+                .padding(.top, top + 14).padding(.trailing, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .offset(y: -up)
+                .opacity(Double(max(0, min(1, 2 - qp))))
+                .allowsHitTesting(qp < 1.2)
+                .zIndex(4)
 
             // the full queue's close button: on top of everything, sliding in from the right once the queue is full
             let fullQ = qp > 1.5
@@ -1039,6 +1050,24 @@ struct Spinner: View {
                     .onAppear { withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) { rot = 360 } }
             }
         }.task { try? await Task.sleep(nanoseconds: 300_000_000); show = true }
+    }
+}
+
+/// Apple's own button and list of places to play on (Apple TVs, HomePods, speakers, headphones), in the player's text colour; pink
+/// while the song plays on one of them.
+private struct AirPlayButton: UIViewRepresentable {
+    let ink: Ink
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let v = AVRoutePickerView()
+        v.backgroundColor = .clear
+        v.prioritizesVideoDevices = false
+        v.accessibilityLabel = "Play on another device"
+        return v
+    }
+    func updateUIView(_ v: AVRoutePickerView, context: Context) {
+        let c = UIColor(ink.color())
+        if v.tintColor != c { v.tintColor = c }
+        v.activeTintColor = UIColor(Color.pink)
     }
 }
 
