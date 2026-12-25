@@ -727,6 +727,7 @@ private struct MonarthPage: View {
     @State private var error = ""
     @State private var editing: Field?
     @State private var text = ""
+    @State private var asked = 0
     /// a stepper pressed several times sends only where it ends
     @State private var waiting: [String: Task<Void, Never>] = [:]
 
@@ -742,14 +743,21 @@ private struct MonarthPage: View {
     }
     @ViewBuilder private func row(_ f: Field) -> some View {
         switch f.type {
-        case "toggle": ToggleRow(label: f.label, value: Binding(get: { f.value as? Bool ?? false }, set: { put(f.key, $0) }))
+        case "toggle": ToggleRow(label: f.label, value: Binding(get: { f.value as? Bool ?? false }, set: { on in
+            // turning on the storage limit can delete titles; the server may mark other switches the same way
+            let warn = !f.confirm.isEmpty ? f.confirm : f.key == "storage.enabled" ? "The server may delete the oldest titles of anyone who is over their limit. Deleted titles can't be brought back." : ""
+            if on, !warn.isEmpty {
+                asked += 1 // draws the switch again, still off, until the answer
+                Confirm.shared.ask(Ask(title: "Turn on “\(f.label)”?", message: warn, button: "Turn on") { put(f.key, true) })
+            } else { put(f.key, on) }
+        })).id("\(f.key)\(asked)")
         case "choice" where !f.options.isEmpty: SelectRow(label: f.label, options: f.options, value: Binding(get: { f.value as? String ?? "" }, set: { put(f.key, $0) }))
         case "number": StepperRow(label: f.label, value: Binding(get: { f.value as? Double ?? f.min }, set: { put(f.key, $0, wait: true) }), min: f.min, max: f.max, step: f.step) { $0.formatted() + (f.unit.isEmpty ? "" : " " + f.unit) }
         case "text": GoRow(label: f.label, value: f.value as? String) { text = f.value as? String ?? ""; editing = f }
         case "action": ActRow(label: f.label) { Confirm.shared.ask(Ask(title: f.label + "?", message: f.confirm, button: "Do it") {
-            if await attempt("Couldn't do that", { try await Admin.post("/JellyUI/Admin/Action/\(f.key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? f.key)") }) { await load() }
+            if await attempt("Couldn't do that", { try await Admin.post("/JellyUI/Admin/Action/\(f.key.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? f.key)") }) { Confirm.shared.ask(Notice(title: f.label, message: "Started on the server.")); await load() }
         }) }
-        default: InfoRow(label: f.label, value: f.value.map { "\($0)" } ?? "")
+        default: InfoRow(label: f.label, value: f.value.map { $0 is NSNull ? "" : "\($0)" } ?? "")
         }
     }
     private func put(_ key: String, _ v: Any, wait: Bool = false) {
