@@ -141,7 +141,7 @@ struct ListMenu: View {
     }
 }
 
-/// A song's menu: Play next, Add to queue, Add to playlist (a submenu), Favourite, Go to album. In the player also Shuffle and Repeat.
+/// A song's menu: Play next, Add to queue, Add to playlist (a submenu), Favourite, Go to album, Edit, the deletes. In the player without the first two.
 struct SongMenu<Content: View>: View {
     let it: Item
     var player = false
@@ -152,6 +152,7 @@ struct SongMenu<Content: View>: View {
         Menu {
             SongMenuItems(it: it, player: player)
         } label: { label() }
+        .menuOrder(.fixed) // opening upwards, iOS would turn it over and put the deletes at the top
         .onAppear { pls.load() }
     }
 }
@@ -166,8 +167,10 @@ struct SongMenuItems: View {
     private let pls = PlaylistCache.shared
 
     var body: some View {
-        Button { pm.enqueueNext(it) } label: { Label("Play next", systemImage: "text.insert") }
-        Button { pm.enqueueLast(it) } label: { Label("Add to queue", systemImage: "text.badge.plus") }
+        if !player { // the full screen's song is the one playing
+            Button { pm.enqueueNext(it) } label: { Label("Play next", systemImage: "text.insert") }
+            Button { pm.enqueueLast(it) } label: { Label("Add to queue", systemImage: "text.badge.plus") }
+        }
         Button { Task { await Plugin.startRadio(it.id) } } label: { Label("Start radio", systemImage: "dot.radiowaves.left.and.right") }
         Menu {
             ForEach(pls.list) { p in
@@ -177,18 +180,15 @@ struct SongMenuItems: View {
         let fav = Favs.isFav(it)
         Button { Favs.toggle(it) } label: { Label(fav ? "Remove from favourites" : "Add to favourites", systemImage: fav ? "heart.slash" : "heart") }
         if let a = it.albumId { Button { pm.showFull = false; nav.go(.album(a)) } label: { Label("Go to album", systemImage: "square.stack") } }
-        if SongCache.shared.isSaved(it.id) {
-            Button(role: .destructive) { SongCache.shared.drop(it.id) } label: { Label("Delete my download", systemImage: "arrow.down.circle") }
-        }
         if Session.shared.isAdmin, Net.shared.online, !pm.isOnline(it) { // only a song that is in the library
             Button { Editor.shared.open(it.id) } label: { Label("Edit", systemImage: "pencil") }
         }
+        // the deletes come last, the one that can't be undone at the very bottom
+        if SongCache.shared.isSaved(it.id) {
+            Button(role: .destructive) { SongCache.shared.drop(it.id) } label: { Label("Delete my download", systemImage: "arrow.down.circle") }
+        }
         if it.canDelete == true { // only where the server lets this account delete it (the web's CanDelete)
             Button(role: .destructive) { Confirm.shared.ask(DeleteSong(it: it)) } label: { Label("Delete from storage", systemImage: "trash") }
-        }
-        if player {
-            Button { pm.toggleShuffle() } label: { Label("Shuffle", systemImage: "shuffle") }
-            Button { pm.cycleRepeat() } label: { Label(pm.repeatMode == "one" ? "Repeat: one song" : (pm.repeatMode == "all" ? "Repeat: all" : "Repeat: off"), systemImage: pm.repeatMode == "one" ? "repeat.1" : "repeat") }
         }
     }
 }
