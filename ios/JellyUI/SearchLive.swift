@@ -63,8 +63,7 @@ struct SearchScreen: View {
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
                     ZStack {
-                        SVGPath(d: "M24 14a10 10 0 11-20 0 10 10 0 0120 0z M22 22l7 7", box: 32)
-                            .stroke(Color(hex: 0x3e2222), style: StrokeStyle(lineWidth: 2.6, lineCap: .round)).frame(width: 22, height: 22)
+                        Sym("magnifyingglass", 16).foregroundStyle(Color(hex: 0x8a5a5a))
                             .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 13)
                         // the words the header was showing when the search opened; what is typed starts at the left
                         // the line that changes every 5 s is drawn over the empty field, not as its placeholder: a placeholder
