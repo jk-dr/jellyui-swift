@@ -96,6 +96,8 @@ struct Trailer: Codable, Hashable { var url: String? }
 struct ChapterInfo: Codable, Hashable { var name: String?; var startPositionTicks: Int64? }
 /// one size of an item's scrubbing pictures: sheets of tileWidth x tileHeight stills, one still every `interval` ms
 struct TrickInfo: Codable, Hashable { var width: Int?; var height: Int?; var tileWidth: Int?; var tileHeight: Int?; var thumbnailCount: Int?; var interval: Int? }
+/// an artist of a song, with the id of their page
+struct ArtistRef: Codable, Hashable { var name: String?; var id: String? }
 struct SourceStub: Codable, Hashable { var id: String? }
 
 struct Item: Codable, Identifiable, Hashable {
@@ -120,6 +122,7 @@ struct Item: Codable, Identifiable, Hashable {
     var albumArtist: String?
     var albumPrimaryImageTag: String?
     var artists: [String]?
+    var artistItems: [ArtistRef]?
     var seriesId: String?
     var seriesName: String?
     var seriesPrimaryImageTag: String?
