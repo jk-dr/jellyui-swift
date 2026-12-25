@@ -5,6 +5,20 @@ import SwiftUI
 private struct SearchResults {
     var movies: [Item] = [], shows: [Item] = [], artists: [Item] = [], albums: [Item] = [], songs: [Item] = [], playlists: [Item] = [], books: [Item] = []
     var total: Int { movies.count + shows.count + artists.count + albums.count + songs.count + playlists.count + books.count }
+    /// the kinds that found something, in their usual order
+    var kinds: [String] {
+        [("movies", movies), ("shows", shows), ("books", books), ("music", songs), ("artists", artists), ("albums", albums), ("playlists", playlists)].filter { !$0.1.isEmpty }.map(\.0)
+    }
+    /// these, in their places, with the others behind them
+    func joined(_ o: SearchResults) -> SearchResults {
+        func both(_ a: [Item], _ b: [Item]) -> [Item] { var seen = Set<String>(); return (a + b).filter { seen.insert($0.id).inserted } }
+        return SearchResults(movies: both(movies, o.movies), shows: both(shows, o.shows), artists: both(artists, o.artists), albums: both(albums, o.albums),
+                             songs: both(songs, o.songs), playlists: both(playlists, o.playlists), books: both(books, o.books))
+    }
+    func only(_ keep: (Item) -> Bool) -> SearchResults {
+        SearchResults(movies: movies.filter(keep), shows: shows.filter(keep), artists: artists.filter(keep), albums: albums.filter(keep),
+                      songs: songs.filter(keep), playlists: playlists.filter(keep), books: books.filter(keep))
+    }
 }
 
 
@@ -14,6 +28,8 @@ struct SearchScreen: View {
     @Environment(PlayerModel.self) private var pm
     @State private var q = ""
     @State private var res = SearchResults()
+    /// the kinds with a row of finds, from the top
+    @State private var order: [String] = []
     @State private var loading = false
     @State private var error = ""
     @State private var dym = ""
@@ -143,15 +159,8 @@ struct SearchScreen: View {
         // rows that found something come first, in their usual order; rows with nothing but a cloud tile follow them
         // (searching "mona lisa" put empty Movies and TV Shows rows above the songs it did find). Only the library's own finds count:
         // a row filled from its cloud tile stays where it was tapped
-        let rows: [(key: String, has: Bool)] = [
-            ("movies", !res.movies.isEmpty),
-            ("shows", !res.shows.isEmpty),
-            ("books", !res.books.isEmpty),
-            ("music", !res.songs.isEmpty),
-            ("artists", !res.artists.isEmpty), ("albums", !res.albums.isEmpty), ("playlists", !res.playlists.isEmpty),
-        ]
-        let order = rows.filter(\.has).map(\.key) + rows.filter { !$0.has }.map(\.key)
-        ForEach(order, id: \.self) { key in kindRow(key) }
+        let every = ["movies", "shows", "books", "music", "artists", "albums", "playlists"]
+        ForEach(order + every.filter { !order.contains($0) }, id: \.self) { key in kindRow(key) }
     }
 
     @ViewBuilder private func kindRow(_ key: String) -> some View {
@@ -180,6 +189,7 @@ struct SearchScreen: View {
 
     private func cloud<T>(_ d: Disc<T>, _ kind: String) -> Cloud? {
         if offline { return nil } // nothing past the library without a connection
+        if loading && d.term != term { return nil } // not before the server has answered: it would be pushed along by what it finds
         let c = cur(d)
         return Cloud(busy: c.busy, done: c.done, soon: false) { tapCloud(kind) }
     }
@@ -259,6 +269,12 @@ struct SearchScreen: View {
 
     private enum TileShape { case poster, square, round }
 
+    /// every word is in its name, its artist or its album (a book's: its author)
+    private static func fits(_ it: Item, _ words: [String]) -> Bool {
+        let hay = loose([it.title, it.artistLine, it.album ?? "", it.albumArtist ?? "", it.seriesName ?? "", it.type == "Book" ? author(it) ?? "" : ""].joined(separator: " "))
+        return words.allSatisfy { hay.contains($0) }
+    }
+
     /// lower case, without apostrophes or accents, every other mark a space: for comparing what was typed with names
     static func loose(_ t: String) -> String {
         let folded = t.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
@@ -286,10 +302,7 @@ struct SearchScreen: View {
             // a tile matches when every word typed is in its name or its artist ("mona lisa dominic fike" is Dominic Fike's Mona Lisa)
             // apostrophes don't count ("cant" finds "can't") and other marks are spaces ("sig.carl" finds "sig.carlito")
             let words = Self.loose(term).split(separator: " ").map(String.init)
-            let hit = { (it: Item) -> Bool in
-                let hay = Self.loose([it.title, it.artistLine, it.albumArtist ?? "", it.seriesName ?? ""].joined(separator: " "))
-                return words.allSatisfy { hay.contains($0) }
-            }
+            let hit = { (it: Item) -> Bool in Self.fits(it, words) }
             // with the cloud in the row: the results that have every word typed first, then the cloud (and what it found),
             // then the looser ones. Nothing close puts the cloud first; everything close puts it last. ("2023": "2023 Summer", then the cloud)
             let close = cloud == nil ? shown : shown.filter(hit)
@@ -615,8 +628,11 @@ struct SearchScreen: View {
         let query = term
         guard !query.isEmpty else { res = SearchResults(); loading = false; dym = ""; return }
         // what is saved on this iPhone shows at once, before the server answers (on slow Wi-Fi that can take a while)
-        let mine = Self.localHits(query)
+        // with what the last words found that still fits: typing on doesn't empty the page and fill it again
+        let words = Self.loose(query).split(separator: " ").map(String.init)
+        let mine = offline ? Self.localHits(query) : Self.localHits(query).joined(res.only { Self.fits($0, words) })
         res = mine; error = ""; dym = ""
+        order = mine.kinds
         if offline { loading = false; return } // offline: only what is here
         loading = true
         try? await Task.sleep(nanoseconds: 250_000_000)
@@ -637,12 +653,11 @@ struct SearchScreen: View {
             let r = (f?.items ?? []).filter { !$0.isVirtual }
             if Task.isCancelled { return }
             func by(_ t: String) -> [Item] { r.filter { $0.type == t } }
-            // the server's results, with anything saved here that it left out still in front
-            func keep(_ local: [Item], _ server: [Item]) -> [Item] {
-                let ids = Set(server.map(\.id)); return local.filter { !ids.contains($0.id) } + server
-            }
-            res = SearchResults(movies: keep(mine.movies, by("Movie")), shows: by("Series"), artists: by("MusicArtist"), albums: by("MusicAlbum"),
-                                songs: keep(mine.songs, by("Audio")), playlists: by("Playlist"), books: keep(mine.books, books))
+            // what is showing stays exactly where it is: the server's other finds go in behind it, and rows it adds go under the ones there
+            let all = mine.joined(SearchResults(movies: by("Movie"), shows: by("Series"), artists: by("MusicArtist"), albums: by("MusicAlbum"),
+                                                songs: by("Audio"), playlists: by("Playlist"), books: books))
+            order += all.kinds.filter { !order.contains($0) }
+            res = all
             error = ""; dym = ""
             if res.total == 0 {
                 struct Sug: Decodable { var suggestion: String? }
