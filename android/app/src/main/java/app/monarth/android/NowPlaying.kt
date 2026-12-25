@@ -53,11 +53,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.SpeakerGroup
-import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -490,7 +485,7 @@ fun NowPlaying() = BoxWithConstraints(Modifier.fillMaxSize()) {
 private fun androidx.compose.foundation.layout.BoxScope.UpArrow(st: FullState) {
     val on by remember { derivedStateOf { st.qp < 0.3f } }
     Box(Modifier.align(Alignment.BottomCenter).padding(bottom = max(2f, st.geo.bottom - 21).dp).graphicsLayer { alpha = max(0f, 1 - max(0f, st.qp) * 3) }
-        .tap(on, label = "Show the queue") { st.openQueue() }.size(64.dp, 36.dp), Alignment.Center) { Sym(Icons.Rounded.KeyboardArrowUp, 26, st.look.ink.color(0.7)) }
+        .tap(on, label = "Show the queue") { st.openQueue() }.size(64.dp, 36.dp), Alignment.Center) { Sym(Ic.chevronUp, 26, st.look.ink.color(0.7)) }
 }
 
 /** the full queue's close button: on top of everything, sliding in from the right once the queue is full. It closes the queue
@@ -501,7 +496,7 @@ private fun androidx.compose.foundation.layout.BoxScope.CloseQueue(st: FullState
     AnimatedVisibility(full, Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = (12 + st.geo.bottom * 0.6f).dp),
         enter = slideInHorizontally(tween(300, easing = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1f))) { far }, exit = slideOutHorizontally(tween(200, easing = EaseOut)) { far }) {
         CompositionLocalProvider(LocalGlass provides glass) {
-            Box(Modifier.tap(label = "Close the queue") { st.setQueue(0f, false) }.size(52.dp).glass(RoundedCornerShape(26.dp)), Alignment.Center) { Sym(Icons.Rounded.Close, 26, hex(0xF2F2F2)) }
+            Box(Modifier.tap(label = "Close the queue") { st.setQueue(0f, false) }.size(52.dp).glass(RoundedCornerShape(26.dp)), Alignment.Center) { Sym(Ic.close, 26, hex(0xF2F2F2)) }
         }
     }
 }
@@ -554,7 +549,7 @@ private fun LyricsLayer(st: FullState, early: Boolean, woke: Int, showLyrics: Bo
         }
         if (st.offline && st.lines.isEmpty()) Column(middle, Arrangement.spacedBy(12.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
             val c = st.look.ink.color(0.55)
-            Sym(Icons.Rounded.WifiOff, 28, c); Txt("Lyrics need a connection", lato(22, c))
+            Sym(Ic.wifiOff, 28, c); Txt("Lyrics need a connection", lato(22, c))
         }
     }
 }
@@ -708,7 +703,7 @@ private fun Controls(st: FullState, it: Item?, noLyrics: Boolean, full: Boolean,
         PlayBar(PlayerModel.duration, { st.look.ink }, Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp).padding(bottom = ((if (plan.row) 75 else 131) + foot).dp))
     }
 }
-private val bubble = listOf(Bit(BUBBLE_D, 1.8f), Bit(WORDS_D, 1.8f))
+private val bubble = listOf(Bit(BUBBLE_D, 2f), Bit(WORDS_D, 2f))
 private val heartOff = listOf(Bit(HEART_D, 2f))
 private val heartOn = listOf(Bit(HEART_D), Bit(HEART_D, 2f))
 
@@ -738,7 +733,7 @@ private fun PlayerMenu(it: Item, ink: () -> Color, on: Boolean) {
         Menu(open, { open = false }) {
             SongMenuItems(it, { open = false }, player = true)
             // Android's own list of speakers, headphones and televisions
-            MenuItem("Play on another device", Icons.Rounded.SpeakerGroup) { open = false; runCatching { SystemOutputSwitcherDialogController.showDialog(view.context) } }
+            MenuItem("Play on another device", Ic.speakers) { open = false; runCatching { SystemOutputSwitcherDialogController.showDialog(view.context) } }
         }
     }
 }

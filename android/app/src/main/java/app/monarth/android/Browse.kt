@@ -19,9 +19,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowCircleDown
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,7 +60,7 @@ val HEAD_SHADOW = Shadow(Color.Black, Offset(0f, 2f), 10f)
 /** A quiet link to the downloads page from a library's own page. */
 @Composable
 private fun DownloadsLink() = Row(Modifier.padding(horizontal = 28.dp).padding(top = 3.dp).tap { Nav.go(Route.Library(Lib.downloads)) }.padding(vertical = 3.dp).background(Surface, CircleShape).height(34.dp).padding(horizontal = 14.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
-    Sym(Icons.Rounded.ArrowCircleDown, 18, Pink); Txt("Downloads", q(15, Pink)); Sym(Icons.Rounded.ChevronRight, 16, Pink.copy(alpha = 0.6f))
+    Sym(Ic.downloadCircle, 18, Pink); Txt("Downloads", q(15, Pink)); Sym(Ic.chevronRight, 16, Pink.copy(alpha = 0.6f))
 }
 
 /** The numbered pages: Previous, 1 … n … last, Next. */
@@ -136,21 +133,23 @@ private val KIND_WORD = Regex("^(Movie|Show)( · )?")
 
 private const val PAGE = 100
 
-/** Movies / TV Shows: Recommended, Recently Added, then the whole library in pages. */
+/** Movies / TV Shows: Recommended, Recently Added, then a row for each category, and the way to every title by name. */
 @Composable
 fun LibraryListScreen(movies: Boolean) {
     val k = if (movies) "Movie" else "Series"; val name = if (movies) "Movies" else "TV Shows"
     // what this page showed last time (kept on the phone), while it asks again
     var rec by remember { mutableStateOf(Mem.stale<List<Item>>("rec$k") ?: emptyList()) }
     var recent by remember { mutableStateOf(Mem.stale<List<Item>>("recent$k") ?: emptyList()) }
-    var lib by remember { mutableStateOf(Mem.stale<List<Item>>("lib$k") ?: emptyList()) }
+    var lib by remember { mutableStateOf(Mem.stale<List<Item>>("libg$k") ?: emptyList()) }
     var loaded by remember { mutableStateOf(lib.isNotEmpty()) }
     var failed by remember { mutableStateOf(false) }
-    var pageNo by rememberSaveable { mutableIntStateOf(1) }
+    val day = remember { System.currentTimeMillis() / 86_400_000 }
+    var rows by remember { mutableStateOf(Mem.get<List<Shelf>>("shelves$k", 86_400) ?: emptyList()) }
+    LaunchedEffect(lib) { if (lib.isNotEmpty()) { val l = lib; rows = withContext(Dispatchers.Default) { shelves(l, movies, day) }.also { Mem.keep("shelves$k", it) } } }
 
     suspend fun load(force: Boolean) {
         if (!force) {
-            val r = Mem.get<List<Item>>("rec$k", 300); val n = Mem.get<List<Item>>("recent$k", 120); val l = Mem.get<List<Item>>("lib$k", 600)
+            val r = Mem.get<List<Item>>("rec$k", 300); val n = Mem.get<List<Item>>("recent$k", 120); val l = Mem.get<List<Item>>("libg$k", 600)
             if (r != null && n != null && l != null) { rec = r; recent = n; lib = l; loaded = true; return }
         }
         failed = false
@@ -162,7 +161,7 @@ fun LibraryListScreen(movies: Boolean) {
             // all at once, so the page doesn't move under a finger three times (nothing came: what is there stays)
             if (a.isNotEmpty() || b != null) { rec = a; withContext(Dispatchers.Default) { Mem.set("rec$k", a) } }
             if (b != null) { recent = b; withContext(Dispatchers.Default) { Mem.set("recent$k", b) } }
-            if (c != null) { lib = c; withContext(Dispatchers.Default) { Mem.set("lib$k", c) } }
+            if (c != null) { lib = c; withContext(Dispatchers.Default) { Mem.set("libg$k", c) } }
             // no connection, or the server answered with an error: not "nothing here"
             failed = b == null || c == null
         }
@@ -174,15 +173,8 @@ fun LibraryListScreen(movies: Boolean) {
     val saved by remember { derivedStateOf { VideoDownloads.items.isNotEmpty() } }
     var resets by remember { mutableIntStateOf(0) }
     val list = rememberLazyListState()
-    BoxWithConstraints {
-        val wide = maxWidth
-        // three across on a phone, 28 at the sides, 12 between
-        val g = remember(wide) { Grid3(wide - 24.dp) }
-        KeepPlace(list, g.n, 7)
-        val pages = maxOf(1, (lib.size + PAGE - 1) / PAGE); val cur = minOf(pageNo, pages)
-        val rows = remember(lib, cur, g.n) { lib.drop((cur - 1) * PAGE).take(PAGE).map { it.card }.chunked(g.n) }
-        val recCards = remember(rec) { rec.map { it.card }.distinctBy { it.id } }; val newCards = remember(recent) { recent.map { it.card }.distinctBy { it.id } }
-        androidx.compose.runtime.CompositionLocalProvider(LocalRowsReset provides resets) {
+    val recCards = remember(rec) { rec.map { it.card }.distinctBy { it.id } }; val newCards = remember(recent) { recent.map { it.card }.distinctBy { it.id } }
+    androidx.compose.runtime.CompositionLocalProvider(LocalRowsReset provides resets) {
             Page(refresh = { load(true); resets++ }, state = list) {
                 // this library's downloads (they are not a library of their own in the switcher)
                 item(key = "top") { Column { LibraryRoom(root); if (saved) DownloadsLink() } }
@@ -194,11 +186,52 @@ fun LibraryListScreen(movies: Boolean) {
                 item(key = "rec") { CardRow(recCards, !loaded) }
                 item(key = "new-h") { SectionHead("Recently Added", 34.dp) }
                 item(key = "new") { CardRow(newCards, !loaded) }
-                item(key = "all-h") { Column { SectionHead("All $name", 34.dp); Pager(cur, pages, wide) { pageNo = it }; Spacer(Modifier.height(12.dp)) } }
-                if (rows.isEmpty()) item(key = "empty") { BrowseEmpty("Nothing here yet") }
-                else itemsIndexed(rows, key = { _, r -> "g-" + r.first().id }, contentType = { _, _ -> "grid" }) { _, r ->
-                    Row(Modifier.padding(horizontal = 28.dp).padding(bottom = 12.dp), Arrangement.spacedBy(12.dp)) { r.forEach { BrowsePoster(it, g.width) } }
+                items(rows, key = { "shelf-" + it.id }, contentType = { "shelf" }) { r ->
+                    val cards = remember(r) { r.items.take(SHELF_ROW).map { it.card }.distinctBy { it.id } }
+                    Column { ShelfHead(r.title) { Nav.go(Route.Shelf(movies, r.id)) }; CardRow(cards, false) }
                 }
+                if (lib.isNotEmpty()) item(key = "all") { EverythingButton(lib.size) { Nav.go(Route.Shelf(movies, SHELF_ALL)) } }
+            }
+    }
+}
+
+/** One category's titles, or the whole library by name: a grid, a hundred to a page. */
+@Composable
+fun ShelfScreen(movies: Boolean, id: String) {
+    val k = if (movies) "Movie" else "Series"
+    val day = remember { System.currentTimeMillis() / 86_400_000 }
+    var lib by remember { mutableStateOf(Mem.stale<List<Item>>("libg$k") ?: emptyList()) }
+    var failed by remember { mutableStateOf(false) }
+    var pageNo by rememberSaveable { mutableIntStateOf(1) }
+    var shelf by remember { mutableStateOf(if (id == SHELF_ALL) null else Mem.get<List<Shelf>>("shelves$k", 86_400)?.firstOrNull { it.id == id }) }
+    var sorted by remember { mutableStateOf(shelf != null || id == SHELF_ALL) }
+    LaunchedEffect(lib) {
+        if (id == SHELF_ALL || lib.isEmpty()) return@LaunchedEffect
+        val l = lib; val all = withContext(Dispatchers.Default) { shelves(l, movies, day) }
+        shelf = all.firstOrNull { it.id == id }; sorted = true
+    }
+    suspend fun load(force: Boolean) {
+        if (!force && Mem.get<List<Item>>("libg$k", 600) != null) return
+        failed = false
+        val l = attempt { Api.library(k) }
+        if (l != null) { lib = l; withContext(Dispatchers.Default) { Mem.set("libg$k", l) } } else failed = lib.isEmpty()
+    }
+    LaunchedEffect(Unit) { load(false) }
+    val items = if (id == SHELF_ALL) lib else shelf?.items ?: emptyList()
+    val list = rememberLazyListState()
+    BoxWithConstraints {
+        val wide = maxWidth
+        // three across on a phone, 28 at the sides, 12 between
+        val g = remember(wide) { Grid3(wide - 24.dp) }
+        KeepPlace(list, g.n, 1)
+        val pages = maxOf(1, (items.size + PAGE - 1) / PAGE); val cur = minOf(pageNo, pages)
+        val rows = remember(items, cur, g.n) { items.drop((cur - 1) * PAGE).take(PAGE).map { it.card }.distinctBy { it.id }.chunked(g.n) }
+        Page(refresh = { load(true) }, state = list) {
+            item(key = "title") { Column { PageTitle(if (id == SHELF_ALL) (if (movies) "All Movies" else "All TV Shows") else shelf?.title ?: id.removePrefix("g:")); Pager(cur, pages, wide) { pageNo = it }; Spacer(Modifier.height(20.dp)) } }
+            if (lib.isEmpty() || !sorted) item(key = "gate") { LoadGate(failed, { load(true) }) { Row(Modifier.padding(horizontal = 28.dp), Arrangement.spacedBy(12.dp)) { repeat(g.n) { Skeleton(Modifier.size(g.width, g.width * 1.5f), 12.dp) } } } }
+            else if (rows.isEmpty()) item(key = "empty") { BrowseEmpty("Nothing here yet") }
+            else itemsIndexed(rows, key = { _, r -> "g-" + r.first().id }, contentType = { _, _ -> "grid" }) { _, r ->
+                Row(Modifier.padding(horizontal = 28.dp).padding(bottom = 12.dp), Arrangement.spacedBy(12.dp)) { r.forEach { BrowsePoster(it, g.width) } }
             }
         }
     }

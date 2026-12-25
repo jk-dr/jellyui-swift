@@ -14,12 +14,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowCircleDown
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.CheckCircleOutline
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.VerticalAlignBottom
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -318,11 +312,11 @@ fun DownloadButton(id: String, size: Dp = 44.dp, item: Item? = null) {
     }.called(label).size(maxOf(size, 40.dp)), Arrangement.spacedBy((s * 0.08f).dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
         // white, no backing: an arrow; while it downloads, a bar under the arrow fills; a tick once it is on the phone
         when (e?.state) {
-            null -> Sym(Icons.Rounded.VerticalAlignBottom, s * 0.62f)
-            DLState.failed -> Sym(Icons.Rounded.Refresh, s * 0.58f, Danger)
-            DLState.done -> Sym(Icons.Rounded.CheckCircleOutline, s * 0.6f)
+            null -> Sym(Ic.download, s * 0.62f)
+            DLState.failed -> Sym(Ic.refresh, s * 0.58f, Danger)
+            DLState.done -> Sym(Ic.checkCircle, s * 0.6f)
             else -> {
-                Sym(Icons.Rounded.ArrowDownward, s * 0.5f)
+                Sym(Ic.arrowDown, s * 0.5f)
                 val l = VideoDownloads.live(id)
                 Box(Modifier.size((s * 0.56f).dp, 3.dp).progressLine(Color.White.copy(alpha = 0.22f), Pink) { maxOf(0.04f, l.progress) })
             }
@@ -345,7 +339,7 @@ fun DownloadsScreen() {
         item(key = "top") { Column { LibraryRoom(root); Summary(lists) } }
         if (lists.empty && books.isEmpty() && coming.isEmpty()) item(key = "none") {
             Column(Modifier.fillMaxWidth().padding(horizontal = 40.dp).padding(top = 60.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
-                Sym(Icons.Rounded.ArrowCircleDown, 40, DimText)
+                Sym(Ic.downloadCircle, 40, DimText)
                 Txt("Nothing downloaded yet", q(18, MidText))
                 Txt("Tap the download button on a film, an episode or a book to have it without a connection.", q(14, DimText, TextAlign.Center))
             }

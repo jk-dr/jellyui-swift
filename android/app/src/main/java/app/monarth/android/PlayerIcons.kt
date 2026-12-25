@@ -25,7 +25,7 @@ const val SHUFFLE_ROUND_D = "M4 7h2.5c2 0 3.2 1 4.3 2.7l2.4 4.6c1.1 1.7 2.3 2.7 
 /** two lines of words in a speech bubble */
 const val BUBBLE_D = "M7 3.5h10a4 4 0 0 1 4 4v6a4 4 0 0 1-4 4h-5.2L8.1 20.6c-.5.42-1.1.1-1.1-.5v-2.6a4 4 0 0 1-4-4v-6a4 4 0 0 1 4-4z"
 const val WORDS_D = "M7.4 8.8h9.2M7.4 12.3h5"
-const val HEART_D = "M16.5 3c-1.74 0-3.41.81-4.5 2.09C10.91 3.81 9.24 3 7.5 3 4.42 3 2 5.42 2 8.5c0 3.78 3.4 6.86 8.55 11.54L12 21.35l1.45-1.32C18.6 15.36 22 12.28 22 8.5 22 5.42 19.58 3 16.5 3z"
+const val HEART_D = "M12 20.2C5.6 15.7 3 12.5 3 8.9A4.9 4.9 0 0 1 12 6.2A4.9 4.9 0 0 1 21 8.9C21 12.5 18.4 15.7 12 20.2z"
 
 /** One part of a glyph: filled, or drawn as a round-ended line this thick (in the glyph's own 24 units). */
 class Bit(val d: String, val line: Float = 0f)
@@ -46,7 +46,8 @@ fun roundIcon(name: String): List<Bit> {
         "pause" -> "M7.5 5.5h2.6v13H7.5zM13.9 5.5h2.6v13h-2.6z" to ""
         "skipPrev" -> "M17.5 6.8v10.4L9.6 12z" to "M6.5 6.5v11"
         "skipNext" -> "M6.5 6.8v10.4l7.9-5.2z" to "M17.5 6.5v11"
-        else -> return listOf(Bit(iconPaths[name] ?: ""))
+        "queueAdd" -> return listOf(Bit("M4 6.5h14M4 11.5h9M4 16.5h6M17.5 13v7M14 16.5h7", 2f))
+        else -> return listOf(5.5, 12.0, 18.5).map { Bit("M12 ${it}h.01", 3.4f) } // the menu's three dots
     }
     return listOf(Bit(fill), Bit(fill, 2.2f)) + if (line.isEmpty()) emptyList() else listOf(Bit(line, 2.4f))
 }

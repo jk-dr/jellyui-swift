@@ -23,25 +23,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
-import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.ArrowCircleDown
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.HeartBroken
-import androidx.compose.material.icons.rounded.Radio
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.RepeatOne
-import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -155,9 +136,9 @@ fun NewPlaylistHost() {
 @Composable
 fun AddToPlaylistItems(ids: List<String>, close: () -> Unit, back: (() -> Unit)? = null) {
     LaunchedEffect(Unit) { PlaylistCache.load() }
-    if (back != null) MenuItem("Back", Icons.AutoMirrored.Rounded.ArrowBack, action = back)
-    MenuItem("New playlist…", Icons.Rounded.Add) { close(); NewPlaylist.songs = ids }
-    for (p in PlaylistCache.list) MenuItem(p.title, Icons.AutoMirrored.Rounded.QueueMusic) { close(); App.main { Api.addToPlaylist(p.id, ids) } }
+    if (back != null) MenuItem("Back", Ic.back, action = back)
+    MenuItem("New playlist…", Ic.plus) { close(); NewPlaylist.songs = ids }
+    for (p in PlaylistCache.list) MenuItem(p.title, Ic.playlist) { close(); App.main { Api.addToPlaylist(p.id, ids) } }
 }
 
 /** A round button that opens the playlists to add these songs to. */
@@ -165,7 +146,7 @@ fun AddToPlaylistItems(ids: List<String>, close: () -> Unit, back: (() -> Unit)?
 fun AddToPlaylist(ids: List<String>, modifier: Modifier = Modifier) {
     var open by remember { mutableStateOf(false) }
     Box(modifier) {
-        RoundBtn("Add all to playlist", ids.isNotEmpty(), { open = true }) { Icon("queue", 20, Pink) }
+        RoundBtn("Add all to playlist", ids.isNotEmpty(), { open = true }) { Icon("playlist", 20, Pink) }
         Menu(open, { open = false }) { AddToPlaylistItems(ids, { open = false }) }
     }
 }
@@ -185,10 +166,10 @@ fun ListMenu(songs: List<Item>, favOn: Boolean? = null, editId: String? = null, 
         RoundBtn("More", songs.isNotEmpty(), { lists = false; open = true }) { Icon("moreV", 20, Pink) }
         Menu(open, close) {
             if (lists) { AddToPlaylistItems(songs.map { it.id }, close) { lists = false }; return@Menu }
-            MenuItem("Add all to queue", Icons.AutoMirrored.Rounded.PlaylistAdd) { close(); PlayerModel.addToQueue(songs) }
-            MenuItem("Add all to playlist", Icons.AutoMirrored.Rounded.QueueMusic) { lists = true }
-            if (favOn != null) MenuItem(if (favOn) "Remove from favourites" else "Add to favourites", if (favOn) Icons.Rounded.HeartBroken else Icons.Rounded.Favorite) { close(); onFav() }
-            if (editId != null && admin && Net.online) MenuItem("Edit album", Icons.Rounded.Edit) { close(); Editor.target = editId }
+            MenuItem("Add all to queue", Ic.queueAdd) { close(); PlayerModel.addToQueue(songs) }
+            MenuItem("Add all to playlist", Ic.playlist) { lists = true }
+            if (favOn != null) MenuItem(if (favOn) "Remove from favourites" else "Add to favourites", if (favOn) Ic.heartOff else Ic.heart) { close(); onFav() }
+            if (editId != null && admin && Net.online) MenuItem("Edit album", Ic.edit) { close(); Editor.target = editId }
         }
     }
 }
@@ -204,22 +185,22 @@ fun SongMenuItems(it: Item, close: () -> Unit, player: Boolean = false) {
     val who = remember(it) { (it.artistItems ?: emptyList()).filter { a -> a.id != null } }
     fun open(a: ArtistRef) { close(); PlayerModel.showFull = false; Nav.go(Route.Artist(a.id!!)) }
     if (artists) {
-        MenuItem("Back", Icons.AutoMirrored.Rounded.ArrowBack) { artists = false }
-        for (a in who) MenuItem(a.name ?: "Artist", Icons.Rounded.Person) { open(a) }
+        MenuItem("Back", Ic.back) { artists = false }
+        for (a in who) MenuItem(a.name ?: "Artist", Ic.person) { open(a) }
         return
     }
     if (!player) { // the full screen's song is the one playing
-        MenuItem("Play next", Icons.AutoMirrored.Rounded.PlaylistPlay) { close(); PlayerModel.playNext(it) }
-        MenuItem("Add to queue", Icons.AutoMirrored.Rounded.PlaylistAdd) { close(); PlayerModel.addToQueue(listOf(it)) }
+        MenuItem("Play next", Ic.playNext) { close(); PlayerModel.playNext(it) }
+        MenuItem("Add to queue", Ic.queueAdd) { close(); PlayerModel.addToQueue(listOf(it)) }
     }
-    MenuItem("Start radio", Icons.Rounded.Radio) { close(); App.main { Plugin.startRadio(it.id) } }
-    MenuItem("Add to playlist", Icons.AutoMirrored.Rounded.QueueMusic) { lists = true }
+    MenuItem("Start radio", Ic.radio) { close(); App.main { Plugin.startRadio(it.id) } }
+    MenuItem("Add to playlist", Ic.playlist) { lists = true }
     val fav = Favs.isFav(it)
-    MenuItem(if (fav) "Remove from favourites" else "Add to favourites", if (fav) Icons.Rounded.HeartBroken else Icons.Rounded.Favorite) { close(); Favs.toggle(it) }
-    it.albumId?.let { a -> MenuItem("Go to album", Icons.Rounded.Album) { close(); PlayerModel.showFull = false; Nav.go(Route.Album(a)) } }
-    if (who.size > 1) MenuItem("Go to artist", Icons.Rounded.Person) { artists = true }
-    else if (who.size == 1) MenuItem("Go to artist", Icons.Rounded.Person) { open(who[0]) }
-    else if (it.artistLine.isNotEmpty() && Net.online && !PlayerModel.isOnline(it)) MenuItem("Go to artist", Icons.Rounded.Person) {
+    MenuItem(if (fav) "Remove from favourites" else "Add to favourites", if (fav) Ic.heartOff else Ic.heart) { close(); Favs.toggle(it) }
+    it.albumId?.let { a -> MenuItem("Go to album", Ic.album) { close(); PlayerModel.showFull = false; Nav.go(Route.Album(a)) } }
+    if (who.size > 1) MenuItem("Go to artist", Ic.person) { artists = true }
+    else if (who.size == 1) MenuItem("Go to artist", Ic.person) { open(who[0]) }
+    else if (it.artistLine.isNotEmpty() && Net.online && !PlayerModel.isOnline(it)) MenuItem("Go to artist", Ic.person) {
         // a list saved before artists were kept with their ids: asked for now
         close()
         App.main {
@@ -228,11 +209,11 @@ fun SongMenuItems(it: Item, close: () -> Unit, player: Boolean = false) {
         }
     }
     // only a song that is in the library
-    if (admin && Net.online && !PlayerModel.isOnline(it)) MenuItem("Edit", Icons.Rounded.Edit) { close(); Editor.target = it.id }
+    if (admin && Net.online && !PlayerModel.isOnline(it)) MenuItem("Edit", Ic.edit) { close(); Editor.target = it.id }
     // the deletes come last, the one that can't be undone at the very bottom
-    if (SongCache.isSaved(it.id)) MenuItem("Delete my download", Icons.Rounded.ArrowCircleDown, danger = true) { close(); SongCache.drop(it.id) }
+    if (SongCache.isSaved(it.id)) MenuItem("Delete my download", Ic.downloadCircle, danger = true) { close(); SongCache.drop(it.id) }
     // only where the server lets this account delete it
-    if (it.canDelete == true) MenuItem("Delete from storage", Icons.Rounded.Delete, danger = true) { close(); Confirm.ask(DeleteSong(it)) }
+    if (it.canDelete == true) MenuItem("Delete from storage", Ic.trash, danger = true) { close(); Confirm.ask(DeleteSong(it)) }
 }
 
 /** A song's menu, opening where it is put (inside a Box). */
@@ -518,7 +499,7 @@ fun MusicScreen() {
                 Row(Modifier.padding(top = top + 11.dp).horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 3.dp), Arrangement.spacedBy(6.dp)) {
                     ShuffleChip("Shuffle all", { Icon("shuffle", 18, it) }) { m.shuffleAll() }
                     ShuffleChip("Shuffle favourites", { Icon("heart", 18, it) }) { m.shuffleFavourites() }
-                    ShuffleChip("Shuffle downloads", { Sym(Icons.Rounded.ArrowDownward, 18, it) }) { m.shuffleDownloads() }
+                    ShuffleChip("Shuffle downloads", { Sym(Ic.arrowDown, 18, it) }) { m.shuffleDownloads() }
                 }
             }
             if (m.said.text.isNotEmpty()) item("said") { Txt(m.said.text, q(13, DimText), Modifier.padding(horizontal = 28.dp).padding(top = 8.dp)) }
@@ -698,7 +679,7 @@ fun ListScreen(id: String, kind: ListKind) {
                 if (kind == ListKind.artist) {
                     RoundBtn("Add all to queue", songs.isNotEmpty(), { PlayerModel.addToQueue(songs) }) { Icon("queueAdd", 20, Pink) }
                     AddToPlaylist(songs.map { it.id })
-                    RoundBtn("Start radio", true, { App.main { Plugin.startRadio(id) } }) { Sym(Icons.Rounded.Refresh, 22, Pink) }
+                    RoundBtn("Start radio", true, { App.main { Plugin.startRadio(id) } }) { Sym(Ic.refresh, 22, Pink) }
                 } else {
                     val fav = m.fav ?: head.isFavourite
                     ListMenu(songs, if (kind == ListKind.album) fav else null, if (kind == ListKind.album && head.type == "MusicAlbum") head.id else null) { m.toggleFav(head, fav) }

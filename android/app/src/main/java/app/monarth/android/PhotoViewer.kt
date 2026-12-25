@@ -32,15 +32,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -217,7 +208,7 @@ fun PhotoViewer(show: PhotoShow, close: () -> Unit) {
             if (up || a > 0f) Column(Modifier.fillMaxSize().graphicsLayer { alpha = a }.padding(horizontal = if (wide) 60.dp else 16.dp).padding(top = if (wide) 16.dp else Insets.top + 4.dp, bottom = if (wide) 14.dp else Insets.bottom + 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.tap(up, label = "Close") { leave() }.size(44.dp).glass(RoundedCornerShape(22.dp), Bg.copy(alpha = 0.35f)), Alignment.Center) { Sym(Icons.Rounded.KeyboardArrowDown, 28) }
+                    Box(Modifier.tap(up, label = "Close") { leave() }.size(44.dp).glass(RoundedCornerShape(22.dp), Bg.copy(alpha = 0.35f)), Alignment.Center) { Sym(Ic.chevronDown, 28) }
                     val sh = Shadow(Color.Black.copy(alpha = 0.7f), blurRadius = 4 * density)
                     Column(Modifier.weight(1f), Arrangement.spacedBy(1.dp), Alignment.CenterHorizontally) {
                         Txt(day(cur), q(16, hex(0xF2F2F2), TextAlign.Center, sh), lines = 1)
@@ -230,11 +221,11 @@ fun PhotoViewer(show: PhotoShow, close: () -> Unit) {
                 info?.let { rows = it }
                 AnimatedVisibility(info != null, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) { InfoPanel(rows) }
                 Row(Modifier.glass(RoundedCornerShape(26.dp), Bg.copy(alpha = 0.45f)).padding(horizontal = 8.dp)) {
-                    Tool(if (sharing) Icons.Rounded.MoreHoriz else Icons.Rounded.Share, "Share", false, up) { if (cur != null && !sharing && activity != null) App.main { sharing = true; try { share(activity, cur) } finally { sharing = false } } }
+                    Tool(if (sharing) Ic.more else Ic.share, "Share", false, up) { if (cur != null && !sharing && activity != null) App.main { sharing = true; try { share(activity, cur) } finally { sharing = false } } }
                     val on = cur?.isFavourite == true
-                    Tool(if (on) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, "Favourite", on, up) { cur?.let { heart(it) } }
-                    Tool(if (slide) Icons.Rounded.Pause else Icons.Rounded.Slideshow, if (slide) "Pause" else "Slideshow", slide, up) { slide = !slide; if (slide) { chrome = false; info = null } }
-                    Tool(Icons.Outlined.Info, "Info", info != null, up) { if (info != null) info = null else if (cur != null) scope.launch { val r = details(cur); if (list.getOrNull(index)?.id == cur.id) info = r } }
+                    Tool(if (on) Ic.heart else Ic.heartLine, "Favourite", on, up) { cur?.let { heart(it) } }
+                    Tool(if (slide) Ic.pause else Ic.shows, if (slide) "Pause" else "Slideshow", slide, up) { slide = !slide; if (slide) { chrome = false; info = null } }
+                    Tool(Ic.info, "Info", info != null, up) { if (info != null) info = null else if (cur != null) scope.launch { val r = details(cur); if (list.getOrNull(index)?.id == cur.id) info = r } }
                 }
             }
         }

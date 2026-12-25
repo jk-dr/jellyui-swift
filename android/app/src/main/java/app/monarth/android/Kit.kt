@@ -33,9 +33,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.TextButton
@@ -140,10 +137,18 @@ fun svg(d: String): Path = pathCache.getOrPut(d) { runCatching { PathParser().pa
 fun Svg(d: String, size: Dp, color: Color, modifier: Modifier = Modifier, box: Float = 24f, stroke: Float = 0f) =
     Box(modifier.size(size).drawBehind { scale(this.size.minDimension / box, Offset.Zero) { drawPath(svg(d), color, style = if (stroke > 0) Stroke(stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round) else androidx.compose.ui.graphics.drawscope.Fill) } })
 
-/** One of the app's glyphs (iconPaths) at `size`. */
-@Composable fun Icon(name: String, size: Number = 24, color: Color = Color.White, modifier: Modifier = Modifier) = Svg(iconPaths[name] ?: "", size.toFloat().dp, color, modifier)
+/** One of the app's glyphs (Ic) at `size`. */
+@Composable fun Icon(name: String, size: Number = 24, color: Color = Color.White, modifier: Modifier = Modifier) = Sym(Ic.named(name) ?: Ic.info, size, color, modifier)
 
-/** A Material symbol, where the iPhone app uses one of Apple's (Icons.Rounded.*). */
+/** An icon as Icons.kt has it: a part drawn as a line, a solid part (traced, so its corners are soft) and one with holes. */
+fun glyph(name: String, line: String, solid: String, holed: String): ImageVector = ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).apply {
+    val ink = androidx.compose.ui.graphics.SolidColor(Color.Black); val cap = androidx.compose.ui.graphics.StrokeCap.Round; val join = androidx.compose.ui.graphics.StrokeJoin.Round
+    if (holed.isNotEmpty()) addPath(androidx.compose.ui.graphics.vector.addPathNodes(holed), androidx.compose.ui.graphics.PathFillType.EvenOdd, fill = ink)
+    if (solid.isNotEmpty()) addPath(androidx.compose.ui.graphics.vector.addPathNodes(solid), fill = ink, stroke = ink, strokeLineWidth = 2f, strokeLineCap = cap, strokeLineJoin = join)
+    if (line.isNotEmpty()) addPath(androidx.compose.ui.graphics.vector.addPathNodes(line), stroke = ink, strokeLineWidth = 2f, strokeLineCap = cap, strokeLineJoin = join)
+}.build()
+
+/** One of the app's icons (Ic.*). */
 @Composable
 fun Sym(v: ImageVector, size: Number = 20, color: Color = Color.White, modifier: Modifier = Modifier) {
     val p = rememberVectorPainter(v)
@@ -252,7 +257,7 @@ fun ErrorBox(retry: suspend () -> Unit) {
     val s = rememberCoroutineScope()
     Column(Modifier.fillMaxWidth().padding(vertical = 30.dp), Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally) {
         val off = !Net.online
-        Sym(if (off) Icons.Rounded.WifiOff else Icons.Rounded.WarningAmber, 30, DimText)
+        Sym(if (off) Ic.wifiOff else Ic.warning, 30, DimText)
         Txt(if (off) "You're offline" else "An error has occurred", q(18, DimText))
         Btn(if (busy) "Reloading…" else "Reload", Modifier.width(170.dp), busy = busy) { s.launch { busy = true; retry(); busy = false } }
         if (off) Btn("Open downloads", Modifier.width(210.dp)) { Nav.root(Lib.downloads) }
@@ -343,12 +348,10 @@ val Item.card: Card get() {
     }
 }
 
-private const val MOVIE_BADGE = "M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4a2 2 0 00-2 2v12a2 2 0 002 2h16a2 2 0 002-2V4h-4z"
-private const val SHOW_BADGE = "M21 3H3a2 2 0 00-2 2v12a2 2 0 002 2h5v2h8v-2h5a2 2 0 002-2L23 5a2 2 0 00-2-2zm0 14H3V5h18v12z"
 
 @Composable
 fun TypeBadge(t: Char, modifier: Modifier = Modifier) {
-    if (t == 'm' || t == 's') Box(modifier.padding(5.dp).background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(8.dp)).padding(4.dp)) { Svg(if (t == 'm') MOVIE_BADGE else SHOW_BADGE, 22.dp, hex(0xF2F2F2)) }
+    if (t == 'm' || t == 's') Box(modifier.padding(5.dp).background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(8.dp)).padding(4.dp)) { Sym(if (t == 'm') Ic.film else Ic.tv, 22, hex(0xF2F2F2)) }
 }
 
 @Composable

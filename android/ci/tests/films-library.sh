@@ -5,8 +5,17 @@ fresh
 launch movies
 sleep 6
 shot movies
-swipe 540 1900 540 500
-swipe 540 1900 540 500
+swipe 540 1900 540 700
+sleep 2
+shot categories
+for _ in 1 2 3 4 5 6 7 8; do swipe 540 1900 540 400 200; done
+sleep 2
+shot last-categories
+tap_text "Everything A to Z"
+sleep 3
+see "All Movies"
+shot everything
+swipe 540 1900 540 900
 sleep 2
 shot grid
 tap 540 1100

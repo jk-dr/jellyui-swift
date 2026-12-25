@@ -36,26 +36,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Block
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.CheckCircleOutline
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.FilterNone
-import androidx.compose.material.icons.rounded.HighQuality
-import androidx.compose.material.icons.rounded.HighlightOff
-import androidx.compose.material.icons.rounded.HourglassTop
-import androidx.compose.material.icons.rounded.IosShare
-import androidx.compose.material.icons.rounded.PeopleOutline
-import androidx.compose.material.icons.rounded.PersonOutline
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.VerticalAlignBottom
-import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -426,7 +406,7 @@ private fun Facts(m: DModel, show: Boolean) = FlowRow(Modifier.padding(top = 8.d
     if (!m.age.isNullOrEmpty()) Txt(m.age, q(12, MidText), Modifier.border(1.dp, hex(0x4A4A50), RoundedCornerShape(6.dp)).padding(horizontal = 5.dp, vertical = 1.dp))
     if (m.score != null && m.score > 0) Txt("★ " + "%.1f".format(Locale.getDefault(), m.score), q(14, Pink))
     Row(Modifier.background(Color.White.copy(alpha = 0.1f), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 2.dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
-        Icon(if (show) "tv" else "reel", 14, hex(0xF2F2F2))
+        Sym(if (show) Ic.tv else Ic.film, 15, hex(0xF2F2F2))
         Txt(if (show) "TV SHOW" else "MOVIE", TextStyle(hex(0xF2F2F2), 11.sp, FontWeight.Bold, letterSpacing = 0.9.sp))
     }
 }
@@ -447,8 +427,8 @@ private fun PlayButton(st: DetailState, m: DModel, h: HapticFeedback, flash: (Im
                     val ok = Plugin.request(if (st.show) "tv" else "movie", n) || isAdmin
                     st.asked = true
                     h.performHapticFeedback(if (ok) HapticFeedbackType.Confirm else HapticFeedbackType.Reject)
-                    if (ok) flash(Icons.Rounded.CheckCircle, if (st.show) "Series will begin downloading" else "Movie will begin downloading")
-                    else flash(Icons.Rounded.HourglassTop, "An Administrator will need to manually approve your request")
+                    if (ok) flash(Ic.checkCircleFill, if (st.show) "Series will begin downloading" else "Movie will begin downloading")
+                    else flash(Ic.hourglass, "An Administrator will need to manually approve your request")
                 } catch (e: Exception) { st.problem = if (e is java.io.IOException) "The server can’t be reached" else e.message ?: "Something went wrong"; h.performHapticFeedback(HapticFeedbackType.Reject) }
                 st.asking = false
             }
@@ -459,21 +439,21 @@ private fun PlayButton(st: DetailState, m: DModel, h: HapticFeedback, flash: (Im
 /** a film's fit on one row; a show's (season, favourite, share, watch party, edit, delete) take two rows of three */
 @Composable
 private fun Actions(st: DetailState, m: DModel, h: HapticFeedback, flash: (ImageVector, String) -> Unit) {
-    fun soon(what: String) { h.performHapticFeedback(HapticFeedbackType.ContextClick); flash(Icons.Rounded.AutoAwesome, "$what is coming soon") }
+    fun soon(what: String) { h.performHapticFeedback(HapticFeedbackType.ContextClick); flash(Ic.sparkles, "$what is coming soon") }
     val acts = buildList<@Composable (Modifier) -> Unit> {
         if (st.show && m.inLib) add { SeasonDownloadAction(st, it) }
         if (m.inLib && m.jf != null) add {
             val fav = st.fav ?: m.fav
-            IconAction(if (fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, "Favourite", it, if (fav) Pink else hex(0xE6E6E6)) {
+            IconAction(if (fav) Ic.heart else Ic.heartLine, "Favourite", it, if (fav) Pink else hex(0xE6E6E6)) {
                 st.fav = !fav
                 App.main { if (!Api.setFavourite(m.jf, !fav) && st.fav == !fav) st.fav = fav }
             }
         }
-        add { IconAction(Icons.Rounded.IosShare, "Share", it) { soon("Sharing") } }
-        add { IconAction(Icons.Rounded.PeopleOutline, "Watch Party", it) { soon("Watch parties") } }
+        add { IconAction(Ic.share, "Share", it) { soon("Sharing") } }
+        add { IconAction(Ic.people, "Watch Party", it) { soon("Watch parties") } }
         if (isAdmin && m.inLib) {
-            if (m.jf != null) add { IconAction(Icons.Rounded.Edit, "Edit", it) { if (Net.online) Editor.target = m.jf else flash(Icons.Rounded.WifiOff, "Come back online to edit") } }
-            if (m.canDelete) add { IconAction(Icons.Rounded.DeleteOutline, if (st.deleting) "Deleting…" else "Delete", it, Danger) { if (!st.deleting) askDelete(st, m) } }
+            if (m.jf != null) add { IconAction(Ic.edit, "Edit", it) { if (Net.online) Editor.target = m.jf else flash(Ic.wifiOff, "Come back online to edit") } }
+            if (m.canDelete) add { IconAction(Ic.trash, if (st.deleting) "Deleting…" else "Delete", it, Danger) { if (!st.deleting) askDelete(st, m) } }
         }
     }
     val cols = if (st.show) minOf(3, acts.size) else acts.size
@@ -498,7 +478,7 @@ fun WideDownload(id: String?, label: String, blocked: Boolean = false, item: Ite
     val base = Modifier.fillMaxWidth().clip(CircleShape)
     // nothing to download: a greyed-out button that says so; offline, only a download already made is shown
     if (blocked || (e == null && id != null && !Net.online)) return Row(base.background(SurfaceHi.copy(alpha = 0.5f)).heightIn(min = 44.dp), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
-        val c = hex(0xF2F2F2, 0.4f); Sym(Icons.Rounded.HighlightOff, 20, c); Txt("Cannot Download", q(16, c), lines = 1)
+        val c = hex(0xF2F2F2, 0.4f); Sym(Ic.xCircle, 20, c); Txt("Cannot Download", q(16, c), lines = 1)
     }
     val c = if (e?.state == DLState.failed) Danger else hex(0xF2F2F2)
     val live = id?.let { VideoDownloads.live(it) }
@@ -512,7 +492,7 @@ fun WideDownload(id: String?, label: String, blocked: Boolean = false, item: Ite
         drawContent()
         if (e?.going == true && live != null) { val t = 3.dp.toPx(); drawRect(Pink, Offset(0f, size.height - t), Size(size.width * maxOf(0.02f, live.progress), t)) }
     }.heightIn(min = 44.dp), Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
-        Sym(when (e?.state) { DLState.done -> Icons.Rounded.CheckCircleOutline; DLState.failed -> Icons.Rounded.Refresh; else -> Icons.Rounded.VerticalAlignBottom }, 20, c)
+        Sym(when (e?.state) { DLState.done -> Ic.checkCircle; DLState.failed -> Ic.refresh; else -> Ic.download }, 20, c)
         WideText(e, live, label, c)
     }
 }
@@ -555,7 +535,7 @@ private fun SeasonDownloadAction(st: DetailState, modifier: Modifier) {
         else { DownloadWork.askNotices(ctx); h.performHapticFeedback(HapticFeedbackType.ContextClick); VideoDownloads.startAll(ids) }
     }.called("Download $name").padding(vertical = 6.dp), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
         Box(Modifier.height(24.dp), Alignment.Center) {
-            Sym(if (finished) Icons.Rounded.CheckCircleOutline else Icons.Rounded.VerticalAlignBottom, 23, c)
+            Sym(if (finished) Ic.checkCircle else Ic.download, 23, c)
             if (all && !finished) Box(Modifier.align(Alignment.BottomCenter).graphicsLayer { translationY = 5.dp.toPx() }.size(22.dp, 2.5.dp).progressLine(Color.White.copy(alpha = 0.2f), Pink) { done.toFloat() / ids.size })
         }
         Txt(if (all && !finished) "$done of ${ids.size}" else name, q(11, c), lines = 1)
@@ -603,10 +583,10 @@ private fun CastCard(c: CastPerson) = Column(Modifier.width(92.dp).padding(6.dp)
 private fun RequestInfo(r: PendingRequest) = Column(Modifier.padding(top = 18.dp).fillMaxWidth().background(Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp)).padding(14.dp), Arrangement.spacedBy(6.dp)) {
     val s = r.seasons ?: emptyList()
     Txt("Pending request", q(13, Pink))
-    InfoRow(Icons.Rounded.PersonOutline, "Requested by", r.requestedBy ?: "Someone")
-    if (r.type == "tv") InfoRow(Icons.Rounded.FilterNone, if (s.size == 1) "Season" else "Seasons", if (s.isEmpty()) "All" else s.joinToString(", "))
-    if (r.is4k == true) InfoRow(Icons.Rounded.HighQuality, "Quality", "4K")
-    isoDate(r.created)?.let { InfoRow(Icons.Rounded.Schedule, "Asked", DateUtils.getRelativeTimeSpanString(it.toEpochMilli(), System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()) }
+    InfoRow(Ic.person, "Requested by", r.requestedBy ?: "Someone")
+    if (r.type == "tv") InfoRow(Ic.similar, if (s.size == 1) "Season" else "Seasons", if (s.isEmpty()) "All" else s.joinToString(", "))
+    if (r.is4k == true) InfoRow(Ic.quality, "Quality", "4K")
+    isoDate(r.created)?.let { InfoRow(Ic.clock, "Asked", DateUtils.getRelativeTimeSpanString(it.toEpochMilli(), System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()) }
 }
 @Composable
 private fun InfoRow(icon: ImageVector, k: String, v: String) = Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
@@ -652,7 +632,7 @@ private fun EpisodeRow(ep: Ep, download: Boolean) = Column(Modifier.padding(hori
             Box(Modifier.size(128.dp, 72.dp).clip(RoundedCornerShape(8.dp)).background(hex(0x18181C)), Alignment.Center) {
                 // not on the server: the still in grey, with a "can't play" mark where the play button would be
                 if (ep.img != null) Pic_(ep.img, Modifier.fillMaxSize().then(if (on) Modifier else Modifier.greyed()), 0.dp)
-                Box(Modifier.size(34.dp).background(Color.Black.copy(alpha = 0.55f), CircleShape), Alignment.Center) { if (on) Icon("play", 22) else Sym(Icons.Rounded.Block, 20, hex(0xB0B0B6)) }
+                Box(Modifier.size(34.dp).background(Color.Black.copy(alpha = 0.55f), CircleShape), Alignment.Center) { if (on) Icon("play", 22) else Sym(Ic.block, 20, hex(0xB0B0B6)) }
                 // the part already watched, along the still's bottom edge
                 if (ep.pct > 0) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(4.dp).progressLine(Color.Black.copy(alpha = 0.5f), Pink, round = false) { (ep.pct / 100).toFloat() })
             }
@@ -664,7 +644,7 @@ private fun EpisodeRow(ep: Ep, download: Boolean) = Column(Modifier.padding(hori
         }
         if (download && ep.jf != null) Column(verticalArrangement = Arrangement.spacedBy(2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             DownloadButton(ep.jf, 34.dp, ep.item)
-            if (isAdmin && Net.online) Box(Modifier.tap { Editor.target = ep.jf }.called("Edit episode").size(40.dp), Alignment.Center) { Sym(Icons.Rounded.Edit, 18, MidText) }
+            if (isAdmin && Net.online) Box(Modifier.tap { Editor.target = ep.jf }.called("Edit episode").size(40.dp), Alignment.Center) { Sym(Ic.edit, 18, MidText) }
         }
     }
     // the description under the still

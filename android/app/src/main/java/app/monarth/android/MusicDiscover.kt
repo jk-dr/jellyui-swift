@@ -15,12 +15,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.PlayCircleOutline
-import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -229,9 +223,9 @@ fun MusicDiscoverScreen() {
 @Composable
 private fun DiscoverMenu(open: Boolean, close: () -> Unit, reason: String?, song: DSong? = null, preview: DiscoverPreview? = null, play: (() -> Unit)? = null, dismiss: (() -> Unit)? = null) = Menu(open, close) {
     if (reason != null) Txt(reason, q(13, DimText), Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-    if (song?.preview != null && preview != null) { val on = preview.key == song.key; MenuItem(if (on) "Stop preview" else "Preview", if (on) Icons.Rounded.Stop else Icons.Rounded.PlayCircleOutline) { close(); preview.toggle(song) } }
-    if (song?.playable == true && play != null) MenuItem("Play", Icons.Rounded.PlayArrow) { close(); play() }
-    if (dismiss != null) MenuItem("Not interested", Icons.Rounded.ThumbDown, danger = true) { close(); dismiss() }
+    if (song?.preview != null && preview != null) { val on = preview.key == song.key; MenuItem(if (on) "Stop preview" else "Preview", if (on) Ic.stop else Ic.playCircle) { close(); preview.toggle(song) } }
+    if (song?.playable == true && play != null) MenuItem("Play", Ic.play) { close(); play() }
+    if (dismiss != null) MenuItem("Not interested", Ic.thumbDown, danger = true) { close(); dismiss() }
 }
 
 /** the E of a song with explicit words */
@@ -242,7 +236,7 @@ private fun Explicit() = Box(Modifier.named("Explicit").size(13.dp).background(h
 @Composable
 private fun DiscoverArt(url: String?, size: Dp, radius: Dp, previewing: Boolean = false, note: Float = size.value * 0.34f, modifier: Modifier = Modifier) = Box(modifier.size(size).clip(RoundedCornerShape(radius)).background(Surface), Alignment.Center) {
     if (url != null) Pic_(url, Modifier.fillMaxSize(), 0.dp) else Icon("music", note, hex(0x2C2C30))
-    if (previewing) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)), Alignment.Center) { Sym(Icons.AutoMirrored.Rounded.VolumeUp, size.value * if (size > 100.dp) 0.24f else 0.36f) }
+    if (previewing) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)), Alignment.Center) { Sym(Ic.volume, size.value * if (size > 100.dp) 0.24f else 0.36f) }
 }
 
 /** A song the server doesn't have yet. A tap plays it (the server fetches it the first time); hold for a 30 s preview, the reason, or
@@ -348,7 +342,7 @@ private fun DiscoverSongRow(song: DSong, number: Int?, preview: DiscoverPreview,
                 Txt(sub, q(12, DimText), lines = 1)
             }
             // still being found: a spinner on the row (it is not dimmed)
-            if (song.inLibrary == true) Txt("In library", q(11, DimText)) else if (!ready) Spinner(Pink, 16.dp) else if (previewing && number != null) Sym(Icons.AutoMirrored.Rounded.VolumeUp, 17, Pink)
+            if (song.inLibrary == true) Txt("In library", q(11, DimText)) else if (!ready) Spinner(Pink, 16.dp) else if (previewing && number != null) Sym(Ic.volume, 17, Pink)
         }
         Box(Modifier.align(Alignment.BottomEnd).padding(end = 28.dp)) { DiscoverMenu(menu, { menu = false }, null, song, preview, play) }
     }

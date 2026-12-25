@@ -7,11 +7,6 @@ import android.os.PowerManager
 import androidx.annotation.OptIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Cast
-import androidx.compose.material.icons.rounded.CastConnected
-import androidx.compose.material.icons.rounded.PhoneAndroid
-import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -407,7 +402,7 @@ fun CastButton(modifier: Modifier = Modifier) {
     var open by remember { mutableStateOf(false) }
     val on = Television.name != null
     Box(modifier) {
-        Box(Modifier.tap(label = Television.name?.let { "Playing on $it" } ?: "Play on a television") { open = true }.size(44.dp), Alignment.Center) { Sym(if (on) Icons.Rounded.CastConnected else Icons.Rounded.Cast, 22, if (on) Pink else hex(0xF2F2F2)) }
-        Menu(open, { open = false }) { for (l in tvLines()) MenuItem(l.label, if (l.phone) Icons.Rounded.PhoneAndroid else Icons.Rounded.Tv, l.on) { open = false; l.press() } }
+        Box(Modifier.tap(label = Television.name?.let { "Playing on $it" } ?: "Play on a television") { open = true }.size(44.dp), Alignment.Center) { Sym(if (on) Ic.castOn else Ic.cast, 22, if (on) Pink else hex(0xF2F2F2)) }
+        Menu(open, { open = false }) { for (l in tvLines()) MenuItem(l.label, if (l.phone) Ic.phone else Ic.tv, l.on) { open = false; l.press() } }
     }
 }

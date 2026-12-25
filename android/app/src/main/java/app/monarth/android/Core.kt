@@ -272,7 +272,7 @@ object Api {
     suspend fun views(): List<Item> = get<ItemsResult>("/UserViews", mapOf("userId" to uid)).items
     suspend fun resume(): List<Item> = get<ItemsResult>("/UserItems/Resume", mapOf("userId" to uid, "Limit" to 12, "MediaTypes" to "Video", "EnableImageTypes" to "Backdrop,Thumb,Primary")).items
     suspend fun recent(kind: String, limit: Int = 24) = items(mapOf("IncludeItemTypes" to kind, "Recursive" to true, "SortBy" to "DateCreated", "SortOrder" to "Descending", "Limit" to limit, "EnableImageTypes" to "Primary,Backdrop", "ImageTypeLimit" to 1))
-    suspend fun library(kind: String) = items(mapOf("IncludeItemTypes" to kind, "Recursive" to true, "SortBy" to "SortName", "SortOrder" to "Ascending", "Limit" to 5000, "EnableImageTypes" to "Primary", "ImageTypeLimit" to 1))
+    suspend fun library(kind: String) = items(mapOf("IncludeItemTypes" to kind, "Recursive" to true, "Fields" to "Genres", "SortBy" to "SortName", "SortOrder" to "Ascending", "Limit" to 5000, "EnableImageTypes" to "Primary", "ImageTypeLimit" to 1))
 
     /** Not /Users/{id}/Items/{id}: that one always counts every song under an album or artist, which takes the server seconds. */
     const val itemFields = "Overview,Genres,People,MediaSources,MediaStreams,Studios,Taglines,ProviderIds,RemoteTrailers,ChildCount,DateCreated,PremiereDate,Chapters,Trickplay,ExternalUrls,CanDelete,AlbumArtist,Path,PrimaryImageAspectRatio"

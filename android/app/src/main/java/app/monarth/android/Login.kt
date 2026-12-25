@@ -28,13 +28,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Dns
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -126,20 +119,20 @@ fun LoginView() {
             }
             if (step == 0) {
                 Txt("Enter the address of your server", q(15, DimText), Modifier.padding(start = 4.dp, bottom = 12.dp))
-                Field("192.168.1.10:8096 or media.example.com", address, { address = it }, Icons.Rounded.Dns, KeyboardType.Uri, ImeAction.Go) { connect() }
+                Field("192.168.1.10:8096 or media.example.com", address, { address = it }, Ic.server, KeyboardType.Uri, ImeAction.Go) { connect() }
                 Err(error)
                 Btn(if (busy) "Connecting…" else "Continue", kind = BtnKind.primary, busy = busy) { connect() }
             } else {
                 Row(Modifier.padding(bottom = 16.dp).background(SurfaceHi, CircleShape).padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                    Sym(Icons.Rounded.Dns, 14, DimText)
+                    Sym(Ic.server, 14, DimText)
                     Txt(serverName.ifEmpty { Session.server }, q(14, Pink), Modifier.weight(1f, false), 1)
                     Spacer(Modifier.width(1.dp).height(14.dp).background(Color.White.copy(alpha = 0.12f)))
-                    Box(Modifier.tap(label = "Change server") { step = 0; error = ""; showPw = false }.size(28.dp), Alignment.Center) { Sym(Icons.Rounded.Close, 15, DimText) }
+                    Box(Modifier.tap(label = "Change server") { step = 0; error = ""; showPw = false }.size(28.dp), Alignment.Center) { Sym(Ic.close, 15, DimText) }
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Field("Username", user, { user = it }, Icons.Rounded.Person, KeyboardType.Text, ImeAction.Next, type = ContentType.Username) { pwFocus.requestFocus() }
-                    Field("Password", pw, { pw = it }, Icons.Rounded.Lock, KeyboardType.Password, ImeAction.Go, Modifier.focusRequester(pwFocus), !showPw, ContentType.Password, {
-                        Box(Modifier.tap(label = if (showPw) "Hide password" else "Show password") { showPw = !showPw }.size(40.dp), Alignment.Center) { Sym(if (showPw) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, 20, DimText) }
+                    Field("Username", user, { user = it }, Ic.person, KeyboardType.Text, ImeAction.Next, type = ContentType.Username) { pwFocus.requestFocus() }
+                    Field("Password", pw, { pw = it }, Ic.lock, KeyboardType.Password, ImeAction.Go, Modifier.focusRequester(pwFocus), !showPw, ContentType.Password, {
+                        Box(Modifier.tap(label = if (showPw) "Hide password" else "Show password") { showPw = !showPw }.size(40.dp), Alignment.Center) { Sym(if (showPw) Ic.eyeOff else Ic.eye, 20, DimText) }
                     }) { signIn() }
                 }
                 Err(error)

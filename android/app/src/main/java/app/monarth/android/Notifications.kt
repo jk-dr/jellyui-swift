@@ -30,17 +30,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckCircleOutline
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Dns
-import androidx.compose.material.icons.rounded.HighlightOff
-import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material.icons.rounded.NotificationsNone
-import androidx.compose.material.icons.rounded.NotificationsOff
-import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -221,7 +210,7 @@ fun BellButton() {
     }
     Box(Modifier.tap { Notes.show() }.semantics { contentDescription = if (n > 0) "Notifications, $n new" else "Notifications" }.size(40.dp), Alignment.Center) {
         AnimatedContent(n > 0, Modifier.graphicsLayer { rotationZ = shake.value; transformOrigin = TransformOrigin(0.5f, 0.1f) }, label = "bell",
-            transitionSpec = { fadeIn(tween(180)) + scaleIn(tween(180), 0.7f) togetherWith fadeOut(tween(140)) + scaleOut(tween(140), 0.7f) }) { on -> Sym(if (on) Icons.Rounded.Notifications else Icons.Rounded.NotificationsNone, 24, Pink) }
+            transitionSpec = { fadeIn(tween(180)) + scaleIn(tween(180), 0.7f) togetherWith fadeOut(tween(140)) + scaleOut(tween(140), 0.7f) }) { on -> Sym(if (on) Ic.bell else Ic.bellLine, 24, Pink) }
         if (n > 0) Box(Modifier.align(Alignment.TopEnd).offset((-2).dp, 4.dp).sizeIn(minWidth = 16.dp, minHeight = 16.dp).background(NewRed, CircleShape).padding(horizontal = 4.dp), Alignment.Center) {
             Txt(if (n > 9) "9+" else "$n", TextStyle(Color.White, 10.sp, FontWeight.Bold, lineHeight = 12.sp))
         }
@@ -294,12 +283,12 @@ private fun NotificationsPanel() {
         Row(Modifier.fillMaxWidth().drawBehind { if (list.canScrollBackward) drawRect(Color.White, Offset(0f, size.height - 1.dp.toPx()), Size(size.width, 1.dp.toPx()), 0.07f) } // a hairline once the list is under it
             .padding(start = 20.dp, end = 17.dp, top = 19.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
             Txt("Notifications", q(26, Pink), Modifier.weight(1f).heavy(0.8f))
-            Box(Modifier.tap { Notes.hide() }.semantics { contentDescription = "Close" }.size(40.dp), Alignment.Center) { Box(Modifier.size(34.dp).background(SurfaceHi, CircleShape), Alignment.Center) { Sym(Icons.Rounded.Close, 19, MidText) } }
+            Box(Modifier.tap { Notes.hide() }.semantics { contentDescription = "Close" }.size(40.dp), Alignment.Center) { Box(Modifier.size(34.dp).background(SurfaceHi, CircleShape), Alignment.Center) { Sym(Ic.close, 19, MidText) } }
         }
         LazyColumn(Modifier.fillMaxSize().clipToBounds().nestedScroll(conn).graphicsLayer { translationY = pull.value }, list, PaddingValues(start = 20.dp, end = 20.dp, bottom = 40.dp + Insets.bottom)) {
             if (!Net.online) {
                 // nothing can be fetched without a connection
-                item(key = "offline") { Empty(Icons.Rounded.WifiOff, "Come back online to view notifications") }
+                item(key = "offline") { Empty(Ic.wifiOff, "Come back online to view notifications") }
                 return@LazyColumn
             }
             items(Notes.pending, { "p${it.id}" }, { "request" }) { r -> RequestRow(r, busy == r.id, Modifier.animateItem()) { decide(r, it) } }
@@ -308,7 +297,7 @@ private fun NotificationsPanel() {
                 item(key = "gap") { Spacer(Modifier.height(if (Notes.pending.isEmpty()) 6.dp else 16.dp)) } // no heading over the rest
                 items(Notes.items, { it.id }, { "note" }) { n -> NoteRow(n, Modifier.animateItem()) }
             } else if (Notes.pending.isEmpty()) item(key = "none") {
-                if (Notes.loaded) Empty(Icons.Rounded.NotificationsOff, "You're all caught up") else Box(Modifier.fillMaxWidth().padding(top = 80.dp), Alignment.Center) { Spinner(DimText) }
+                if (Notes.loaded) Empty(Ic.bellOff, "You're all caught up") else Box(Modifier.fillMaxWidth().padding(top = 80.dp), Alignment.Center) { Spinner(DimText) }
             }
         }
     }
@@ -336,8 +325,8 @@ private fun RequestRow(r: PendingRequest, busy: Boolean, modifier: Modifier, dec
             Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
                 Txt(r.title, q(16, Pink), Modifier.padding(end = 14.dp), 1); Txt(meta, q(12, DimText), lines = 1); Txt("Requested by ${r.requestedBy ?: "someone"}", q(12, DimText), lines = 1)
                 Row(Modifier.padding(top = 5.dp).alpha(if (busy) 0.5f else 1f), Arrangement.spacedBy(8.dp)) {
-                    Pill(Icons.Rounded.Check, "Approve", Color(70, 180, 110).copy(alpha = 0.25f), hex(0x8FE0AE), !busy) { decide("approve") }
-                    Pill(Icons.Rounded.Close, "Deny", Color(224, 64, 64).copy(alpha = 0.2f), hex(0xFF9A9A), !busy) { decide("decline") }
+                    Pill(Ic.check, "Approve", Color(70, 180, 110).copy(alpha = 0.25f), hex(0x8FE0AE), !busy) { decide("approve") }
+                    Pill(Ic.close, "Deny", Color(224, 64, 64).copy(alpha = 0.2f), hex(0xFF9A9A), !busy) { decide("decline") }
                 }
             }
         }
@@ -352,14 +341,14 @@ private fun Pill(icon: ImageVector, label: String, bg: Color, fg: Color, on: Boo
 @Composable
 private fun NoteRow(n: BellItem, modifier: Modifier) {
     val (icon, tint) = when (n.kind) {
-        BellItem.Kind.added, BellItem.Kind.available -> Icons.Rounded.AutoAwesome to 0x8FE0AEL
-        BellItem.Kind.approved -> Icons.Rounded.CheckCircleOutline to 0x8FE0AEL
-        BellItem.Kind.declined -> Icons.Rounded.HighlightOff to 0xFF9A9AL
+        BellItem.Kind.added, BellItem.Kind.available -> Ic.sparkles to 0x8FE0AEL
+        BellItem.Kind.approved -> Ic.checkCircle to 0x8FE0AEL
+        BellItem.Kind.declined -> Ic.xCircle to 0xFF9A9AL
         // the server's jobs: a server, grey when done, amber while running, red when it failed
-        BellItem.Kind.jobDone -> Icons.Rounded.Dns to 0x9A9AA0L
-        BellItem.Kind.jobFailed -> Icons.Rounded.Dns to 0xFF9A9AL
-        BellItem.Kind.running -> Icons.Rounded.Dns to 0xF2C46DL
-        BellItem.Kind.info -> Icons.Rounded.NotificationsNone to 0xF8CCCCL
+        BellItem.Kind.jobDone -> Ic.server to 0x9A9AA0L
+        BellItem.Kind.jobFailed -> Ic.server to 0xFF9A9AL
+        BellItem.Kind.running -> Ic.server to 0xF2C46DL
+        BellItem.Kind.info -> Ic.bellLine to 0xF8CCCCL
     }
     val new = Notes.isNew(n)
     // a new line stands out from the ones seen before (its colour reaches a little past the words)

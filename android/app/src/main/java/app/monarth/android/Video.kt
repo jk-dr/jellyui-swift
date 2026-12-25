@@ -53,36 +53,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.PeopleOutline
-import androidx.compose.material.icons.outlined.Subtitles
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.BrightnessLow
-import androidx.compose.material.icons.rounded.Cast
-import androidx.compose.material.icons.rounded.CastConnected
-import androidx.compose.material.icons.rounded.FastForward
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.FilterNone
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.LightMode
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PictureInPictureAlt
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Replay
-import androidx.compose.material.icons.rounded.ScreenRotation
-import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.Subtitles
-import androidx.compose.material.icons.rounded.SwapHoriz
-import androidx.compose.material.icons.rounded.TouchApp
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.VideoLibrary
-import androidx.compose.material.icons.rounded.ZoomOutMap
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -275,7 +245,7 @@ private fun Stage(pb: VideoModel, activity: ComponentActivity, onExit: () -> Uni
 @Composable
 private fun OnTelevision(pb: VideoModel) = Box(Modifier.fillMaxSize().background(Bg), Alignment.TopCenter) {
     pb.poster?.let { Pic_(it, Modifier.fillMaxSize().alpha(0.22f), 0.dp) }
-    Row(Modifier.padding(top = 76.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) { Sym(Icons.Rounded.CastConnected, 18, Pink); Txt("Playing on ${Television.name ?: "the television"}", q(14, hex(0xD4D4D4)), lines = 1) }
+    Row(Modifier.padding(top = 76.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) { Sym(Ic.castOn, 18, Pink); Txt("Playing on ${Television.name ?: "the television"}", q(14, hex(0xD4D4D4)), lines = 1) }
 }
 
 /** The film itself: a surface of its own (its colours, HDR and battery are the system's best there), sized to the picture's shape. */
@@ -382,22 +352,22 @@ private fun Controls(st: VideoStage, w: Dp) {
             drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f)), size.height - b, size.height), Offset(0f, size.height - b), Size(size.width, b))
         })
         Row(Modifier.padding(start = if (fold?.book == true) fold.right else 0.dp).align(Alignment.Center).shownBy(middle), Arrangement.spacedBy(if (wide) 30.dp else 6.dp), Alignment.CenterVertically) {
-            if (pb.isEpisode) Step(Icons.Rounded.SkipPrevious, "Previous episode", pb.prevId, st)
+            if (pb.isEpisode) Step(Ic.skipPrev, "Previous episode", pb.prevId, st)
             if (!pb.isLive) Jump(-Settings.skipBack, st)
             Box(Modifier.tap { st.togglePlay() }.size(84.dp).soft().described(if (st.playing) "Pause" else "Play"), Alignment.Center) {
-                AnimatedContent(st.playing, transitionSpec = { (fadeIn(tween(120)) + scaleIn(tween(160), 0.7f)) togetherWith (fadeOut(tween(90)) + scaleOut(tween(120), 0.7f)) }, label = "play") { Sym(if (it) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, 66) }
+                AnimatedContent(st.playing, transitionSpec = { (fadeIn(tween(120)) + scaleIn(tween(160), 0.7f)) togetherWith (fadeOut(tween(90)) + scaleOut(tween(120), 0.7f)) }, label = "play") { Sym(if (it) Ic.pause else Ic.play, 66) }
             }
             if (!pb.isLive) Jump(Settings.skipFwd, st)
-            if (pb.isEpisode) Step(Icons.Rounded.SkipNext, "Next episode", pb.nextId, st)
+            if (pb.isEpisode) Step(Ic.skipNext, "Next episode", pb.nextId, st)
         }
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.shownBy(rest).padding(start = padL, end = padR, top = if (wide) 16.dp else top + 12.dp).fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                Round(Icons.Rounded.KeyboardArrowDown, "Close") { st.exit() }
+                Round(Ic.chevronDown, "Close") { st.exit() }
                 Column(Modifier.weight(1f), Arrangement.spacedBy(1.dp), Alignment.CenterHorizontally) {
                     Txt(pb.title, q(17, hex(0xF2F2F2), shadow = shade), lines = 1)
                     if (pb.epLabel.isNotEmpty()) Txt(pb.epLabel, q(13, hex(0xC4C4C4), shadow = shade), lines = 1)
                 }
-                Round(Icons.Rounded.MoreHoriz, "More", tray == VTray.more) { if (tray == VTray.more) st.closeTray() else st.open(VTray.more) }
+                Round(Ic.more, "More", tray == VTray.more) { if (tray == VTray.more) st.closeTray() else st.open(VTray.more) }
             }
             // who is in it, while it is paused: the first few faces, and the whole cast on a tap
             AnimatedVisibility(wide && !st.playing && !st.buffering && calm && tray == null && pb.clientStarted && pb.cast.isNotEmpty(), Modifier.padding(start = padL + 2.dp, top = 12.dp), fadeIn(tween(300, 500)), fadeOut(tween(120))) {
@@ -430,7 +400,7 @@ private fun Round(v: ImageVector, label: String, on: Boolean = false, action: ()
 /** skip back or on, with the number of seconds in it */
 @Composable
 private fun Jump(d: Int, st: VideoStage) = Box(Modifier.tap(press = true) { st.skip(d) }.size(64.dp, 72.dp).soft().described(if (d < 0) "Back ${-d} seconds" else "Forward $d seconds"), Alignment.Center) {
-    Sym(Icons.Rounded.Replay, 44, modifier = Modifier.graphicsLayer { if (d > 0) scaleX = -1f })
+    Sym(Ic.replay, 44, modifier = Modifier.graphicsLayer { if (d > 0) scaleX = -1f })
     // (the arrow's circle sits a little below the middle of its box)
     Txt("${abs(d)}", q(12.5f), Modifier.offset(y = 3.5.dp).heavy(0.5f).clearAndSetSemantics {}, 1)
 }
@@ -452,14 +422,14 @@ private fun Bar(st: VideoStage, room: Dp, modifier: Modifier) = Box(modifier.fil
     }) { t ->
         when (t) {
             null -> Row(Modifier.padding(horizontal = 8.dp)) {
-                BarBtn(Icons.Rounded.LockOpen, "Lock") { st.lock() }
-                if (!pb.isLive) BarBtn(Icons.Rounded.Speed, if (st.speed == 1f) "Speed" else speedText(st.speed), st.speed != 1f) { st.open(VTray.speed) }
-                if (pb.eps.size > 1) BarBtn(Icons.Rounded.VideoLibrary, "Episodes") { st.open(VTray.episodes) }
+                BarBtn(Ic.unlock, "Lock") { st.lock() }
+                if (!pb.isLive) BarBtn(Ic.speed, if (st.speed == 1f) "Speed" else speedText(st.speed), st.speed != 1f) { st.open(VTray.speed) }
+                if (pb.eps.size > 1) BarBtn(Ic.episodes, "Episodes") { st.open(VTray.episodes) }
                 if (!pb.ms?.subs.isNullOrEmpty() || (pb.ms?.audio?.size ?: 0) > 1) {
                     val on = pb.subIndex > -1 || st.textSub > -1
-                    BarBtn(if (on) Icons.Rounded.Subtitles else Icons.Outlined.Subtitles, "Subtitles", on) { st.open(VTray.subs) }
+                    BarBtn(if (on) Ic.subtitlesFill else Ic.subtitles, "Subtitles", on) { st.open(VTray.subs) }
                 }
-                if (Television.near) BarBtn(if (st.onTv) Icons.Rounded.CastConnected else Icons.Rounded.Cast, "Play on", st.onTv) { st.open(VTray.tv) }
+                if (Television.near) BarBtn(if (st.onTv) Ic.castOn else Ic.cast, "Play on", st.onTv) { st.open(VTray.tv) }
             }
             VTray.more -> More(st)
             else -> Tray(st, t, Modifier.width(if (t == VTray.speed || t == VTray.quality || t == VTray.subs || t == VTray.tv) minOf(room, 560.dp) else room))
@@ -477,12 +447,12 @@ private fun BarBtn(v: ImageVector, label: String, on: Boolean = false, modifier:
 @Composable
 private fun More(st: VideoStage) = Row(Modifier.widthIn(max = 470.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
     val pb = st.pb; val each = Modifier.weight(1f)
-    if (pb.local == null) BarBtn(Icons.Rounded.Tune, "Quality", pb.maxBitrate < 120_000_000, each) { st.open(VTray.quality) }
-    if (pb.cast.isNotEmpty()) BarBtn(Icons.Outlined.PeopleOutline, "Cast", modifier = each) { st.open(VTray.cast) }
-    if (!pb.isLive && pb.local == null) BarBtn(Icons.Rounded.FilterNone, "Similar", modifier = each) { st.open(VTray.similar) }
-    BarBtn(if (st.fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, "Favourite", st.fav, each) { st.favourite() }
-    if (st.session.canPop) BarBtn(Icons.Rounded.PictureInPictureAlt, "Pop out", modifier = each) { st.closeTray(); st.session.pop() }
-    BarBtn(Icons.Rounded.ScreenRotation, "Rotate", !st.landscapeLock, each) { st.rotate() }
+    if (pb.local == null) BarBtn(Ic.sliders, "Quality", pb.maxBitrate < 120_000_000, each) { st.open(VTray.quality) }
+    if (pb.cast.isNotEmpty()) BarBtn(Ic.people, "Cast", modifier = each) { st.open(VTray.cast) }
+    if (!pb.isLive && pb.local == null) BarBtn(Ic.similar, "Similar", modifier = each) { st.open(VTray.similar) }
+    BarBtn(if (st.fav) Ic.heart else Ic.heartLine, "Favourite", st.fav, each) { st.favourite() }
+    if (st.session.canPop) BarBtn(Ic.pip, "Pop out", modifier = each) { st.closeTray(); st.session.pop() }
+    BarBtn(Ic.rotate, "Rotate", !st.landscapeLock, each) { st.rotate() }
     TrayClose { st.closeTray() }
 }
 
@@ -542,13 +512,13 @@ private fun RowScope.Lines(name: String?, rows: List<Line>) = Column(Modifier.we
 private fun BoxScope.Over(st: VideoStage, w: Dp) {
     val pb = st.pb
     if (st.fast) Row(Modifier.align(Alignment.TopCenter).padding(top = 22.dp).height(34.dp).background(Color.Black.copy(alpha = 0.55f), CircleShape).padding(horizontal = 16.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-        Txt(speedText(if (st.speed >= 2) 3f else 2f), q(15)); Sym(Icons.Rounded.FastForward, 16)
+        Txt(speedText(if (st.speed >= 2) 3f else 2f), q(15)); Sym(Ic.forward, 16)
     }
     var b by remember { mutableStateOf(0f) }
     st.bright?.let { b = it }
     AnimatedVisibility(st.bright != null, Modifier.align(Alignment.CenterStart).padding(start = side(true) + 8.dp), fadeIn(tween(120)), fadeOut(tween(300))) {
         Column(Modifier.width(44.dp).background(Color.Black.copy(alpha = 0.55f), CircleShape).padding(vertical = 14.dp), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
-            Sym(if (b > 0.5f) Icons.Rounded.LightMode else Icons.Rounded.BrightnessLow, 20)
+            Sym(if (b > 0.5f) Ic.sun else Ic.sunLow, 20)
             Canvas(Modifier.size(5.dp, 120.dp)) {
                 val r = CornerRadius(size.width / 2); val h = max(size.width, size.height * b)
                 drawRoundRect(Color.White.copy(alpha = 0.28f), cornerRadius = r); drawRoundRect(Pink, Offset(0f, size.height - h), Size(size.width, h), r)
@@ -563,7 +533,7 @@ private fun BoxScope.Over(st: VideoStage, w: Dp) {
     AnimatedVisibility(st.skipSeg != null && calm && !st.hint && !st.locked, Modifier.align(Alignment.BottomEnd).padding(end = right, bottom = lift), fadeIn(tween(200)), fadeOut(tween(200))) {
         val s = seg ?: return@AnimatedVisibility
         Row(Modifier.tap { st.skipSegment(s) }.height(42.dp).background(Pink, CircleShape).padding(horizontal = 18.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
-            Txt("Skip ${st.segLabel(s.type)}", q(15, Bg), lines = 1); Sym(Icons.Rounded.FastForward, 16, Bg)
+            Txt("Skip ${st.segLabel(s.type)}", q(15, Bg), lines = 1); Sym(Ic.forward, 16, Bg)
         }
     }
     var ep by remember { mutableStateOf<VEp?>(null) }
@@ -577,14 +547,14 @@ private fun BoxScope.Over(st: VideoStage, w: Dp) {
         val seen = animateFloatAsState(if (st.unlockShown) 1f else 0f, tween(if (st.unlockShown) 160 else 260), label = "unlock")
         Box(Modifier.fillMaxSize().tap(press = false, label = "Show the unlock button") { st.showUnlock() }) {
             Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 34.dp).shownBy(seen).tap { st.unlock() }.height(46.dp).background(Pink, CircleShape).padding(horizontal = 22.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                Sym(Icons.Rounded.Lock, 18, Bg); Txt("Unlock", q(16, Bg), lines = 1)
+                Sym(Ic.lock, 18, Bg); Txt("Unlock", q(16, Bg), lines = 1)
             }
         }
     }
 }
 
-private val hints = listOf(Triple(Icons.Rounded.SwapHoriz, "Slide sideways", "Move through it"), Triple(Icons.Rounded.LightMode, "Slide the left side", "Brightness"), Triple(Icons.Rounded.TouchApp, "Hold", "Double speed"),
-    Triple(Icons.Rounded.ZoomOutMap, "Pinch out", "Fill the screen"), Triple(Icons.Rounded.ArrowDownward, "Pull down", "Close"))
+private val hints = listOf(Triple(Ic.slide, "Slide sideways", "Move through it"), Triple(Ic.sun, "Slide the left side", "Brightness"), Triple(Ic.touch, "Hold", "Double speed"),
+    Triple(Ic.expand, "Pinch out", "Fill the screen"), Triple(Ic.arrowDown, "Pull down", "Close"))
 /** the first film only: what a finger on the picture does */
 @Composable
 private fun HintCard() = Row(Modifier.padding(horizontal = 16.dp).widthIn(max = 640.dp).fillMaxWidth().glassPlain(RoundedCornerShape(26.dp), Bg.copy(alpha = 0.55f)).padding(vertical = 18.dp, horizontal = 10.dp)) {

@@ -8,13 +8,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material.icons.automirrored.rounded.Undo
-import androidx.compose.material.icons.rounded.Bookmark
-import androidx.compose.material.icons.rounded.BookmarkBorder
-import androidx.compose.material.icons.rounded.BrightnessHigh
-import androidx.compose.material.icons.rounded.BrightnessLow
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
@@ -71,12 +64,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
-import androidx.compose.material.icons.rounded.FormatSize
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.TextDecrease
-import androidx.compose.material.icons.rounded.TextIncrease
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -316,7 +303,7 @@ fun BookReader(saved: SavedBook, close: () -> Unit) {
             }
 
             // a ribbon on a bookmarked page
-            AnimatedVisibility(!chrome && here.isNotEmpty(), Modifier.align(Alignment.TopEnd).padding(top = Insets.top + 8.dp, end = 22.dp), fadeIn(tween(200)), fadeOut(tween(200))) { Box(Modifier.called("Bookmarked")) { Sym(Icons.Rounded.Bookmark, 24, accent) } }
+            AnimatedVisibility(!chrome && here.isNotEmpty(), Modifier.align(Alignment.TopEnd).padding(top = Insets.top + 8.dp, end = 22.dp), fadeIn(tween(200)), fadeOut(tween(200))) { Box(Modifier.called("Bookmarked")) { Sym(Ic.bookmark, 24, accent) } }
             AnimatedVisibility(chrome && failed.isEmpty(), Modifier.fillMaxSize(), fadeIn(tween(200)), fadeOut(tween(200))) {
                 Box(Modifier.fillMaxSize()) {
                     val backing = (if (isComic) Color.Black else hex(theme.bg)).copy(alpha = 0.94f)
@@ -330,13 +317,13 @@ fun BookReader(saved: SavedBook, close: () -> Unit) {
 
                     Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(backing, backing, backing.copy(alpha = 0f)))).padding(horizontal = 16.dp).padding(top = Insets.top + 4.dp, bottom = 14.dp),
                         Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                        Disc(Icons.Rounded.KeyboardArrowDown, "Close", 28, action = close)
+                        Disc(Ic.chevronDown, "Close", 28, action = close)
                         Column(Modifier.weight(1f), Arrangement.spacedBy(1.dp), Alignment.CenterHorizontally) {
                             Txt(saved.title, q(16, light, TextAlign.Center), lines = 1)
                             saved.author?.let { Txt(it, q(12, light.copy(alpha = 0.7f), TextAlign.Center), lines = 1) }
                         }
-                        Disc(if (here.isEmpty()) Icons.Rounded.BookmarkBorder else Icons.Rounded.Bookmark, if (here.isEmpty()) "Bookmark this page" else "Remove the bookmark", 22, here.isNotEmpty()) { ribbon() }
-                        Disc(Icons.Rounded.FormatSize, "Reading settings", 22, panel == ReadPanel.look) { panel = if (panel == ReadPanel.look) null else ReadPanel.look }
+                        Disc(if (here.isEmpty()) Ic.bookmarkLine else Ic.bookmark, if (here.isEmpty()) "Bookmark this page" else "Remove the bookmark", 22, here.isNotEmpty()) { ribbon() }
+                        Disc(Ic.textSize, "Reading settings", 22, panel == ReadPanel.look) { panel = if (panel == ReadPanel.look) null else ReadPanel.look }
                     }
 
                     if (panel == ReadPanel.find) Box(Modifier.align(Alignment.TopCenter).padding(horizontal = 16.dp).padding(top = Insets.top + 66.dp).widthIn(max = 560.dp).fillMaxWidth().sheet(26).pointerInput(Unit) { detectTapGestures { } }) {
@@ -344,7 +331,7 @@ fun BookReader(saved: SavedBook, close: () -> Unit) {
                     } else Column(Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp).padding(bottom = Insets.bottom + 6.dp).widthIn(max = 560.dp).fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
                         val b = back
                         if (b != null && panel == null) Row(Modifier.tap { val p = pager; if (p != null) p.open(BookNote(part = b.part, partPlace = b.f, place = b.place)) else to(b.part); back = null }.sheet(20).padding(horizontal = 16.dp).height(40.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                            Sym(Icons.AutoMirrored.Rounded.Undo, 18, light); Txt("Back to " + if (pager != null) "${(b.place * 100).roundToInt()}%" else "page ${b.part + 1}", q(14, light), lines = 1)
+                            Sym(Ic.undo, 18, light); Txt("Back to " + if (pager != null) "${(b.place * 100).roundToInt()}%" else "page ${b.part + 1}", q(14, light), lines = 1)
                         }
                         AnimatedContent(panel, Modifier.fillMaxWidth().sheet(26).pointerInput(Unit) { detectTapGestures { } }, // a tap between the buttons isn't one on the page
                             transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(120)) using SizeTransform(true) { _, _ -> spring(0.88f, 341f) } }, contentAlignment = Alignment.BottomCenter, label = "panel") { which ->
@@ -353,8 +340,8 @@ fun BookReader(saved: SavedBook, close: () -> Unit) {
                             else if (which == ReadPanel.look) Look(saved.kind, high * 0.5f, dark, inks, ::bright)
                             else Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp).height(58.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
                                 @Composable fun Tool(icon: ImageVector, label: String, action: () -> Unit) = Box(Modifier.tap(label = label, action = action).size(40.dp, 54.dp), Alignment.Center) { Sym(icon, 24, light) }
-                                Tool(Icons.AutoMirrored.Rounded.FormatListBulleted, "Contents, bookmarks and highlights") { tab = if (p == null || p.book.marks.isEmpty()) ReadTab.marks else ReadTab.contents; panel = ReadPanel.contents }
-                                if (p != null || (doc != null && PdfBook.READS)) Tool(Icons.Rounded.Search, "Search in the book") { panel = ReadPanel.find }
+                                Tool(Ic.list, "Contents, bookmarks and highlights") { tab = if (p == null || p.book.marks.isEmpty()) ReadTab.marks else ReadTab.contents; panel = ReadPanel.contents }
+                                if (p != null || (doc != null && PdfBook.READS)) Tool(Ic.search, "Search in the book") { panel = ReadPanel.find }
                                 ReadSlider(drag ?: place().toFloat(), accent, light.copy(alpha = 0.22f), Modifier.weight(1f).padding(start = 4.dp), { drag = it }) {
                                     val f = drag
                                     drag = null
@@ -431,7 +418,7 @@ private fun Contents(p: EpubPager?, page: Int, notes: List<BookNote>, tab: ReadT
                     Txt(n.text.ifEmpty { "Bookmark" }, q(15, inks.light), lines = 3)
                     Txt(if (p != null) listOfNotNull(markAt(marks, n.part)?.title, "${(n.place * 100).roundToInt()}%").joinToString(" · ") else "Page ${n.part + 1}", q(12, inks.light.copy(alpha = 0.6f)), lines = 1)
                 }
-                Box(Modifier.tap(label = "Remove") { drop(n) }.size(44.dp), Alignment.Center) { Sym(Icons.Rounded.Close, 18, inks.light.copy(alpha = 0.6f)) }
+                Box(Modifier.tap(label = "Remove") { drop(n) }.size(44.dp), Alignment.Center) { Sym(Ic.close, 18, inks.light.copy(alpha = 0.6f)) }
             }
         }
     }
@@ -446,12 +433,12 @@ private fun Finder(query: String, type: (String) -> Unit, hits: List<Hit>, looki
     val want = remember { FocusRequester() }; val keys = LocalFocusManager.current
     LaunchedEffect(Unit) { want.requestFocus() }
     Row(Modifier.height(56.dp).padding(start = 18.dp, end = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-        Sym(Icons.Rounded.Search, 22, inks.light.copy(alpha = 0.6f))
+        Sym(Ic.search, 22, inks.light.copy(alpha = 0.6f))
         BasicTextField(query, type, Modifier.weight(1f).focusRequester(want).called("Search in this book"), textStyle = q(16, inks.light), singleLine = true, cursorBrush = SolidColor(inks.accent),
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search), keyboardActions = KeyboardActions { keys.clearFocus() },
             decorationBox = { f -> Box(contentAlignment = Alignment.CenterStart) { if (query.isEmpty()) Txt("Search in this book", q(16, inks.light.copy(alpha = 0.5f)), lines = 1); f() } })
         if (looking) Spinner(inks.light)
-        Box(Modifier.tap(label = "Close the search", action = close).size(40.dp, 44.dp), Alignment.Center) { Sym(Icons.Rounded.Close, 20, inks.light) }
+        Box(Modifier.tap(label = "Close the search", action = close).size(40.dp, 44.dp), Alignment.Center) { Sym(Ic.close, 20, inks.light) }
     }
     if (query.trim().length < 2 || (hits.isEmpty() && looking)) return@Column
     if (hits.isEmpty()) { Txt("Nothing found", q(15, inks.light.copy(alpha = 0.7f), TextAlign.Center), Modifier.fillMaxWidth().padding(bottom = 18.dp)); return@Column }
@@ -474,9 +461,9 @@ private fun Look(kind: String, high: androidx.compose.ui.unit.Dp, dark: Boolean,
     val win = LocalActivity.current?.window; val res = LocalContext.current.contentResolver
     var level by remember { mutableFloatStateOf(win?.attributes?.screenBrightness?.takeIf { it >= 0 } ?: runCatching { android.provider.Settings.System.getInt(res, android.provider.Settings.System.SCREEN_BRIGHTNESS) / 255f }.getOrDefault(0.5f)) }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Sym(Icons.Rounded.BrightnessLow, 22, inks.light)
+        Sym(Ic.sunLow, 22, inks.light)
         ReadSlider(level, inks.accent, inks.light.copy(alpha = 0.22f), Modifier.weight(1f), { level = it; bright(it.coerceAtLeast(0.01f)) }, "Brightness") {}
-        Sym(Icons.Rounded.BrightnessHigh, 22, inks.light)
+        Sym(Ic.sun, 22, inks.light)
     }
     if (kind != "cbz") Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (t in ReadTheme.entries) Box(Modifier.weight(1f).semantics { selected = t == theme }.tap { ReadPrefs.theme = t }.height(44.dp).background(hex(t.bg), CircleShape).border(if (t == theme) 2.dp else 1.dp, if (t == theme) hex(t.link) else hex(t.ink, 0.2f), CircleShape), Alignment.Center) { Txt(t.label, q(15, hex(t.ink)), lines = 1) }
@@ -484,9 +471,9 @@ private fun Look(kind: String, high: androidx.compose.ui.unit.Dp, dark: Boolean,
     if (kind != "epub") return@Column
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         @Composable fun Step(icon: ImageVector, label: String, by: Int) = Box(Modifier.weight(1f).tap(label = label) { ReadPrefs.size = (ReadPrefs.size + by).coerceIn(70, 220) }.height(44.dp).background(soft, CircleShape), Alignment.Center) { Sym(icon, 22, inks.light) }
-        Step(Icons.Rounded.TextDecrease, "Smaller text", -10)
+        Step(Ic.textDown, "Smaller text", -10)
         Txt("${ReadPrefs.size}%", q(15, inks.light, TextAlign.Center), Modifier.width(70.dp), 1)
-        Step(Icons.Rounded.TextIncrease, "Larger text", 10)
+        Step(Ic.textUp, "Larger text", 10)
     }
     Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
         for (f in ReadFont.entries) Pill(f.label, f == ReadPrefs.font, inks, Modifier.widthIn(min = 76.dp), { if (f.face.isEmpty()) it else it.copy(fontFamily = FontFamily(android.graphics.Typeface.create(f.face, android.graphics.Typeface.NORMAL))) }) { ReadPrefs.font = f }

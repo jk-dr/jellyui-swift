@@ -36,23 +36,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.Cancel
-import androidx.compose.material.icons.rounded.Dns
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.Photo
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Remove
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Storage
-import androidx.compose.material.icons.rounded.Subtitles
-import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
@@ -126,9 +109,9 @@ private val LANGS = listOf("" to "Any", "eng" to "English", "spa" to "Español",
 
 /** The pages of Settings: the first page lists them, each opens on its own. `tint`: the icon's tile. */
 enum class SettingsPage(val title: String, val icon: ImageVector, val tint: Color) {
-    account("Account", Icons.Rounded.Person, hex(0xB8606C)), home("Home", Icons.Rounded.Home, hex(0xC47A45)), playback("Playback", Icons.Rounded.PlayArrow, hex(0x4F6FC4)),
-    subtitles("Subtitles", Icons.Rounded.Subtitles, hex(0x6A58B8)), music("Music", Icons.Rounded.MusicNote, hex(0xC4475F)), downloads("Downloads", Icons.Rounded.ArrowDownward, hex(0x3F8F6B)),
-    photos("Photos", Icons.Rounded.Photo, hex(0x3D8AA8)), storage("Storage", Icons.Rounded.Storage, hex(0x77777F)), about("About", Icons.Rounded.Info, hex(0x5A5A62)),
+    account("Account", Ic.person, hex(0xB8606C)), home("Home", Ic.home, hex(0xC47A45)), playback("Playback", Ic.play, hex(0x4F6FC4)),
+    subtitles("Subtitles", Ic.subtitlesFill, hex(0x6A58B8)), music("Music", Ic.music, hex(0xC4475F)), downloads("Downloads", Ic.arrowDown, hex(0x3F8F6B)),
+    photos("Photos", Ic.photo, hex(0x3D8AA8)), storage("Storage", Ic.storage, hex(0x77777F)), about("About", Ic.info, hex(0x5A5A62)),
 }
 
 /** Every setting by name, for the search field: a hit opens the page it is on. */
@@ -204,7 +187,7 @@ internal fun Modifier.rowTap(enabled: Boolean = true, name: String? = null, stat
 internal fun SRow(label: String, modifier: Modifier = Modifier, control: @Composable () -> Unit) =
     Row(modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Txt(label, q(16, INK), Modifier.weight(1f)); control() }
 
-@Composable internal fun Chevron() = Sym(Icons.AutoMirrored.Rounded.KeyboardArrowRight, 22, hex(0x5A5A60))
+@Composable internal fun Chevron() = Sym(Ic.chevronRight, 22, hex(0x5A5A60))
 
 /** iPhone's switch: a white knob sliding in a capsule. */
 @Composable
@@ -228,7 +211,7 @@ internal fun <T> SelectRow(label: String, options: List<Pair<T, String>>, value:
     val cur = options.firstOrNull { it.first == value }?.second ?: options[0].second
     SRow(label, Modifier.rowTap(name = label, state = cur) { open = true }) {
         Box {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) { Txt(cur, q(15, Pink), lines = 1); Sym(Icons.Rounded.UnfoldMore, 16, Pink.copy(alpha = 0.7f)) }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) { Txt(cur, q(15, Pink), lines = 1); Sym(Ic.unfold, 16, Pink.copy(alpha = 0.7f)) }
             Menu(open, { open = false }) { for ((v, l) in options) MenuItem(l, checked = v == value) { open = false; set(v) } }
         }
     }
@@ -240,9 +223,9 @@ internal fun StepperRow(label: String, value: Double, range: ClosedFloatingPoint
     fun move(by: Double) { h.performHapticFeedback(HapticFeedbackType.SegmentTick); set((((value + by) * 100).roundToInt() / 100.0).coerceIn(range)) }
     SRow(label) {
         Row(Modifier.background(Color.White.copy(alpha = 0.07f), CircleShape), verticalAlignment = Alignment.CenterVertically) {
-            StepBtn(Icons.Rounded.Remove, "$label, less", value > range.start) { move(-step) }
+            StepBtn(Ic.minus, "$label, less", value > range.start) { move(-step) }
             Txt(text(value), q(15, Pink, TextAlign.Center).copy(fontFeatureSettings = "tnum"), Modifier.widthIn(min = 64.dp).semantics { contentDescription = "$label, ${text(value)}" }, 1)
-            StepBtn(Icons.Rounded.Add, "$label, more", value < range.endInclusive) { move(step) }
+            StepBtn(Ic.plus, "$label, more", value < range.endInclusive) { move(step) }
         }
     }
 }
@@ -303,11 +286,11 @@ private fun SearchBox(q: String, set: (String) -> Unit) {
     val focus = remember { FocusRequester() }
     val fm = LocalFocusManager.current
     Row(Modifier.fillMaxWidth().height(44.dp).background(CARD, CircleShape).clickable(null, null) { focus.requestFocus() }.padding(start = 16.dp, end = 4.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-        Sym(Icons.Rounded.Search, 20, DimText)
+        Sym(Ic.search, 20, DimText)
         BasicTextField(q, set, Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = "Search settings" }, singleLine = true, textStyle = q(16, INK), cursorBrush = SolidColor(Pink),
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done), keyboardActions = KeyboardActions { fm.clearFocus() },
             decorationBox = { inner -> Box(contentAlignment = Alignment.CenterStart) { if (q.isEmpty()) Txt("Search settings", q(16, DimText), lines = 1); inner() } })
-        if (q.isNotEmpty()) Box(Modifier.tap { set("") }.semantics { contentDescription = "Clear" }.size(40.dp), Alignment.Center) { Sym(Icons.Rounded.Cancel, 19, DimText) }
+        if (q.isNotEmpty()) Box(Modifier.tap { set("") }.semantics { contentDescription = "Clear" }.size(40.dp), Alignment.Center) { Sym(Ic.xCircleFill, 19, DimText) }
     }
 }
 
@@ -342,7 +325,7 @@ private fun Pages(songs: Long) {
     SGroup(inset = 60.dp) { row { LinkRow(SettingsPage.downloads) }; row { LinkRow(SettingsPage.storage, value = size(songs + videoBytes)) } }
     if (admin) SGroup(inset = 60.dp) { row {
         val here = Insets.rail && Nav.paths.getValue(RootTab.settings).firstOrNull() is Route.Server
-        PageRow("Server", icon = Icons.Rounded.Dns, tint = hex(0x8A5AB0), modifier = if (here) Modifier.background(Color.White.copy(alpha = 0.07f)) else Modifier) { Nav.beside(Route.Server(ServerPage.home)) }
+        PageRow("Server", icon = Ic.server, tint = hex(0x8A5AB0), modifier = if (here) Modifier.background(Color.White.copy(alpha = 0.07f)) else Modifier) { Nav.beside(Route.Server(ServerPage.home)) }
     } }
     SGroup(inset = 60.dp) { row { LinkRow(SettingsPage.about) } }
 }

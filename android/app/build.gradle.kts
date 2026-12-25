@@ -19,8 +19,8 @@ android {
         applicationId = "app.monarth.android"
         minSdk = 31
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.1.1"
+        versionCode = 4
+        versionName = "1.2.0"
         buildConfigField("boolean", "DOORS", "false") // the tests' own ways in (Tour)
     }
     signingConfigs {
@@ -63,6 +63,5 @@ dependencies {
     implementation(libs.media3.ui); implementation(libs.media3.cast); implementation(libs.media3.okhttp)
     implementation(libs.serialization); implementation(libs.coroutines); implementation(libs.okhttp)
     implementation(libs.coil); implementation(libs.coil.okhttp); implementation(libs.coil.svg); implementation(libs.haze); implementation(libs.haze.glass); implementation(libs.haze.blur)
-    implementation(libs.icons)
     testImplementation(libs.junit)
 }

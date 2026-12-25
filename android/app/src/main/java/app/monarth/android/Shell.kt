@@ -52,21 +52,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.LiveTv
-import androidx.compose.material.icons.rounded.LocalLibrary
-import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.SmartDisplay
-import androidx.compose.material.icons.rounded.VideoLibrary
-import androidx.compose.material.icons.rounded.ArrowCircleDown
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.MenuBook
-import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -198,7 +183,7 @@ private fun <T : Any> Over(v: T?, content: @Composable (T) -> Unit) =
 
 // MARK: - The tab bar
 
-private val tabs = listOf(Triple(RootTab.home, "Home", Icons.Rounded.Home), Triple(RootTab.libraries, "Libraries", Icons.Rounded.VideoLibrary), Triple(RootTab.search, "Search", Icons.Rounded.Search), Triple(RootTab.settings, "Settings", Icons.Rounded.Settings))
+private val tabs = listOf(Triple(RootTab.home, "Home", Ic.home), Triple(RootTab.libraries, "Libraries", Ic.libraries), Triple(RootTab.search, "Search", Ic.search), Triple(RootTab.settings, "Settings", Ic.settings))
 
 @Composable
 private fun TabBar() {
@@ -344,6 +329,7 @@ private fun Destination(route: Route) = when (route) {
     is Route.Artist -> ArtistScreen(route.id)
     is Route.Genre -> CollectionScreen(route.id, false)
     is Route.Service -> CollectionScreen(route.id, true)
+    is Route.Shelf -> ShelfScreen(route.movies, route.id)
     is Route.Photos -> key(route.id) { OtherLibrary(route.id) }
     is Route.Book -> key(route.id) { BookScreen(route.id) }
     Route.Settings -> SettingsScreen()
@@ -421,8 +407,8 @@ fun PageTint(color: Color) = Box(Modifier.fillMaxWidth().layout { m, c -> val h 
     .background(Brush.verticalGradient(listOf(color.copy(alpha = 0.75f), color.copy(alpha = 0.3f), Color.Transparent))))
 private val LocalConfigHeight: Float get() = App.ctx.resources.configuration.screenHeightDp * 0.75f
 
-val Lib.icon: ImageVector get() = when (this) { Lib.shows -> Icons.Rounded.SmartDisplay; Lib.movies -> Icons.Rounded.Movie; Lib.music -> Icons.Rounded.MusicNote; Lib.live -> Icons.Rounded.LiveTv; Lib.downloads -> Icons.Rounded.ArrowCircleDown }
-fun libSymbol(kind: String?): ImageVector = when (kind) { "books" -> Icons.Rounded.MenuBook; "homevideos", "photos" -> Icons.Rounded.PhotoLibrary; "movies" -> Icons.Rounded.Movie; "tvshows" -> Icons.Rounded.SmartDisplay; "music" -> Icons.Rounded.MusicNote; "livetv" -> Icons.Rounded.LiveTv; else -> Icons.Rounded.Folder }
+val Lib.icon: ImageVector get() = when (this) { Lib.shows -> Ic.shows; Lib.movies -> Ic.film; Lib.music -> Ic.music; Lib.live -> Ic.liveTv; Lib.downloads -> Ic.downloadCircle }
+fun libSymbol(kind: String?): ImageVector = when (kind) { "books" -> Ic.book; "homevideos", "photos" -> Ic.photos; "movies" -> Ic.film; "tvshows" -> Ic.shows; "music" -> Ic.music; "livetv" -> Ic.liveTv; else -> Ic.folder }
 
 /** the server's libraries with no section of their own (home videos, books, photos…) */
 fun otherLibraries(): List<Item> = (Mem.stale<List<Item>>("views") ?: emptyList()).filter { it.collectionType !in listOf("movies", "tvshows", "music", "livetv", "playlists") }
@@ -446,15 +432,15 @@ private fun LibrarySwitcher(tab: RootTab, rail: Boolean = false) {
     val wide = (240.dp * d.fontScale).coerceIn(240.dp, 280.dp)
     Box(Modifier.onSizeChanged { title = it.width }) {
         if (rail) Column(Modifier.fillMaxWidth().height(70.dp).tap(label = "Choose a library") { open = true }.padding(horizontal = 4.dp), Arrangement.Center, Alignment.CenterHorizontally) {
-            Sym(if (other != null) libSymbol(other.collectionType) else lib?.icon ?: Icons.Rounded.VideoLibrary, 23, Pink)
+            Sym(if (other != null) libSymbol(other.collectionType) else lib?.icon ?: Ic.libraries, 23, Pink)
             Txt(if (home) "Browse" else other?.title ?: lib?.title ?: "Library", q(10.5f, Pink), Modifier.padding(top = 1.dp), 1)
-            Sym(Icons.Rounded.KeyboardArrowDown, 15, Pink.copy(alpha = 0.7f))
+            Sym(Ic.chevronDown, 15, Pink.copy(alpha = 0.7f))
         } else Row(Modifier.tap { open = true }, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             Txt(other?.title ?: lib?.title ?: "Home", q(19, Pink), Modifier.weight(1f, false).heavy(0.6f), 1)
-            Sym(Icons.Rounded.KeyboardArrowDown, 16, Pink.copy(alpha = 0.7f))
+            Sym(Ic.chevronDown, 16, Pink.copy(alpha = 0.7f))
         }
         Menu(open, { open = false }, if (rail) Modifier else Modifier.width(wide), if (rail) DpOffset.Zero else DpOffset((with(d) { title.toDp() } - wide) / 2, 8.dp)) {
-            MenuItem("Home", Icons.Rounded.Home, home) { open = false; Nav.paths.getValue(RootTab.home).clear(); Nav.tab = RootTab.home }
+            MenuItem("Home", Ic.home, home) { open = false; Nav.paths.getValue(RootTab.home).clear(); Nav.tab = RootTab.home }
             for (l in Lib.entries) if (l != Lib.downloads) MenuItem(l.title, l.icon, other == null && l == lib) { open = false; Nav.root(l) }
             for (v in others) MenuItem(v.title, libSymbol(v.collectionType), v.id == other?.id) { open = false; Nav.other(v.id) }
         }

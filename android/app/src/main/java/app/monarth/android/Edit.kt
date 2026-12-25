@@ -52,14 +52,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AddCircle
-import androidx.compose.material.icons.rounded.Cancel
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Photo
-import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -394,15 +386,15 @@ private fun Picture(m: EditModel, photos: () -> Unit, online: () -> Unit) = Colu
         val i = m.newPhoto; val u = m.newRemote?.thumb ?: m.current
         if (i != null) Image(remember(i) { i.asImageBitmap() }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         else if (u != null) Pic_(u, Modifier.fillMaxSize(), 0.dp)
-        else Sym(Icons.Rounded.Photo, 32, DimText)
+        else Sym(Ic.photo, 32, DimText)
     }
     var open by remember { mutableStateOf(false) }
     Box {
         Box(Modifier.tap { open = true }.height(40.dp).background(SurfaceHi, CircleShape).padding(horizontal = 18.dp), Alignment.Center) { Txt("Change picture", q(15, Pink)) }
         Menu(open, { open = false }) {
-            MenuItem("Choose from your photos", Icons.Rounded.PhotoLibrary) { open = false; photos() }
-            MenuItem("Find one online", Icons.Rounded.Search) { open = false; online() }
-            if (m.pictureChanged) MenuItem("Keep the old one", Icons.AutoMirrored.Rounded.Undo) { open = false; m.newPhoto = null; m.newRemote = null }
+            MenuItem("Choose from your photos", Ic.photos) { open = false; photos() }
+            MenuItem("Find one online", Ic.search) { open = false; online() }
+            if (m.pictureChanged) MenuItem("Keep the old one", Ic.undo) { open = false; m.newPhoto = null; m.newRemote = null }
         }
     }
 }
@@ -479,7 +471,7 @@ private fun DateRow(row: Modifier, name: String, value: String, set: (String) ->
     if (day != null) {
         val shown = day.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
         Box(Modifier.tap { open = true }.semantics { contentDescription = "$name, $shown" }.height(36.dp).background(Color.White.copy(alpha = 0.09f), RoundedCornerShape(10.dp)).padding(horizontal = 11.dp), Alignment.Center) { Txt(shown, q(16, Pink), lines = 1) }
-        Box(Modifier.tap { set("") }.semantics { contentDescription = "Clear the date" }.size(40.dp, 44.dp), Alignment.CenterEnd) { Sym(Icons.Rounded.Cancel, 20, DimText) }
+        Box(Modifier.tap { set("") }.semantics { contentDescription = "Clear the date" }.size(40.dp, 44.dp), Alignment.CenterEnd) { Sym(Ic.xCircleFill, 20, DimText) }
     } else Value("Add", "Add $name") { set(LocalDate.now().toString()) }
     if (open) MaterialTheme(darkColorScheme(primary = Pink, onPrimary = Bg, surface = hex(0x1D1D20), surfaceContainerHigh = hex(0x1D1D20), onSurface = INK, onSurfaceVariant = MidText)) {
         val s = rememberDatePickerState(day?.atStartOfDay(ZoneOffset.UTC)?.toInstant()?.toEpochMilli(), yearRange = 1870..2100)
@@ -497,12 +489,12 @@ private fun NameList(label: String, names: List<String>, set: (List<String>) -> 
         Txt(label, q(13, DimText))
         if (names.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             for (n in names) Row(Modifier.tap { set(names.filter { it != n }) }.semantics { contentDescription = "Remove $n" }.height(34.dp).background(SurfaceHi, CircleShape).padding(horizontal = 13.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
-                Txt(n, q(14, INK), Modifier.weight(1f, false), 1); Sym(Icons.Rounded.Close, 13, DimText)
+                Txt(n, q(14, INK), Modifier.weight(1f, false), 1); Sym(Ic.close, 13, DimText)
             }
         }
         Row(Modifier.heightIn(min = 34.dp), verticalAlignment = Alignment.CenterVertically) {
             Input(new, type, "Add to ${label.lowercase()}", q(16, Pink), Modifier.weight(1f), "Add…", keys = KeyboardOptions(KeyboardCapitalization.Words, imeAction = ImeAction.Done)) { add() }
-            if (new.isNotBlank()) Box(Modifier.tap { add() }.semantics { contentDescription = "Add" }.size(40.dp, 34.dp), Alignment.CenterEnd) { Sym(Icons.Rounded.AddCircle, 25, Pink) }
+            if (new.isNotBlank()) Box(Modifier.tap { add() }.semantics { contentDescription = "Add" }.size(40.dp, 34.dp), Alignment.CenterEnd) { Sym(Ic.plusCircleFill, 25, Pink) }
         }
     }
 }

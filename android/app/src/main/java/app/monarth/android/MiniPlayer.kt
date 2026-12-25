@@ -15,11 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.HeartBroken
-import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -120,9 +115,9 @@ fun MiniPlayer() {
         }
         Menu(menu, { menu = false }) {
             val fav = Favs.isFav(it)
-            MenuItem(if (fav) "Remove from Favourites" else "Favourite", if (fav) Icons.Rounded.HeartBroken else Icons.Rounded.Favorite) { menu = false; Favs.toggle(it) }
-            MenuItem("Lyrics and full screen", Icons.Rounded.Lyrics) { menu = false; FullArt.open(scope) }
-            MenuItem("Close playback", Icons.Rounded.Close, danger = true) { menu = false
+            MenuItem(if (fav) "Remove from Favourites" else "Favourite", if (fav) Ic.heartOff else Ic.heart) { menu = false; Favs.toggle(it) }
+            MenuItem("Lyrics and full screen", Ic.lyrics) { menu = false; FullArt.open(scope) }
+            MenuItem("Close playback", Ic.close, danger = true) { menu = false
                 Confirm.ask(ConfirmRequest("Close playback?", "This stops the music and removes everything from the queue.", "Close") { PlayerModel.stop() }) }
         }
     }

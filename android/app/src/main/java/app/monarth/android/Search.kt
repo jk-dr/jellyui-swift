@@ -38,19 +38,6 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Dns
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.HeartBroken
-import androidx.compose.material.icons.rounded.HighlightOff
-import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material.icons.rounded.PlaylistAdd
-import androidx.compose.material.icons.rounded.QueuePlayNext
-import androidx.compose.material.icons.rounded.Sensors
-import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,6 +50,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -276,7 +264,7 @@ fun SearchScreen() {
             // (first, always: the rows can change their order under it without the list moving to follow one of them)
             item(key = "top") { Spacer(Modifier.height(6.dp)) }
             if (term.isEmpty()) {
-                if (!offline) item(key = "doors") { Box(Modifier.atMost(TEXT)) { Doors { focus.clearFocus() } } }
+                if (!offline) item(key = "doors") { Box(Modifier.atMost(TEXT)) { Doors(home) { focus.clearFocus() } } }
                 // what was opened from a search, in two rows: music, then films and shows (offline, only what is saved here)
                 val rec = if (offline) SearchStore.recent.filter { Local.has(it) } else SearchStore.recent
                 val act = { it: Item, b: ZoomBox -> tapped(it, b, true) }
@@ -468,7 +456,7 @@ private fun ResultTile(it: Item, shape: Shape?, term: String, recent: Boolean, s
         Txt(sub(it), q(10.5f, DimText), Modifier.padding(top = 1.dp), 1)
         if (hold != null) Menu(menu, { menu = false }) {
             if (song) SongMenuItems(it, { menu = false })
-            if (recent) MenuItem("Remove from recent", Icons.Rounded.Close, danger = true) { menu = false; SearchStore.forget(it) }
+            if (recent) MenuItem("Remove from recent", Ic.close, danger = true) { menu = false; SearchStore.forget(it) }
         }
     }
 }
@@ -501,7 +489,7 @@ private fun CloudTile(c: Cloud, s: Shape, title: String) {
             // a plus inside it while there is more to ask for
             if (!c.done) Svg(PLUS_D, z, ink, stroke = 1.5f) else Txt("Nothing more", q(10, DimText), Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp), 1)
         }
-        Row(Modifier.padding(top = 5.dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) { Sym(Icons.Rounded.Dns, 13, Pink); Txt("External", q(14, Pink), lines = 1) }
+        Row(Modifier.padding(top = 5.dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) { Sym(Ic.server, 13, Pink); Txt("External", q(14, Pink), lines = 1) }
     }
 }
 /** placeholders the size of the tiles while it looks */
@@ -527,19 +515,47 @@ private fun DidYouMean(t: String, tap: () -> Unit) = Row(Modifier.padding(horizo
 
 // MARK: The doors to Discover
 
+/** Three doors, each with what is behind it: posters of what is trending, covers of music picked for the person. */
 @Composable
-private fun Doors(before: () -> Unit) = Column(Modifier.padding(horizontal = 28.dp).padding(bottom = 14.dp)) {
-    Txt("Discover", q(20, Pink), Modifier.padding(top = 8.dp, bottom = 12.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Door("Movies", Icons.Rounded.Movie, 0xE0507A, 0x7A2A5A, Modifier.weight(1f)) { before(); Nav.go(Route.Discover("movie")) }
-        Door("TV", Icons.Rounded.Tv, 0x4F7BE0, 0x2A3A7A, Modifier.weight(1f)) { before(); Nav.go(Route.Discover("tv")) }
-        Door("Music", null, 0x3FB58A, 0x1E5A4A, Modifier.weight(1f)) { before(); Nav.go(Route.Discover("music")) }
+private fun Doors(home: HomeData?, before: () -> Unit) {
+    val tiles = remember(home) { home?.takeIf { it.ready == true }?.sections?.flatMap { it.items }?.distinctBy { it.key } ?: emptyList() }
+    fun posters(t: String) = tiles.filter { it.t == t && it.poster != null }.take(3).mapNotNull { Pic.tmdb(it.poster, "w154") }
+    val films = remember(tiles) { posters("m") }; val shows = remember(tiles) { posters("s") }
+    var covers by remember { mutableStateOf(Mem.stale<List<String>>("doors.music") ?: emptyList()) }
+    LaunchedEffect(Unit) {
+        val l = withContext(Dispatchers.Default) {
+            Plugin.savedSections()?.sections?.flatMap { s -> s.songs.map { it.art } + s.albums.map { it.artwork } }?.filterNotNull()?.distinct()?.take(3)?.takeIf { it.size == 3 }
+        } ?: attempt { Api.recent("MusicAlbum", 6) }?.mapNotNull { Pic.poster(it) }?.distinct()?.take(3) // Discover not opened yet: the newest albums
+        if (l != null && l != covers) { covers = l; Mem.set("doors.music", l) }
+    }
+    Column(Modifier.padding(horizontal = 28.dp).padding(bottom = 14.dp)) {
+        Txt("Discover", q(20, Pink), Modifier.padding(top = 8.dp, bottom = 12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Door("Movies", Ic.film, 0xE0507A, 0x5A1C42, films, false, Modifier.weight(1f)) { before(); Nav.go(Route.Discover("movie")) }
+            Door("TV", Ic.tv, 0x4F7BE0, 0x1C2A62, shows, false, Modifier.weight(1f)) { before(); Nav.go(Route.Discover("tv")) }
+            Door("Music", Ic.music, 0x3FB58A, 0x124638, covers, true, Modifier.weight(1f)) { before(); Nav.go(Route.Discover("music")) }
+        }
     }
 }
+
+/** A door: three pictures held like a hand of cards over its colour, its icon and name under them. Without pictures its icon stands there. */
 @Composable
-private fun Door(name: String, icon: ImageVector?, a: Long, b: Long, modifier: Modifier, tap: () -> Unit) = Box(modifier.tap(action = tap).height(92.dp).clip(RoundedCornerShape(14.dp)).background(Brush.linearGradient(listOf(hex(a), hex(b))))) {
-    val c = Color.White.copy(alpha = 0.22f)
-    // music: two joined notes, set in a little from the corner so the whole mark shows
-    Box(Modifier.align(Alignment.BottomEnd).offset(if (icon == null) 0.dp else 14.dp, if (icon == null) 4.dp else 8.dp).graphicsLayer { rotationZ = 18f }) { if (icon != null) Sym(icon, 54, c) else BasicText("\u266B", style = TextStyle(c, 50.sp, FontWeight.SemiBold)) }
-    Txt(name, q(19, Color.White), Modifier.align(Alignment.BottomStart).padding(14.dp), 1)
-}
+private fun Door(name: String, icon: ImageVector, a: Long, b: Long, art: List<String>, square: Boolean, modifier: Modifier, tap: () -> Unit) =
+    Box(modifier.tap(label = "Discover $name", action = tap).height(136.dp).clip(RoundedCornerShape(18.dp)).background(Brush.linearGradient(listOf(hex(a), hex(b))))) {
+        Box(Modifier.fillMaxWidth().height(94.dp), Alignment.Center) {
+            if (art.size < 3) Sym(icon, 48, Color.White.copy(alpha = 0.9f))
+            else for (k in intArrayOf(1, 2, 0)) { // the first in front, one leaning out on each side
+                val w = if (square) (if (k == 0) 58.dp else 46.dp) else if (k == 0) 48.dp else 40.dp
+                val side = if (k == 1) -1f else if (k == 2) 1f else 0f
+                Box(Modifier.offset(x = 27.dp * side, y = if (k == 0) 4.dp else 6.dp).graphicsLayer { rotationZ = 11f * side }.shadow(6.dp, RoundedCornerShape(7.dp)).size(w, if (square) w else w * 1.5f).clip(RoundedCornerShape(7.dp)).background(hex(b))) {
+                    Pic_(art[k], Modifier.fillMaxSize(), 0.dp)
+                    if (k > 0) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.22f)))
+                }
+            }
+        }
+        // the colour comes up behind the name
+        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(62.dp).background(Brush.verticalGradient(0f to hex(b).copy(alpha = 0f), 0.55f to hex(b).copy(alpha = 0.92f), 1f to hex(b))))
+        Row(Modifier.align(Alignment.BottomStart).padding(start = 11.dp, end = 6.dp, bottom = 10.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+            Sym(icon, 18, Color.White); Txt(name, q(16, Color.White), lines = 1)
+        }
+    }

@@ -25,8 +25,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -269,7 +267,7 @@ private fun ZoomPage(i: Int, src: PagerSource, pages: PagerPages, here: Boolean,
             z.sharp?.let { s -> c.nativeCanvas.drawBitmap(s.bmp, null, RectF(r.left + s.at.left * r.width, r.top + s.at.top * r.height, r.left + s.at.right * r.width, r.top + s.at.bottom * r.height), smooth) }
         }
     }, Alignment.Center) {
-        if (video) Box(Modifier.tap(label = "Play", action = onPlay).size(100.dp), Alignment.Center) { Sym(Icons.Rounded.PlayArrow, 76, Color.Black.copy(alpha = 0.35f)); Sym(Icons.Rounded.PlayArrow, 70) }
+        if (video) Box(Modifier.tap(label = "Play", action = onPlay).size(100.dp), Alignment.Center) { Sym(Ic.play, 76, Color.Black.copy(alpha = 0.35f)); Sym(Ic.play, 70) }
         else if (z.bmp == null && loading) Spinner(Color.White, 26.dp)
     }
 }

@@ -31,22 +31,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
-import androidx.compose.material.icons.automirrored.rounded.LibraryBooks
-import androidx.compose.material.icons.rounded.Book
-import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.Group
-import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.Photo
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
@@ -270,12 +254,12 @@ private fun ServerHome() {
         Sessions(live, heard) { look() }
         health?.let { Machine(it) }
         SGroup(inset = 60.dp) {
-            row { PageRow("Users", icon = Icons.Rounded.Group, tint = hex(0xB8606C)) { Nav.go(Route.Server(ServerPage.users)) } }
-            row { PageRow("Libraries", icon = Icons.AutoMirrored.Rounded.LibraryBooks, tint = hex(0x4F6FC4)) { Nav.go(Route.Server(ServerPage.libraries)) } }
-            row { PageRow("Tasks", icon = Icons.Rounded.Schedule, tint = hex(0x3F8F6B)) { Nav.go(Route.Server(ServerPage.tasks)) } }
-            row { PageRow("Activity", icon = Icons.AutoMirrored.Rounded.FormatListBulleted, tint = hex(0xC47A45)) { Nav.go(Route.Server(ServerPage.activity)) } }
-            row { PageRow("Logs", icon = Icons.Rounded.Description, tint = hex(0x77777F)) { Nav.go(Route.Server(ServerPage.logs)) } }
-            if (monarth) row { PageRow("Monarth features", icon = Icons.Rounded.Tune, tint = hex(0xC4475F)) { Nav.go(Route.Server(ServerPage.monarth)) } }
+            row { PageRow("Users", icon = Ic.people, tint = hex(0xB8606C)) { Nav.go(Route.Server(ServerPage.users)) } }
+            row { PageRow("Libraries", icon = Ic.libraries, tint = hex(0x4F6FC4)) { Nav.go(Route.Server(ServerPage.libraries)) } }
+            row { PageRow("Tasks", icon = Ic.clock, tint = hex(0x3F8F6B)) { Nav.go(Route.Server(ServerPage.tasks)) } }
+            row { PageRow("Activity", icon = Ic.list, tint = hex(0xC47A45)) { Nav.go(Route.Server(ServerPage.activity)) } }
+            row { PageRow("Logs", icon = Ic.doc, tint = hex(0x77777F)) { Nav.go(Route.Server(ServerPage.logs)) } }
+            if (monarth) row { PageRow("Monarth features", icon = Ic.sliders, tint = hex(0xC4475F)) { Nav.go(Route.Server(ServerPage.monarth)) } }
         }
         SGroup(note = note.ifEmpty { "A restart stops everyone's film or song for a minute or two." }) {
             row { ActRow(if (restarting) "Restarting…" else "Restart server", true, restarting) {
@@ -380,7 +364,7 @@ private fun SessionTile(w: Admin.Watching, heard: Long, action: () -> Unit) {
             if (it != null) Pic_(Pic.poster(it, 480), Modifier.fillMaxSize(), 0.dp)
             Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(46.dp).background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f)))))
             SessionBar(w, heard, Modifier.align(Alignment.BottomCenter).padding(10.dp))
-            if (paused(w)) Box(Modifier.align(Alignment.TopEnd).padding(8.dp).size(26.dp).background(Color.Black.copy(alpha = 0.6f), CircleShape).semantics { contentDescription = "Paused" }, Alignment.Center) { Sym(Icons.Rounded.Pause, 15) }
+            if (paused(w)) Box(Modifier.align(Alignment.TopEnd).padding(8.dp).size(26.dp).background(Color.Black.copy(alpha = 0.6f), CircleShape).semantics { contentDescription = "Paused" }, Alignment.Center) { Sym(Ic.pause, 15) }
         }
         Row(Modifier.padding(top = 7.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) { Avatar(w.userName ?: "?", 20.dp); Txt(w.userName ?: "Someone", q(15, Pink), lines = 1) }
         Txt(it?.seriesName ?: it?.title ?: "", q(14, WORDS), lines = 1)
@@ -574,7 +558,7 @@ private fun UserPage(id: String) {
 
 // MARK: Libraries
 
-private val KINDS = mapOf("movies" to Icons.Rounded.Movie, "tvshows" to Icons.Rounded.Tv, "music" to Icons.Rounded.MusicNote, "books" to Icons.Rounded.Book, "homevideos" to Icons.Rounded.Photo)
+private val KINDS = mapOf("movies" to Ic.film, "tvshows" to Ic.tv, "music" to Ic.music, "books" to Ic.book, "homevideos" to Ic.photo)
 
 @Composable
 private fun LibrariesPage() {
@@ -590,7 +574,7 @@ private fun LibrariesPage() {
     Frame("Libraries", all != null, error, ::load) {
         SGroup(note = "A scan looks for files that were added, changed or removed.", inset = 60.dp) { for (f in all ?: emptyList()) row {
             Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-                Tile(KINDS[f.collectionType] ?: Icons.Rounded.Folder, hex(0x4F6FC4))
+                Tile(KINDS[f.collectionType] ?: Ic.folder, hex(0x4F6FC4))
                 Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) { Txt(f.name ?: "", q(16, WORDS), lines = 1); if (!f.locations.isNullOrEmpty()) Txt(f.locations.joinToString("\n"), q(12, DimText), lines = 3) }
                 val i = f.itemId
                 if (f.scanning) Txt(f.refreshProgress?.let { "${it.toInt()}%" } ?: "Scanning", q(15, DimText))
@@ -624,7 +608,7 @@ private fun TasksPage() {
                     }
                     Box(Modifier.tap(j.state != "Cancelling", label = (if (j.on) "Stop " else "Run ") + (j.name ?: "task")) { scope.launch {
                         if (tried(if (j.on) "Couldn't stop it" else "Couldn't start it") { if (j.on) Admin.delete("/ScheduledTasks/Running/${j.id}") else Admin.post("/ScheduledTasks/Running/${j.id}") }) { delay(500); load() }
-                    } }.size(44.dp), Alignment.Center) { Box(Modifier.size(36.dp).background(Color.White.copy(alpha = 0.07f), CircleShape), Alignment.Center) { Sym(if (j.on) Icons.Rounded.Stop else Icons.Rounded.PlayArrow, 20, Pink) } }
+                    } }.size(44.dp), Alignment.Center) { Box(Modifier.size(36.dp).background(Color.White.copy(alpha = 0.07f), CircleShape), Alignment.Center) { Sym(if (j.on) Ic.stop else Ic.play, 20, Pink) } }
                 }
                 if (j.on && j.currentProgressPercentage != null) Line(j.currentProgressPercentage / 100)
             }

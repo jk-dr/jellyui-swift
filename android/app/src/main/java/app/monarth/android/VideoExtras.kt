@@ -27,9 +27,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -186,7 +183,7 @@ fun VPic(url: String?, modifier: Modifier, radius: Dp = 0.dp) {
 
 @Composable
 fun TrayClose(modifier: Modifier = Modifier, action: () -> Unit) =
-    Box(modifier.tap(label = "Close", action = action).size(48.dp, 40.dp).described("Close"), Alignment.Center) { Sym(Icons.Rounded.KeyboardArrowDown, 22, hex(0xE6E6E6)) }
+    Box(modifier.tap(label = "Close", action = action).size(48.dp, 40.dp).described("Close"), Alignment.Center) { Sym(Ic.chevronDown, 22, hex(0xE6E6E6)) }
 
 /** The show's episodes in a row, a season at a time, opened at the one playing. */
 @Composable
@@ -231,7 +228,7 @@ private fun EpCard(e: VEp, on: Boolean, pick: () -> Unit) {
 
 @Composable
 fun VFace(url: String?, size: Dp) = Box(Modifier.size(size).clip(CircleShape).background(hex(0x26262B)), Alignment.Center) {
-    Sym(Icons.Rounded.Person, size.value * 0.5f, DimText)
+    Sym(Ic.person, size.value * 0.5f, DimText)
     if (url != null) VPic(url, Modifier.fillMaxSize())
 }
 

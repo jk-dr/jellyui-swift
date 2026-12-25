@@ -23,6 +23,8 @@ sealed interface Route {
     data class Artist(val id: String) : Route
     data class Genre(val id: String) : Route
     data class Service(val id: String) : Route
+    /** one category of the films or shows library (Shelves.kt), or all of it by name */
+    data class Shelf(val movies: Boolean, val id: String) : Route
     /** a library with no section of its own (home videos, photos, books), or a folder in one */
     data class Photos(val id: String) : Route
     data class Book(val id: String) : Route

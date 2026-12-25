@@ -54,7 +54,7 @@ import java.util.Date
 private suspend fun channels(withProgram: Boolean): List<Item>? =
     attempt { Api.get<ItemsResult>("/LiveTv/Channels", mapOf("userId" to Api.uid, "addCurrentProgram" to if (withProgram) true else null, "enableUserData" to true, "SortBy" to "SortName", "Limit" to 5000)) }?.items
 
-private const val HEART = "M16.5 3c-1.74 0-3.41.81-4.5 2.09C10.91 3.81 9.24 3 7.5 3 4.42 3 2 5.42 2 8.5c0 3.78 3.4 6.86 8.55 11.54L12 21.35l1.45-1.32C18.6 15.36 22 12.28 22 8.5 22 5.42 19.58 3 16.5 3z"
+private const val HEART = HEART_D
 private const val LPAGE = 48
 private val NOT_WORD = Regex("[^a-z0-9]+")
 private fun plain(s: String) = s.lowercase().replace(NOT_WORD, " ").trim()

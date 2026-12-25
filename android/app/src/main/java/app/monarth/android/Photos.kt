@@ -26,15 +26,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CalendarMonth
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.Photo
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material.icons.rounded.SwapVert
-import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -299,12 +290,12 @@ private fun PhotoCell(it: Item, side: Dp, step: Int, feed: PhotoFeed, open: () -
         val u = remember(it.id, it.imageTags, step) { photoThumb(it, step) }
         // another number of columns: the copy at hand is shown until the right one is in
         if (u != null) Pic_(u, Modifier.fillMaxSize(), 0.dp, low = remember(it.id, step) { LOWER.firstNotNullOfOrNull { s -> photoThumb(it, s)?.takeIf { l -> l != u && ImageStore.cached(l) != null } } })
-        else Sym(if (video) Icons.Rounded.Videocam else Icons.Rounded.Photo, 26, hex(0x6A6A70), Modifier.align(Alignment.Center))
+        else Sym(if (video) Ic.video else Ic.photo, 26, hex(0x6A6A70), Modifier.align(Alignment.Center))
         if (video) Row(Modifier.align(Alignment.BottomEnd).padding(5.dp), Arrangement.spacedBy(3.dp), Alignment.CenterVertically) {
-            Sym(Icons.Rounded.PlayArrow, 14)
+            Sym(Ic.play, 14)
             if (it.seconds > 0) Txt(clock(it.seconds), q(11, Color.White, shadow = dark), Modifier.heavy(0.3f), 1)
         }
-        if (it.isFavourite) Box(Modifier.align(Alignment.BottomStart).padding(6.dp)) { Sym(Icons.Rounded.Favorite, 15, Color.Black.copy(alpha = 0.4f)); Sym(Icons.Rounded.Favorite, 13, modifier = Modifier.align(Alignment.Center)) }
+        if (it.isFavourite) Box(Modifier.align(Alignment.BottomStart).padding(6.dp)) { Sym(Ic.heart, 15, Color.Black.copy(alpha = 0.4f)); Sym(Ic.heart, 13, modifier = Modifier.align(Alignment.Center)) }
     }
 }
 private val LOWER = listOf(1080, 720, 540, 360, 240, 160)
@@ -329,7 +320,7 @@ private fun LazyListScope.folderGrid(s: PhotosState, wide: Dp) {
 private fun FolderTile(it: Item, w: Dp, open: () -> Unit) = Column(Modifier.tap(action = open).width(w), Arrangement.spacedBy(6.dp)) {
     val u = photoThumb(it, thumbStep(with(LocalDensity.current) { w.roundToPx() }))
     if (u != null) Pic_(u, Modifier.size(w, w * 0.78f), 14.dp)
-    else Box(Modifier.size(w, w * 0.78f).background(SurfaceHi, RoundedCornerShape(14.dp)), Alignment.Center) { Sym(Icons.Rounded.Folder, 42, hex(0x5A5A62)) }
+    else Box(Modifier.size(w, w * 0.78f).background(SurfaceHi, RoundedCornerShape(14.dp)), Alignment.Center) { Sym(Ic.folder, 42, hex(0x5A5A62)) }
     Txt(it.title, q(15, hex(0xE6E6E6)), lines = 1)
 }
 
@@ -340,17 +331,17 @@ private fun Tools(s: PhotosState) = Row(Modifier.fillMaxWidth().padding(start = 
     var years by remember { mutableStateOf(false) }
     var orders by remember { mutableStateOf(false) }
     if (s.root && s.mode == PhotoMode.photos && s.years.isNotEmpty()) Box {
-        Chip(Icons.Rounded.CalendarMonth, s.year?.toString() ?: "Year") { years = true }
+        Chip(Ic.calendar, s.year?.toString() ?: "Year") { years = true }
         Menu(years, { years = false }) {
             MenuItem("Newest", checked = s.year == null) { years = false; s.go(null) }
             for (y in s.years) MenuItem("$y", checked = s.year == y) { years = false; s.go(y) }
         }
     }
     if (!s.root && s.feeds[PhotoMode.folders]?.items?.isNotEmpty() == true) Box {
-        Chip(Icons.Rounded.SwapVert, PhotoPrefs.order.label) { orders = true }
+        Chip(Ic.sort, PhotoPrefs.order.label) { orders = true }
         Menu(orders, { orders = false }) { for (o in PhotoOrder.entries) MenuItem(o.label, checked = o == PhotoPrefs.order) { orders = false; if (o != PhotoPrefs.order) { PhotoPrefs.order = o; s.feeds.remove(PhotoMode.folders); App.main { s.load() } } } }
     }
-    if (s.mode != PhotoMode.videos && s.mode != PhotoMode.favourites) Chip(Icons.Rounded.Shuffle, "Shuffle", !s.busy) { App.main { s.shuffle() } }
+    if (s.mode != PhotoMode.videos && s.mode != PhotoMode.favourites) Chip(Ic.shuffle, "Shuffle", !s.busy) { App.main { s.shuffle() } }
     Spacer(Modifier.weight(1f))
     val n = s.feeds[s.mode]?.total ?: 0
     if (s.mode != PhotoMode.folders && n > 0) Txt(NumberFormat.getIntegerInstance().format(n), q(14, DimText), lines = 1) else Spacer(Modifier.height(1.dp))

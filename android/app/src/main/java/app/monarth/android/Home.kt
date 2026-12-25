@@ -24,13 +24,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.MusicVideo
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.LongState
@@ -268,13 +261,6 @@ private fun LibraryGrid(libs: List<Item>, covers: Map<String, LibCover>, width: 
     }
 }
 
-private val libIcons = mapOf(
-    "movies" to "M12 2a10 10 0 100 20 10 10 0 000-20zm0 3.5a1.8 1.8 0 110 3.6 1.8 1.8 0 010-3.6zM6.5 13.2a1.8 1.8 0 110-3.6 1.8 1.8 0 010 3.6zm2.2 4.6a1.8 1.8 0 113.6 0 1.8 1.8 0 01-3.6 0zm6.8-4.6a1.8 1.8 0 110-3.6 1.8 1.8 0 010 3.6zM12 12.9a.9.9 0 110-1.8.9.9 0 010 1.8z",
-    "livetv" to "M8.3 1.5l3.7 3.7 3.7-3.7 1.2 1.2-3 3H20a2 2 0 012 2V20a2 2 0 01-2 2H4a2 2 0 01-2-2V8.7a2 2 0 012-2h6.1l-3-3zM4 8.7V20h12.5V8.7zM18.5 10a1 1 0 100 2 1 1 0 000-2zm0 4a1 1 0 100 2 1 1 0 000-2z",
-    "music" to "M20 2H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-2 5h-3v5.5c0 1.38-1.12 2.5-2.5 2.5S10 13.88 10 12.5s1.12-2.5 2.5-2.5c.57 0 1.08.19 1.5.51V5h4v2zM4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6z",
-)
-private const val PHOTO_ICON = "M5 3h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2zm0 2v10l4-4 4 4 3-3 4 4V5zm11 1.5a1.5 1.5 0 100 3 1.5 1.5 0 000-3z"
-
 /** A wide tile with the newest titles' artwork, what kind of library it is in the corner, and its name under it. */
 @Composable
 private fun LibraryTile(v: Item, cover: LibCover?, turn: Int, clock: LongState, still: Boolean, modifier: Modifier) {
@@ -287,9 +273,9 @@ private fun LibraryTile(v: Item, cover: LibCover?, turn: Int, clock: LongState, 
             val picks = cover?.picks
             if (!picks.isNullOrEmpty() && Net.online) { if (ct == "music") Mosaic(picks, turn, still) else Scenes(picks, turn, clock, still) }
             else if (cover?.img != null) Pic_(cover.img, Modifier.fillMaxSize(), 0.dp)
-            else Svg(libIcons[ct] ?: PHOTO_ICON, 44.dp, hex(0x232323), Modifier.align(Alignment.Center))
+            else Sym(if (ct == "musicvideos") Ic.musicVideo else libSymbol(ct), 48, hex(0x232323), Modifier.align(Alignment.Center))
             Box(Modifier.padding(8.dp).size(30.dp).background(Color.Black.copy(alpha = 0.55f), CircleShape).border(1.dp, Color.White.copy(alpha = 0.15f), CircleShape), Alignment.Center) {
-                Sym(if (ct == "musicvideos") Icons.Rounded.MusicVideo else libSymbol(ct), 16)
+                Sym(if (ct == "musicvideos") Ic.musicVideo else libSymbol(ct), 16)
             }
         }
         Txt(v.title, q(15, hex(0xF2F2F2)), Modifier.padding(start = 2.dp).heavy(1.1f), 1)
@@ -413,7 +399,7 @@ private fun ContinueCard(it: Item, width: Dp) {
         Box(Modifier.fillMaxSize().named("Play $title").tap { Nav.play = PlayRequest(it.id) }.clip(RoundedCornerShape(16.dp)).background(Surface)) {
             (still ?: Pic.backdrop(it, 540))?.let { u -> Pic_(u, Modifier.fillMaxSize(), 0.dp) }
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Bg.copy(alpha = 0.85f), 0.5f to Bg.copy(alpha = 0.15f), 1f to Bg.copy(alpha = 0.55f))))
-            Box(Modifier.align(Alignment.Center).size(54.dp).background(Color.Black.copy(alpha = 0.45f), CircleShape).border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape), Alignment.Center) { Sym(Icons.Rounded.PlayArrow, 34) }
+            Box(Modifier.align(Alignment.Center).size(54.dp).background(Color.Black.copy(alpha = 0.45f), CircleShape).border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape), Alignment.Center) { Sym(Ic.play, 34) }
             // how far: a thick bar, the watched part white and the rest faint, with a clear gap between them
             Row(Modifier.align(Alignment.BottomCenter).padding(horizontal = 14.dp).padding(bottom = 14.dp).fillMaxWidth().height(5.dp), Arrangement.spacedBy(3.dp)) {
                 if (done > 0f) Box(Modifier.weight(done.coerceAtLeast(0.02f)).fillMaxSize().background(Color.White, CircleShape))
@@ -422,7 +408,7 @@ private fun ContinueCard(it: Item, width: Dp) {
         }
         // the series' or film's page: the i and the whole title (and episode line) are one button
         Row(Modifier.widthIn(max = width - 8.dp).named("Open $title").tap { Nav.open(page, title, if (episode) null else Pic.poster(it, 600), box) }.padding(start = 16.dp, top = 12.dp, end = 10.dp, bottom = 10.dp), Arrangement.spacedBy(8.dp)) {
-            Sym(Icons.Outlined.Info, 24, modifier = Modifier.padding(top = 1.dp))
+            Sym(Ic.info, 24, modifier = Modifier.padding(top = 1.dp))
             Column {
                 Txt(title, q(20, hex(0xF2F2F2), shadow = WordShadow), lines = 1)
                 if (sub.isNotEmpty()) Txt(sub, q(13, MidText, shadow = WordShadow), lines = 1)
@@ -580,7 +566,7 @@ fun PendingRequests(items: List<PendingRequest>, onDone: (Int) -> Unit) {
                         Txt(r.title, q(15.6, Pink), lines = 1); Txt(meta, q(12, hex(0xA9A9A9)), lines = 1); Txt("Requested by ${r.requestedBy ?: ""}", q(12, hex(0xA9A9A9)), lines = 1)
                         Row(Modifier.padding(top = 4.dp), Arrangement.spacedBy(8.dp)) {
                             for ((verb, label, c) in listOf(Triple("approve", "Approve", hex(0x46B46E, 0.25f) to hex(0x8FE0AE)), Triple("decline", "Deny", hex(0xE04040, 0.2f) to hex(0xFF9A9A))))
-                                Box(Modifier.named(label).tap(busy == null) { decide(r, verb) }.size(36.dp).background(c.first, CircleShape), Alignment.Center) { Sym(if (verb == "approve") Icons.Rounded.Check else Icons.Rounded.Close, 18, c.second) }
+                                Box(Modifier.named(label).tap(busy == null) { decide(r, verb) }.size(36.dp).background(c.first, CircleShape), Alignment.Center) { Sym(if (verb == "approve") Ic.check else Ic.close, 18, c.second) }
                         }
                     }
                 }
@@ -604,7 +590,7 @@ fun OfflineScreen() {
     Page(refresh = { Net.probe(); songs = SongCache.savedItems() }) {
         item("head") {
             Column(Modifier.padding(start = 28.dp, end = 28.dp, top = 68.dp), Arrangement.spacedBy(6.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) { Sym(Icons.Rounded.WifiOff, 26, Pink); Txt("You're offline", q(32, Pink)) }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) { Sym(Ic.wifiOff, 26, Pink); Txt("You're offline", q(32, Pink)) }
                 Txt("Your downloads and the songs saved on this phone still play. Everything else comes back when the server can be reached.", q(14, DimText))
             }
         }

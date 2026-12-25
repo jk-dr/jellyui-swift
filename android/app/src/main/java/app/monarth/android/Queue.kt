@@ -22,11 +22,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ClearAll
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -276,7 +271,9 @@ private fun QueueRow(song: Item, i: Int, now: Boolean, played: Boolean, carry: C
                                             remove(); delay(50); dx.snapTo(0f); gone = false
                                         } else dx.animateTo(0f, tween(200, easing = EaseOut))
                                     } }
-                                3 -> { mode = 4; carry.end() }
+                                // (moved only as it let go, or further since the last word of it: the last place counts)
+                                2 -> if (abs(c.position.y - down.position.y) > 12 * density) { menu = false; carry.start(at.value); carry.to(c.position.y - down.position.y, PlayerModel.queue.size); mode = 4; carry.end() }
+                                3 -> { carry.to(c.position.y - y, PlayerModel.queue.size); mode = 4; carry.end() }
                             }
                             return@awaitEachGesture
                         }
@@ -288,7 +285,9 @@ private fun QueueRow(song: Item, i: Int, now: Boolean, played: Boolean, carry: C
                         }
                         if (mode == 1) { c.consume(); scope.launch { dx.snapTo(max(0f, t.x)) } }
                         // held, then moved: its menu goes, and it is carried to another place
-                        if (mode == 2) { c.consume(); if (abs(t.y) > 12 * density) { mode = 3; menu = false; carry.start(at.value); h.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate); y = c.position.y } }
+                        if (mode == 2) { c.consume(); if (abs(t.y) > 12 * density) { mode = 3; menu = false; carry.start(at.value); h.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+                            // from where the hold ended, not from where the finger is first heard of again: a busy phone hears late
+                            y = down.position.y + (if (t.y > 0) 12 else -12) * density; carry.to(c.position.y - y, PlayerModel.queue.size) } }
                         else if (mode == 3) { c.consume(); carry.to(c.position.y - y, PlayerModel.queue.size) }
                     }
                 } finally { if (mode == 1) scope.launch { dx.animateTo(0f, tween(200)) } else if (mode == 3) carry.end() }
@@ -301,7 +300,7 @@ private fun QueueRow(song: Item, i: Int, now: Boolean, played: Boolean, carry: C
         }) {
         val wide = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width.toFloat()
         // the red under the row is one colour throughout: it fades in from nothing, full by a quarter of the screen
-        Box(Modifier.fillMaxSize().graphicsLayer { alpha = (dx.value / (minOf(wide, size.width + 24 * density) * 0.25f)).coerceIn(0f, 1f) }.background(Color(0.86f, 0.16f, 0.18f), RoundedCornerShape(14.dp)).padding(start = 20.dp), Alignment.CenterStart) { Sym(Icons.Rounded.Delete, 20) }
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = (dx.value / (minOf(wide, size.width + 24 * density) * 0.25f)).coerceIn(0f, 1f) }.background(Color(0.86f, 0.16f, 0.18f), RoundedCornerShape(14.dp)).padding(start = 20.dp), Alignment.CenterStart) { Sym(Ic.trash, 20) }
         Row(Modifier.fillMaxSize().graphicsLayer { translationX = dx.value; alpha = if (!Net.playable(song)) 0.3f else if (played) 0.5f else 1f } // offline and not saved: skipped
             .background(if (carried) hex(0x2A2A2E) else if (now) Color.White.copy(alpha = 0.07f) else Color.Transparent, RoundedCornerShape(14.dp)).padding(horizontal = 10.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
             Pic_(Pic.thumb(song, 132), Modifier.size(44.dp).savedEdge(song.id, 7.dp), 7.dp)
@@ -311,9 +310,9 @@ private fun QueueRow(song: Item, i: Int, now: Boolean, played: Boolean, carry: C
             }
         }
         Menu(menu, { menu = false }) {
-            MenuItem("Play from here", Icons.Rounded.PlayArrow) { menu = false; play() }
-            MenuItem("Remove from queue", Icons.Rounded.RemoveCircleOutline, danger = true) { menu = false; remove() }
-            if (PlayerModel.queue.size > 1) MenuItem("Clear the queue", Icons.Rounded.ClearAll, danger = true) { menu = false; PlayerModel.clearUpcoming() }
+            MenuItem("Play from here", Ic.play) { menu = false; play() }
+            MenuItem("Remove from queue", Ic.minusCircle, danger = true) { menu = false; remove() }
+            if (PlayerModel.queue.size > 1) MenuItem("Clear the queue", Ic.clear, danger = true) { menu = false; PlayerModel.clearUpcoming() }
             HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
             SongMenuItems(song, { menu = false })
         }

@@ -18,10 +18,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Photo
-import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -111,7 +107,7 @@ object ImageStore {
 @Composable
 fun PicRetryMark(size: Dp) {
     val x = if (LocalStill.current) 0f else rememberInfiniteTransition(label = "sweep").animateFloat(0f, 1f, infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Restart), label = "x").value
-    Sym(Icons.Rounded.WifiOff, size.value, Color.White.copy(alpha = 0.18f), Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+    Sym(Ic.wifiOff, size.value, Color.White.copy(alpha = 0.18f), Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
         drawContent()
         val w = this.size.width * 0.6f; val s = -w + x * this.size.width * 1.6f
         drawRect(Brush.linearGradient(listOf(Color.Transparent, Color.White.copy(alpha = 0.6f), Color.Transparent), Offset(s, 0f), Offset(s + w, 0f)), blendMode = BlendMode.SrcAtop)
@@ -149,7 +145,7 @@ fun Pic_(url: String?, modifier: Modifier = Modifier, radius: Dp = 8.dp, fit: Bo
         if (i != null) Image(remember(i) { i.asImageBitmap() }, null, Modifier.fillMaxSize().graphicsLayer { alpha = fade.value }, contentScale = scale, filterQuality = FilterQuality.Medium)
         else if (failed && small == null && url != null) BoxWithConstraints(Modifier.fillMaxSize(), Alignment.Center) {
             // there is no picture (a song without art): a plain note, not the no-network mark
-            if (ImageStore.isAbsent(url)) Sym(if ("fillWidth" in url) Icons.Rounded.MusicNote else Icons.Rounded.Photo, min(90.dp, maxWidth * 0.36f).value, Color.White.copy(alpha = 0.22f))
+            if (ImageStore.isAbsent(url)) Sym(if ("fillWidth" in url) Ic.music else Ic.photo, min(90.dp, maxWidth * 0.36f).value, Color.White.copy(alpha = 0.22f))
             else PicRetryMark(min(40.dp, maxWidth * 0.3f))
         }
     }
