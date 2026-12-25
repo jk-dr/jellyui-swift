@@ -1,5 +1,6 @@
 package app.monarth.android
 
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -175,7 +176,9 @@ fun RootView() {
         }
         // a field being typed in on the page behind lets go, or its keyboard would stay up over the full screen
         val focus = LocalFocusManager.current
-        LaunchedEffect(PlayerModel.showFull) { if (PlayerModel.showFull) focus.clearFocus() }
+        // (and it is sent away besides: one still on its way up when the field let go stayed there, with nothing to type in)
+        val keys = LocalSoftwareKeyboardController.current
+        LaunchedEffect(PlayerModel.showFull) { if (PlayerModel.showFull) { focus.clearFocus(); repeat(6) { keys?.hide(); delay(200) } } }
         if (PlayerModel.showFull) NowPlaying()
         NotificationsLayer()
         Over(Nav.photos) { s -> PhotoViewer(s) { Nav.photos = null } }

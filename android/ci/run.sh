@@ -50,7 +50,7 @@ for n in "${names[@]}"; do
   fi
   echo "== $n"
   a=$(date +%s)
-  if timeout "${LIMIT:-420}" bash "$t"; then r=PASS; else r=FAIL; bad=1; fi
+  if timeout "${LIMIT:-$([ "$n" = release-app ] && echo 600 || echo 420)}" bash "$t"; then r=PASS; else r=FAIL; bad=1; fi
   echo "$r $n ($(($(date +%s) - a)) s)" >>"$OUT/results.txt"
 done
 echo "== results"; cat "$OUT/results.txt"

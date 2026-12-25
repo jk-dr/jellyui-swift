@@ -350,6 +350,9 @@ private suspend fun PointerInputScope.swipes(st: FullState) = awaitEachGesture {
             if (e == null) { rested = true; if (t.getDistance() <= 8) sw.rests(); continue }
             val c = e.changes.firstOrNull { it.id == d.id } ?: break
             past = c.uptimeMillis - d.uptimeMillis
+            // (a finger the system took away, for its back gesture or a panel of its own, is told as one that lifted, but used up already:
+            // that is no letting go, and everything returns to where it was)
+            if (!c.pressed && c.isConsumed) break
             if (!c.pressed) {
                 var v = vt.calculateVelocity().let { v -> Offset(v.x, v.y) / density }
                 // a busy phone hears of only a few of the finger's places, too far apart to tell a speed from: a quick swipe is still
@@ -584,7 +587,7 @@ private fun LateSpinner() {
 private fun ArtStage(st: FullState, song: Item, showLyrics: Boolean) {
     val plan = st.plan; val g = st.geo; val pinned = plan.pinned != null
     // the widths of the two names
-    val wide = if (plan.phone) st.W - 36 else plan.keysW - 32; val narrow = if (plan.phone) st.W - 90 else plan.keysW - 90
+    val wide = if (plan.phone) st.W - 36 else plan.keysW - 32; val narrow = if (plan.phone) st.W - (if (Television.near) 134 else 90) /* (clear of the Chromecast button) */ else plan.keysW - 90
     val old = st.old
     val smallName = if (showLyrics || pinned) song else old ?: song
     val largeName = if (showLyrics && !pinned) old ?: song else song
