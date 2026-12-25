@@ -73,11 +73,14 @@ class SmoothTest {
     }
     private fun full(tag: String, vararg more: String) {
         fun song(n: Int) = "50%030d".format(n)
-        open("play", "-e", "songs", listOf(20, 9, 4, 3, 1, 2, 6, 12, 13, 14).joinToString(",") { song(it) }, "-e", "show", "full", *more, wait = 14_000)
+        // (afresh for the second half: on a slow phone the minute-long song with lyrics would be over)
+        fun song20() = open("play", "-e", "songs", listOf(20, 9, 4, 3, 1, 2, 6, 12, 13, 14).joinToString(",") { song(it) }, "-e", "show", "full", *more, wait = 14_000)
+        song20()
         part("lyrics$tag") { nap(12_000) }
         part("drag-art$tag") { repeat(3) { swipe(.15, .12, .6, .4, 500); nap(1200); swipe(.5, .35, .1, .1, 500); nap(1200) } }
+        song20()
         part("queue$tag") { swipe(.5, .92, .5, .5, 250); nap(1200); swipe(.5, .8, .5, .15, 250); nap(1200); repeat(2) { swipe(.4, .7, .4, .4, 150); nap(700) }; dev.pressBack(); nap(1200) }
-        part("close-and-open$tag") { repeat(3) { swipe(.5, .04, .5, .8, 300); nap(1300); swipe(.3, .84, .3, .3, 300); nap(1300) } }
+        part("close-and-open$tag") { repeat(3) { swipe(.7, .09, .7, .8, 300); nap(1300); swipe(.3, .84, .3, .3, 300); nap(1300) } }
     }
 
     @Test fun smooth() {

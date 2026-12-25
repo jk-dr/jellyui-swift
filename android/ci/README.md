@@ -51,3 +51,10 @@ In `results/`: `results.txt` (a PASS or FAIL line per test), `shots/TEST-NN-NAME
 With a phone or emulator on `adb`: `APK=app-debug.apk MEDIA=dir android/ci/run.sh start`. `MEDIA` is a folder made by
 `android/mock/make_media.sh dir` (needs ffmpeg); without it, songs and films answer 404. A real phone also needs
 `adb reverse tcp:8770 tcp:8770` and `APP_SERVER=http://127.0.0.1:8770`.
+
+## Smoothness, on real phones
+
+`android/perf` is a test for real phones: it runs the pretend server on the phone itself, scrolls, plays, drags the cover and the
+queue, and writes down how many pictures of each part came late (with the glass, and the full screen also without it).
+Pushing a change to it builds both apps and tries them on a simulated phone (`android-smooth.yml`; those numbers mean nothing).
+Then `gh run download RUN_ID -n smooth-apks -D apks` and `android/perf/send.sh PROJECT apks results MODEL,VERSION` sends them to Firebase Test Lab.
