@@ -59,6 +59,8 @@ final class PlayerModel {
     @ObservationIgnored private var staleSong: String?
     /// two songs are running into one another right now (the full screen says so)
     private(set) var mixing = false
+    /// where the song on the screen runs into the next one (or, just after, where it came out of the one before)
+    private(set) var mixMark: MixMark?
     /// the AVPlayerItem of the song playing now, and the next song's, already queued behind it
     @ObservationIgnored private var currentAV: AVPlayerItem?
     @ObservationIgnored private var prepared: (id: String, item: AVPlayerItem)?
@@ -881,6 +883,7 @@ final class PlayerModel {
         mix = m
         m.prerolled = await m.player.preroll(atRate: 1)
         DebugLog.log("mix", "ready: joins at \(Int(j.outA)) s")
+        mixMark = MixMark(id: a.id, from: j.outA, to: j.outA + j.switchAt, tail: false)
         // the server takes a while over a pair it hasn't joined before: the one after this is asked for already
         guard queue.indices.contains(index + 2), alive() else { return }
         let c = queue[index + 2]
@@ -896,7 +899,7 @@ final class PlayerModel {
     /// Looked at twice a second: the join's player is set to start at its moment, and the screen moves to the second song at its.
     private func mixTick() {
         if let r = riding, !r.shown, r.item.currentTime().seconds >= r.join.switchAt { showSecond(r) }
-        if mixing, (riding.map { $0.item.currentTime().seconds >= $0.join.joinB } ?? true) { mixing = false }
+        if mixing, (riding.map { $0.item.currentTime().seconds >= $0.join.joinB } ?? true) { mixing = false; if mixMark?.tail == true { mixMark = nil } }
         guard let m = mix, let av = currentAV else { return }
         guard current?.id == m.a, next?.id == m.b.id else { dropMix(); return }
         let out = spot(m.join.outA), left = out - av.currentTime().seconds
@@ -932,6 +935,7 @@ final class PlayerModel {
     private func dropMix() {
         mixTask?.cancel(); mixTask = nil
         mixPair = nil
+        if mixMark != nil { mixMark = nil }
         if let m = mix { if m.armed || m.wasArmed { if let r = riding { r.fade(at: nil) } else { currentAV?.audioMix = nil } }; m.close() }
         mix = nil; mixOut = nil
     }
@@ -971,6 +975,7 @@ final class PlayerModel {
         sampleHeard()
         heard = min(heardDur, heard + restHeard); restHeard = 0
         takeOn(m.b, m.item, mixed: true)
+        mixMark = MixMark(id: m.b.id, from: m.join.second(m.join.switchAt), to: m.join.inB, tail: true)
         position = now
         heard = max(0, now) // what sounded before it was shown isn't a part skipped
         updateNowPlayingPosition()

@@ -1132,6 +1132,30 @@ private struct Shimmer: ViewModifier {
 }
 private extension View { func shimmer(_ on: Bool) -> some View { modifier(Shimmer(on: on)) } }
 
+/// The part of the bar where two songs run into one another: a little brighter, with a soft light running through it.
+/// (The light is moved by the system, not drawn again and again by the app: it is there for most of a song.)
+private struct MixGlow: View {
+    let ink: Ink, width: CGFloat, playing: Bool
+    @Environment(\.accessibilityReduceMotion) private var still
+    @State private var run = false
+    @State private var shown = false
+
+    var body: some View {
+        let beam = max(14, width * 0.6)
+        ZStack(alignment: .leading) {
+            Capsule().fill(ink.color(0.22))
+            if playing && !still {
+                LinearGradient(colors: [ink.color(0), ink.color(0.8), ink.color(0)], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: beam).offset(x: run ? width + beam * 0.8 : -beam)
+                    .onAppear { run = false; withAnimation(.linear(duration: 2.2).repeatForever(autoreverses: false)) { run = true } }
+            }
+        }
+        .frame(width: width, height: 6).clipShape(Capsule())
+        .opacity(shown ? 1 : 0).onAppear { withAnimation(.easeOut(duration: 0.6)) { shown = true } }
+        .allowsHitTesting(false)
+    }
+}
+
 /// The web's bar: the time so far, the bar, the length of the song. It fills a frame at a time; dragging scrubs and the song seeks on release.
 struct PlayBar: View {
     let duration: Double
@@ -1149,8 +1173,7 @@ struct PlayBar: View {
             // the full screen: the bar across the whole width, the times under its two ends
             VStack(spacing: -6) {
                 bar
-                    .shimmer(pm.mixing)
-                    // while two songs run into one another: its name over the bar, a light running through both
+                    // while two songs run into one another: its name over the bar
                     .overlay(alignment: .top) {
                         Text("Mixing").font(.q(13)).heavy(0.9).foregroundStyle(ink.color()).shimmer(pm.mixing)
                             .padding(.horizontal, 12).padding(.vertical, 5).background(ink.color(0.16), in: Capsule())
@@ -1160,6 +1183,14 @@ struct PlayBar: View {
                 HStack { now; Spacer(minLength: 0); total }.padding(.horizontal, 6)
             }
         }
+    }
+
+    /// where on a bar this wide the songs run into one another: at least wide enough to be seen
+    private func markSpan(_ w: CGFloat) -> ClosedRange<CGFloat>? {
+        guard let m = pm.mixMark, m.id == pm.current?.id, duration > 0, w > 20 else { return nil }
+        let a = w * max(0, min(1, m.from / duration)), b = w * max(0, min(1, m.to / duration)), l = max(12, b - a)
+        let x = max(0, min(w - l, (a + b - l) / 2))
+        return x...(x + l)
     }
 
     private var now: some View {
@@ -1179,10 +1210,24 @@ struct PlayBar: View {
                 // ten times a second: on a three-minute song the bar moves two points a second, so a step is a fifth of a point
                 TimelineView(.animation(minimumInterval: 0.1, paused: !pm.isPlaying && drag == nil)) { _ in
                     let _ = pm.position // read here too: a seek while paused moves the bar, not only the time under it
+                    let mark = markSpan(g.size.width)
                     let f: CGFloat = CGFloat(drag ?? (duration > 0 ? max(0, min(1, pm.now / duration)) : 0))
                     ZStack(alignment: .leading) {
                         Capsule().fill(ink.color(0.3)).frame(height: 6)
                         Capsule().fill(ink.color()).frame(width: g.size.width * f, height: 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            // (what has been played is lighter where the songs run into one another, so the light shows on it too)
+                            .mask(alignment: .leading) {
+                                HStack(spacing: 0) {
+                                    Color.white.frame(width: mark?.lowerBound ?? 0)
+                                    Color.white.opacity(mark == nil ? 1 : 0.55).frame(width: mark.map { $0.upperBound - $0.lowerBound } ?? 0)
+                                    Color.white
+                                }
+                            }
+                        if let mark, let m = pm.mixMark {
+                            MixGlow(ink: ink, width: mark.upperBound - mark.lowerBound, playing: pm.isPlaying).id(m)
+                                .offset(x: mark.lowerBound).transition(.opacity)
+                        }
                         Circle().fill(ink.solid).frame(width: 14, height: 14).scaleEffect(drag != nil ? 1.25 : 1)
                             // (whole pixels: between two, its edges are drawn softer and it seems to pulse)
                             .offset(x: ((g.size.width * f - 7) * UIScreen.main.scale).rounded() / UIScreen.main.scale)
