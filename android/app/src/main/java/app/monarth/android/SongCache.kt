@@ -289,6 +289,18 @@ object SongCache {
         }
     }
 
+    private val renewed = mutableSetOf<String>()
+    /** The saved copy isn't the file the server has now: fetched again (once a launch), and the old copy plays until it is in.
+     *  False: not now. */
+    fun renew(id: String): Boolean {
+        synchronized(lock) {
+            if (!enabled || !onWifi && Settings.songCacheWifi || id !in manifest || id in busy || id in bad || !renewed.add(id)) return false
+            running++
+        }
+        download(id)
+        return true
+    }
+
     private fun pump() {
         // looked at before every song, not only when a playlist is opened: leaving Wi-Fi half way must not carry on over mobile data
         val start = synchronized(lock) {

@@ -21,7 +21,6 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
-import androidx.media3.datasource.FileDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -607,7 +606,7 @@ object PlayerModel {
 
     private fun media(t: Track): MediaSource {
         val from = DataSource.Factory {
-            when { t.join != null -> JoinedSource(t.join, t.clip!!, t.file!!); t.file != null -> FileDataSource(); t.tee != null -> TeeDataSource(t.tee)
+            when { t.join != null -> JoinedSource(t.join, t.clip!!, t.file!!); t.file != null -> SavedSource(); t.tee != null -> TeeDataSource(t.tee)
                 else -> OkHttpDataSource.Factory(songClient).createDataSource().let { d -> t.gate?.let { GatedDataSource(d, it) } ?: d } }
         }
         // a saved song is opened with exact timing: without it a skip in an MP3 lands up to a second from the time shown, and the
@@ -880,6 +879,10 @@ object PlayerModel {
     private var cutKey: String? = null
     /** the end of a song left through a join: counts as heard once the next is shown */
     private var restHeard = 0.0
+    /** a song whose saved copy isn't the server's file: fetched again once it isn't the one playing */
+    private var staleSong: String? = null
+    /** two songs are running into one another right now (the full screen says so) */
+    var mixing by mutableStateOf(false); private set
 
     /** neighbouring tracks of an album, in its order: they stay as they were made */
     private fun albumOrder(a: Item, b: Item): Boolean {
@@ -902,6 +905,7 @@ object PlayerModel {
     }
 
     private suspend fun findMix(a: Item, b: Item, pair: String) {
+        staleSong?.let { if (it != a.id) { staleSong = null; SongCache.renew(it) } }
         suspend fun wait(s: Double): Boolean { delay((s * 1000).toLong()); return mixPair == pair }
         while (now < 5 || !isPlaying) if (!wait(1.0)) return
         var join: MixJoin? = null
@@ -915,9 +919,17 @@ object PlayerModel {
         if (clip == null || mixPair != pair) return
         while (SongCache.cached(b.id) == null) if (join.outA - now <= 6 || !wait(2.0)) return
         // the join was made from these very files
-        val file = SongCache.cached(b.id)
-        if (file == null || file.length() != join.sizeB) { DebugLog.log("mix", "the next song's saved copy is another file"); return }
-        SongCache.cached(a.id)?.let { if (it.length() != join.sizeA) { DebugLog.log("mix", "this song's saved copy is another file"); return } }
+        // (or from the same sound in another file)
+        suspend fun same(f: File?, at: Double, place: Double) = f != null && withContext(Dispatchers.IO) { sameSound(clip, at, f, place) }
+        val other = SongCache.cached(b.id)?.length() != join.sizeB
+        if (other && !same(SongCache.cached(b.id), join.joinB + 0.2, join.inB + 0.2)) {
+            DebugLog.log("mix", "the next song's saved copy is another file")
+            if (!SongCache.renew(b.id)) return
+            while (SongCache.cached(b.id)?.length() != join.sizeB) if (join.outA - now <= 6 || !wait(1.0)) return
+        }
+        val file = SongCache.cached(b.id) ?: return
+        SongCache.cached(a.id)?.let { if (it.length() != join.sizeA && !same(it, 0.4, join.outA + 0.4)) { DebugLog.log("mix", "this song's saved copy is another file"); staleSong = a.id; return } }
+        if (mixPair != pair) return
         while (seekTarget != null || pendingStart != null || !opened) if (!wait(0.5)) return
         val c = cur ?: return; val p = exo as? ExoPlayer ?: return
         // (a stream that was skipped in no longer knows its place exactly; the sound output is only carried on by sound of the same kind)
@@ -933,6 +945,14 @@ object PlayerModel {
         }
         cutKey = c.key; prepared = t; joiner.armed = true
         DebugLog.log("mix", "ready: joins at ${join.outA.toInt()} s")
+        // the server takes a while over a pair it hasn't joined before: the one after this is asked for already
+        val after = queue.getOrNull(index + 2)
+        if (after == null || isOnline(after) || after.id == b.id || albumOrder(b, after)) return
+        repeat(8) {
+            val (j, again) = Mixes.ask(b.id, after.id)
+            if (j != null) { if (!Net.metered || !Settings.songCacheWifi) Mixes.file(j); return }
+            if (again == 0.0 || !wait(again)) return
+        }
     }
 
     private fun dropMix() {
@@ -954,6 +974,8 @@ object PlayerModel {
         quietly { if (exo.mediaItemCount > 1 && exo.currentMediaItemIndex == 1) exo.removeMediaItem(0) }
         opened = exo.playbackState == Player.STATE_READY
         prune()
+        mixing = true
+        App.main { while (cur === p && exo.currentPosition / 1000.0 < p.join!!.joinB - JoinedSound.START) delay(250); if (cur === p || cur?.join == null) mixing = false }
         App.main {
             while (cur === p && !p.shown) {
                 val left = p.join!!.switchAt - JoinedSound.START - exo.currentPosition / 1000.0

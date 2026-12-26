@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -488,7 +489,7 @@ private fun androidx.compose.foundation.layout.BoxScope.QueueBar(st: FullState) 
         .tap(on, label = "Show the queue") { st.openQueue() }.size(140.dp, 36.dp), Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Box(Modifier.size(40.dp, 4.dp).drawBehind { drawRoundRect(st.look.ink.color(0.35), cornerRadius = CornerRadius(size.height / 2)) })
-            Txt("Queue", q(12, st.look.ink.color(0.6)))
+            Txt("Queue", q(12, st.look.ink.color(0.6)), Modifier.heavy(0.8f))
         }
     }
 }
@@ -748,6 +749,17 @@ private fun PlayerMenu(it: Item, ink: () -> Color, on: Boolean) {
 
 fun timeText(s: Double): String = if (!s.isFinite() || s < 0) "0:00" else clock(s)
 
+/** A light that runs from left to right through what is drawn, which is dimmed meanwhile. `on`: 0 to 1; `at`: where it is, in widths. */
+private fun Modifier.shimmer(on: () -> Float, at: () -> Float): Modifier =
+    graphicsLayer { compositingStrategy = if (on() > 0) androidx.compose.ui.graphics.CompositingStrategy.Offscreen else androidx.compose.ui.graphics.CompositingStrategy.Auto }.drawWithContent {
+        drawContent()
+        val o = on()
+        if (o > 0) {
+            val dim = Color.White.copy(alpha = 1 - 0.6f * o)
+            drawRect(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(dim, Color.White, dim), (at() - 0.28f) * size.width, (at() + 0.28f) * size.width), blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
+        }
+    }
+
 /** The bar across the whole width, the time so far and the length of the song under its two ends. Dragging scrubs and the song seeks
  *  on release. */
 @Composable
@@ -764,8 +776,15 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier) {
     val soFar by remember { derivedStateOf { timeText(drag?.let { it * len.value } ?: if (len.value > 0) min(now.doubleValue, len.value) else now.doubleValue) } }
     val thumb = animateFloatAsState(if (drag != null) 1.25f else 1f, tween(120), label = "thumb")
     val digits = TextStyle(color = ink().color(), fontSize = 11.sp, fontFeatureSettings = "tnum")
+    // while two songs run into one another: its name over the bar, a light running through both
+    val mix = animateFloatAsState(if (PlayerModel.mixing) 1f else 0f, tween(600), label = "mix")
+    val light = remember { mutableStateOf(0f) }
+    LaunchedEffect(PlayerModel.mixing) { while (PlayerModel.mixing) androidx.compose.runtime.withFrameNanos { light.value = (it % 1_900_000_000L) / 1.9e9f * 1.8f - 0.4f } }
     Column(modifier.fillMaxWidth()) {
-        Box(Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 6.dp)
+        if (mix.value > 0) Box(Modifier.fillMaxWidth().height(0.dp).wrapContentHeight(Alignment.Top, unbounded = true), Alignment.TopCenter) {
+            Txt("Mixing", q(13, ink().color()), Modifier.offset(y = (-18).dp).graphicsLayer { alpha = mix.value }.background(ink().color(0.16), CircleShape).padding(horizontal = 12.dp, vertical = 5.dp).shimmer({ mix.value }, { light.value }).heavy(0.9f))
+        }
+        Box(Modifier.fillMaxWidth().height(40.dp).shimmer({ mix.value }, { light.value }).padding(horizontal = 6.dp)
             .semantics { contentDescription = "Song position"; progressBarRangeInfo = ProgressBarRangeInfo(f(), 0f..1f); setProgress { v -> if (len.value > 0) { PlayerModel.seek(v.coerceIn(0f, 1f) * len.value); true } else false } }
             .pointerInput(Unit) {
                 awaitEachGesture {
@@ -788,7 +807,7 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier) {
                 val h = 6.dp.toPx(); val y = (size.height - h) / 2; val r = CornerRadius(h / 2); val x = size.width * f(); val i = ink()
                 drawRoundRect(i.color(0.3), Offset(0f, y), Size(size.width, h), r)
                 if (x > 0) drawRoundRect(i.color(), Offset(0f, y), Size(x, h), CornerRadius(min(h, x) / 2, h / 2))
-                drawCircle(i.solid, 7.2.dp.toPx() * thumb.value, Offset(x, size.height / 2))
+                drawCircle(i.solid, kotlin.math.round(7.dp.toPx()) * thumb.value, Offset(kotlin.math.round(x), size.height / 2)) // (whole pixels, or its edges seem to pulse)
             })
         Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp).layout { m, c -> val p = m.measure(c); val up = 6.dp.roundToPx(); layout(p.width, p.height - up) { p.place(0, -up) } }) {
             BasicText(soFar, style = digits, maxLines = 1); Spacer(Modifier.weight(1f)); BasicText(timeText(duration), style = digits, maxLines = 1)

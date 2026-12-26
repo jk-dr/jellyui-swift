@@ -118,6 +118,19 @@ fun align(ref: ShortArray, hay: ShortArray, most: Int, guess: Int): Int? {
     return at.takeIf { best < loud / 4 }
 }
 
+/** Whether the clip's sound from `at` on is in a song about where it should be (within 0.1 s). A saved copy can be another file than
+ *  the server's and still be the same sound (other tags, another cover in it); where exactly it lies is found when it is joined. */
+fun sameSound(clip: File, at: Double, song: File, place: Double): Boolean = try {
+    fun piece(f: File, from: Double, n: Int): Pair<ShortArray, Int> = Pcm(f).use { p ->
+        val i = (from * p.rate).roundToInt(); val out = ShortArray(n * 2); var seen = 0; var have = 0
+        while (have < n) { val x = p.read() ?: break; val l = x.size / 2; val skip = (i - seen).coerceIn(0, l); val k = min(l - skip, n - have); x.copyInto(out, have * 2, skip * 2, (skip + k) * 2); have += k; seen += l }
+        if (have < n) throw IOException("too short")
+        out to p.rate
+    }
+    val (c, rate) = piece(clip, at, 2048); val slack = rate / 10
+    align(c, piece(song, max(0.0, place - 0.1), 2048 + 2 * slack).first, 2 * slack, slack) != null
+} catch (e: IOException) { false }
+
 /** A sound file turned into plain samples, 16 bits, left and right, one piece after the other from its start. */
 class Pcm(file: File) : AutoCloseable {
     private val ex = MediaExtractor()
