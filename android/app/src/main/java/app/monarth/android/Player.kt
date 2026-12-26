@@ -113,6 +113,8 @@ object PlayerModel {
         var shown = join == null
         /** seconds of the song when the player is at `t`: until `shown`, of the song before it */
         fun place(t: Double) = join?.let { if (shown) it.second(t + JoinedSound.START) else it.first(t + JoinedSound.START) } ?: t
+        /** the same `d` seconds on: never past the moment the next song is shown */
+        fun place(t: Double, d: Double) = if (join != null && !shown) place(minOf(t + d, join.switchAt - JoinedSound.START - 0.001)) else place(t + d)
         /** where second `s` of the song is in what plays */
         fun spot(s: Double) = join?.let { s - it.inB + it.joinB - JoinedSound.START } ?: s
         companion object { var made = 0 } }
@@ -184,6 +186,12 @@ object PlayerModel {
         if (p == null || cur == null || !opened) return position
         val t = clock.read(p.currentPosition / 1000.0, System.nanoTime(), p.isPlaying)
         return cur?.place(t) ?: t
+    }
+    /** the place in the song `d` seconds from now. In a join that isn't `now` + d: the first song may repeat its last bar */
+    fun ahead(d: Double): Double {
+        val p = made; val c = cur
+        if (seekTarget != null || p == null || c?.join == null || !opened) return now + d
+        return c.place(clock.read(p.currentPosition / 1000.0, System.nanoTime(), p.isPlaying), d)
     }
 
     init {
@@ -920,7 +928,7 @@ object PlayerModel {
             if (j == null && (again == 0.0 || duration - now <= 30 || !wait(again))) return
             join = j
         }
-        val clip = if (join.outA - now > 6 && (!Net.metered || !Settings.songCacheWifi)) Mixes.file(join) else null
+        val clip = if (join.outA - now > 6) Mixes.file(join) else null
         if (clip == null || mixPair != pair) return
         while (SongCache.cached(b.id) == null) if (join.outA - now <= 6 || !wait(2.0)) return
         // the join was made from these very files
@@ -949,14 +957,14 @@ object PlayerModel {
             p.addMediaSource(media(t))
         }
         cutKey = c.key; prepared = t; joiner.armed = true
-        DebugLog.log("mix", "ready: joins at ${join.outA.toInt()} s")
-        mixMark = MixMark(a.id, join.outA, join.outA + join.switchAt, false)
+        DebugLog.log("mix", "ready: joins at ${join.outA.toInt()} s${if (clip.extension == "m4a") ", small clip" else ""}")
+        mixMark = MixMark(a.id, join.outA, join.lastA, false)
         // the server takes a while over a pair it hasn't joined before: the one after this is asked for already
         val after = queue.getOrNull(index + 2)
         if (after == null || isOnline(after) || after.id == b.id || albumOrder(b, after)) return
         repeat(8) {
             val (j, again) = Mixes.ask(b.id, after.id)
-            if (j != null) { if (!Net.metered || !Settings.songCacheWifi) Mixes.file(j); return }
+            if (j != null) { Mixes.file(j); return }
             if (again == 0.0 || !wait(again)) return
         }
     }

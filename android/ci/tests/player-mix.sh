@@ -28,4 +28,16 @@ launch play -e songs "$(songs 1 7 8)" -e seek 12
 wait_joins $((n + 2))
 key MEDIA_NEXT
 wait_said Playing "^$(song 7) 0 " 10
+# on mobile data the small copy of the clip is used, and is found in both songs
+adb shell am force-stop "$PKG"
+adb exec-out run-as "$PKG" rm -rf cache/mixes
+n=$(joins)
+adb shell svc wifi disable; sleep 4
+launch play -e songs "$(songs 4 9 3)" -e seek 13
+wait_joins $((n + 1))
+adb shell svc wifi enable
+grep "mix\." "$LOG" | sed 's/.*mix\./mix/' | tail -6
+grep "mix\." "$LOG" | tail -6 | grep -q "small clip" || fail "the small clip was not used on mobile data"
+! grep "mix\." "$LOG" | tail -6 | grep -q "isn't in" || fail "the small clip was not found in a song"
+wait_said Playing "^$(song 9) " 20
 assert_no_crash

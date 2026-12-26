@@ -37,19 +37,32 @@ import kotlin.math.roundToLong
 data class MixMark(val id: String, val from: Double, val to: Double, val tail: Boolean)
 
 class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Double, val outA: Double, val joinB: Double, val inB: Double, val switchAt: Double,
-    points: List<Pair<Double, Double>>, val sizeA: Long, val sizeB: Long) {
+    points: List<Pair<Double, Double>>, val sizeA: Long, val sizeB: Long,
+    /** where the first song is while the clip plays, clip seconds to its seconds: it may run faster or slower, or repeat its last bar (its
+     *  place then jumps back) */ private val mapA: List<Pair<Double, Double>> = emptyList(),
+    /** there is a small copy of the clip, for mobile data */ val small: Boolean = false) {
     /** clip seconds to the second song's seconds */
     private val map = points.filter { it.first < joinB }.sortedBy { it.first } + (joinB to inB)
 
     /** the first song's place when the clip is at `t` */
-    fun first(t: Double) = outA + t
+    fun first(t: Double): Double {
+        val f = mapA.firstOrNull() ?: return outA + t; val l = mapA.last()
+        if (t <= f.first) return f.second + t - f.first
+        if (t >= l.first) return l.second + t - l.first
+        return between(mapA, t)
+    }
+    /** the furthest place of the first song that is heard */
+    val lastA: Double get() = max(first(switchAt), mapA.filter { it.first <= switchAt }.maxOfOrNull { it.second } ?: 0.0)
+    private fun between(map: List<Pair<Double, Double>>, t: Double): Double {
+        val i = map.indexOfFirst { it.first > t }; val a = map[i - 1]; val b = map[i]
+        return a.second + (b.second - a.second) * (t - a.first) / max(0.0001, b.first - a.first)
+    }
     /** the second song's place then: straight lines between the points, normal speed outside them */
     fun second(t: Double): Double {
         val f = map.first(); val l = map.last()
         if (t <= f.first) return max(0.0, f.second + t - f.first)
         if (t >= l.first) return l.second + t - l.first
-        val i = map.indexOfFirst { it.first > t }; val a = map[i - 1]; val b = map[i]
-        return a.second + (b.second - a.second) * (t - a.first) / max(0.0001, b.first - a.first)
+        return between(map, t)
     }
 
     companion object {
@@ -69,7 +82,11 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
                 val x = p as? JsonArray ?: return@mapNotNull null
                 if (x.size < 3 || x[1].jsonPrimitive.content != "B") null else (x[0].jsonPrimitive.doubleOrNull ?: return@mapNotNull null) to (x[2].jsonPrimitive.doubleOrNull ?: return@mapNotNull null)
             }
-            return MixJoin(key, clip, rate, len, outA, joinB, inB, sw, points, a, b) to 0.0
+            val mapA = (o["mapA"] as? JsonArray).orEmpty().mapNotNull { p ->
+                val x = (p as? JsonArray)?.map { (it as? JsonPrimitive)?.doubleOrNull ?: return@mapNotNull null }
+                if (x == null || x.size != 2 || x[0] < 0) null else x[0] to x[1]
+            }.sortedBy { it.first }
+            return MixJoin(key, clip, rate, len, outA, joinB, inB, sw, points, a, b, mapA, o["low"] is JsonObject) to 0.0
         }
     }
 }
@@ -87,11 +104,15 @@ object Mixes {
 
     /** The clip on the phone. A key never changes what it stands for, so a clip is fetched once; the last 100 are kept. */
     suspend fun file(j: MixJoin): File? = withContext(Dispatchers.IO) {
-        val f = File(dir, j.key + ".flac")
-        if (f.isFile) { f.setLastModified(System.currentTimeMillis()); return@withContext f }
+        val full = File(dir, j.key + ".flac"); val little = File(dir, j.key + ".m4a")
+        // on mobile data the small copy (a tenth of the size), unless the full one is here already
+        val small = j.small && Net.metered
+        for (f in if (small) listOf(full, little) else listOf(full)) if (f.isFile) { f.setLastModified(System.currentTimeMillis()); return@withContext f }
+        if (Net.metered && !small && Settings.songCacheWifi) return@withContext null
+        val f = if (small) little else full
         val part = File(dir, j.key + ".part")
         try {
-            val u = Api.httpUrl(j.clip, emptyMap()) ?: return@withContext null
+            val u = Api.httpUrl(j.clip, if (small) mapOf("q" to "low") else emptyMap()) ?: return@withContext null
             dir.mkdirs()
             songClient.newCall(Request.Builder().url(u).header("Authorization", Session.authHeader()).build()).execute().use { r ->
                 if (r.code != 200) return@withContext null

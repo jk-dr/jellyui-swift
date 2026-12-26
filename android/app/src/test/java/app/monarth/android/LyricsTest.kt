@@ -54,7 +54,7 @@ class LyricsTest {
         assertEquals(false to 0.5, stirring(ws, 9.0)); assertTrue(stirring(ws, 9.6).first); assertFalse(stirring(ws, 11.0).first); assertFalse(stirring(ws, 20.0).first)
     }
 
-    private class Play { var t = 0.0; var wall = 100.0; val clock = LyricsClock({ t - Lyr.ahead }, { true }, { wall }) }
+    private class Play { var t = 0.0; var wall = 100.0; val clock = LyricsClock({ t }, { true }, { wall }) }
 
     @Test fun theClockFollowsTheSong() {
         val p = Play(); val c = p.clock

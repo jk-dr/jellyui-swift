@@ -45,6 +45,8 @@ for a, b in PAIRS:
             clip.append(max(-32768, min(32767, round(v))))
     key = "mix-%02d-%02d" % (a, b)
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "s16le", "-ac", "2", "-ar", str(RATE), "-i", "-", "-c:a", "flac", os.path.join(OUT, key + ".flac")], check=True, input=clip.tobytes())
+    # the small copy, for mobile data
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", os.path.join(OUT, key + ".flac"), "-c:a", "aac", "-b:a", "128k", os.path.join(OUT, key + ".m4a")], check=True)
     end = LEAD + OVER
     joinB = end + TAIL - 1
     inB = round(first * RATE + n1 * SPEED) / RATE + 1.0

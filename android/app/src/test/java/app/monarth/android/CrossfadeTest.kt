@@ -4,8 +4,10 @@ import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -24,6 +26,16 @@ class CrossfadeTest {
         assertEquals(40.01, j.second(41.538), 1e-9)
         assertEquals(0.0, j.second(0.0), 1e-9)
         assertEquals(5120344L, j.sizeA)
+    }
+    @Test fun `the first song repeats its last bar`() {
+        val j = MixJoin.read(ready.dropLast(1) + ""","mapA":[[0,115.63],[2,117.63],[2.001,115.63],[4,117.629],[4.001,115.63]],"low":{"clipBytes":690000}}""").first!!
+        assertEquals(116.63, j.first(1.0), 1e-9)
+        assertEquals(115.63 + 0.999, j.first(3.0), 1e-6)
+        assertEquals(115.63 + 0.999, j.first(5.0), 1e-6)
+        assertEquals(115.63 + 10.841 - 4.001, j.lastA, 1e-6)
+        assertTrue(j.small)
+        assertFalse(MixJoin.read(ready).first!!.small)
+        assertEquals(115.63 + 10.841, MixJoin.read(ready).first!!.lastA, 1e-9)
     }
     @Test fun `asks again, or not`() {
         assertEquals(null to 15.0, MixJoin.read("""{"v":1,"status":"pending","retryIn":15}"""))

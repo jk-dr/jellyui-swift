@@ -280,7 +280,7 @@ private fun LyricRow(i: Int, line: LyricLine, row: LyricRows.Row, geo: LyricRows
             // the dots light and swell over seconds: 30 times a second is as smooth, and the whole screen is drawn half as often
             val gap = if (LowPower.on || line.brk) 31_000_000L else 0L; var last = 0L; var moving = false
             while (true) {
-                val (m, wait) = if (line.brk) true to 1.0 else stirring(words, host.time.now + Lyr.ahead)
+                val (m, wait) = if (line.brk) true to 1.0 else stirring(words, host.time.ahead)
                 if (m || moving) {
                     var drew = false
                     withFrameNanos { n -> if (n - last >= gap) { last = n; frame.intValue++; drew = true } }
@@ -310,7 +310,7 @@ private fun LyricRow(i: Int, line: LyricLine, row: LyricRows.Row, geo: LyricRows
     }.semantics { if (!line.brk) contentDescription = line.text; role = Role.Button; testTag = "lyric-$i"; onClick { host.tap(i, Float.MAX_VALUE); true } }
         .drawBehind {
             frame.intValue
-            val t = if (active) host.time.now + Lyr.ahead else if (line.brk) Double.MAX_VALUE else Double.POSITIVE_INFINITY
+            val t = if (active) host.time.ahead else if (line.brk) Double.MAX_VALUE else Double.POSITIVE_INFINITY
             if (line.brk) dots(line, t, ink, geo.size) else drawIntoCanvas { c ->
                 val n = c.nativeCanvas
                 n.save(); n.translate(0f, geo.pad); row.main?.draw(n, t, ink, 1.0)
@@ -347,7 +347,7 @@ fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modif
 
     val time = remember { SongTime(song) }
     val now = remember { { System.nanoTime() / 1e9 } }
-    val clock = remember { LyricsClock({ time.now }, { time.isPlaying }, now) }
+    val clock = remember { LyricsClock({ time.ahead }, { time.isPlaying }, now) { if (time.mixing) 0.04 else 0.25 } }
     // the sung line now, before the first frame: the screen opens at it
     remember(lines) { clock.set(lines) }
     fun place(i: Int, a: Float = anchor): Int { val r = i.coerceIn(0, lines.size - 1); return (top + geo.at[r] + geo.rows[r].height * a - viewH * a).roundToInt().coerceIn(0, total - viewH) }
@@ -389,6 +389,8 @@ fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modif
         // just opened, just after a seek, back, or further on than the next lines (back from the background): straight there (no
         // glide). Opened: only while the lines are being put at their place; the song then moving on to its next line glides as always
         val opening = now() - hand.openedAt < 0.8 && (old < 0 || new > old + 1)
+        // a bar that repeats in a join: a line or two back, by a short glide
+        if (new < old && old - new <= 4 && time.mixing && now() - hand.seekedAt > 1.0) { scroll.animateScrollTo(place(new), tween(400, easing = GLIDE)); return@LaunchedEffect }
         if (new < old || now() - hand.seekedAt < 1.0 || opening || new > old + 3) scroll.scrollTo(place(new))
         else scroll.animateScrollTo(place(new), tween(800, easing = GLIDE))
     }

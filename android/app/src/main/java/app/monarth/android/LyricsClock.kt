@@ -16,15 +16,19 @@ import kotlin.math.sin
 class SongTime(private val song: String?) {
     private var last = PlayerModel.now
     private val on: Boolean get() = song == null || PlayerModel.current?.id == song
-    val now: Double get() { if (on) last = PlayerModel.now; return last }
+    private var lastAhead: Double? = null
+    /** the place the words are shown for: a moment ahead of what is heard */
+    val ahead: Double get() { if (on) lastAhead = PlayerModel.ahead(Lyr.ahead); return lastAhead ?: (last + Lyr.ahead) }
+    /** two songs run into one another: the time can jump back without anyone skipping */
+    val mixing: Boolean get() = on && PlayerModel.mixing
     val isPlaying: Boolean get() = on && PlayerModel.isPlaying
     /** (lines left behind keep their brightness: they are not dimmed as paused ones are) */
     val dimmed: Boolean get() = on && !PlayerModel.isPlaying
 }
 
 /** The sung line and the line to scroll to, changed only at the lines' own starts: nothing is polled frame by frame.
- *  `now`: the song's time, `wall`: any clock in seconds. */
-class LyricsClock(private val now: () -> Double, private val playing: () -> Boolean, private val wall: () -> Double) {
+ *  `at`: the place the words are shown for, `wall`: any clock in seconds, `most`: the longest it may sleep. */
+class LyricsClock(private val at: () -> Double, private val playing: () -> Boolean, private val wall: () -> Double, private val most: () -> Double = { 0.25 }) {
     var idx by mutableIntStateOf(-1); private set
     var sidx by mutableIntStateOf(-1); private set
     /** a line before the sung one whose last words are still filling: it stays lit, full size, until they are sung */
@@ -47,7 +51,7 @@ class LyricsClock(private val now: () -> Double, private val playing: () -> Bool
 
     /** Updates the sung line and the scroll target; returns how long (in seconds) to sleep before the next boundary. */
     fun step(): Double {
-        val t = now() + Lyr.ahead
+        val t = at()
         var i = Lyr.indexAt(starts, t)
         // (over once the song has reached the line, or was moved somewhere else)
         pin?.let { p -> if (i >= p.i || (t < p.from - 0.3 && wall() - p.at > 0.6)) pin = null }
@@ -66,7 +70,7 @@ class LyricsClock(private val now: () -> Double, private val playing: () -> Bool
         // sleep until the next boundary (either list, or the filling line's end), capped so a seek or pause is noticed within 0.25 s
         if (!playing()) return 0.25
         val next = minOf(starts.getOrElse(i + 1) { Double.MAX_VALUE }, sstarts.getOrElse(s + 1) { Double.MAX_VALUE }, if (f >= 0) ends[f] else Double.MAX_VALUE)
-        return (next - t).coerceIn(0.008, 0.25)
+        return (next - t).coerceIn(0.008, most())
     }
 }
 
