@@ -75,7 +75,20 @@ final class PlayerModel {
     private(set) var loopFade: LoopFade?
     @ObservationIgnored private var blends: Blend?
     /// how the screen goes over in the join under way (nil: when its songs are sung isn't known)
-    @ObservationIgnored var course: (key: String, way: MixCourse)?
+    @ObservationIgnored private(set) var course: (key: String, way: MixCourse)?
+    /// The full screen says how it goes over. The second song becomes the current one half way: the bar, the times and the lock screen
+    /// change with the cover, the name and the lyrics.
+    func goOver(_ x: Blend, _ way: MixCourse) {
+        guard let r = riding, r.join.key == x.key else { course = (x.key, way); return }
+        let t = r.item.currentTime().seconds
+        // (it is the current one already: the rest goes over now)
+        if r.shown { course = (x.key, t.isFinite && way.middle > t ? way.moved(to: t) : way); return }
+        course = (x.key, way); r.turn = way.middle
+        if t.isFinite, way.middle > t + 0.02 {
+            r.marks.append(r.player.addBoundaryTimeObserver(forTimes: [NSValue(time: Mix.t(way.middle))], queue: .main) { [weak self] in MainActor.assumeIsolated { self?.showDue() } })
+        } else { DispatchQueue.main.async { [weak self] in self?.showDue() } }
+    }
+    private func showDue() { if let r = riding, !r.shown, r.item.currentTime().seconds >= r.turnAt - 0.03 { showSecond(r) } }
     /// how much of the screen (`d` seconds from now) is the second song's, 0 to 1
     func blendShare(_ d: Double = 0) -> Double {
         guard let x = blend, let r = riding else { return 1 }
@@ -887,7 +900,7 @@ final class PlayerModel {
         guard let r = riding, seekTarget == nil, pendingStart == nil else { return now + d }
         let t = player.currentTime().seconds
         guard t.isFinite else { return now + d }
-        return r.shown ? r.join.words(second: t + d) : r.join.first(min(t + d, r.join.switchAt - 0.001))
+        return r.shown ? r.join.words(second: t + d) : r.join.first(min(t + d, r.turnAt - 0.001))
     }
     /// a song that comes in cut up, or not at all yet: the place it will play on from (nil: it plays)
     func lead(_ song: String?) -> Double? {
@@ -1026,7 +1039,7 @@ final class PlayerModel {
 
     /// Looked at twice a second: the join's player is set to start at its moment, and the screen moves to the second song at its.
     private func mixTick() {
-        if let r = riding, !r.shown, r.item.currentTime().seconds >= r.join.switchAt { showSecond(r) }
+        showDue()
         mixSpan()
         guard let m = mix, let av = currentAV else { return }
         guard current?.id == m.a, next?.id == m.b.id else { dropMix(); return }
@@ -1061,8 +1074,8 @@ final class PlayerModel {
                 } else { self.ride(m) }
             }
         })
-        m.marks.append(m.player.addBoundaryTimeObserver(forTimes: [NSValue(time: Mix.t(m.join.switchAt))], queue: .main) { [weak self, weak m] in
-            MainActor.assumeIsolated { if let self, let m, self.riding === m, !m.shown { self.showSecond(m) } }
+        m.marks.append(m.player.addBoundaryTimeObserver(forTimes: [NSValue(time: Mix.t(m.join.switchAt))], queue: .main) { [weak self] in
+            MainActor.assumeIsolated { self?.showDue() }
         })
         let host = CMClockGetHostTimeClock()
         m.player.setRate(1, time: .zero, atHostTime: CMSyncConvertTime(Mix.t(out), from: clock, to: host))
@@ -1119,7 +1132,7 @@ final class PlayerModel {
         // (from where a bar goes round, too: the next song's words come up then)
         let both = riding.map { t >= min($0.join.heard.from, $0.join.chop ?? .infinity) && t < max($0.join.heard.to, $0.join.starts) } ?? false
         if let r = riding, let c = r.join.chop, t >= c {
-            if loopFade == nil, !r.shown, let a = current { loopFade = LoopFade(song: a.id, over: min(1.5, max(0.4, r.join.switchAt - t - 0.2))) }
+            if loopFade == nil, !r.shown, let a = current { loopFade = LoopFade(song: a.id, over: min(1.5, max(0.4, r.turnAt - t - 0.2))) }
         } else if loopFade != nil { loopFade = nil }
         if on, !mixing { mixing = true } else if !on, mixing { mixing = false }
         if both, blend == nil { MixSweep.shared.turn = 0; MixSweep.shared.k = MixJoin.eased(blends == nil ? 0 : riding?.join.slowShare(t) ?? 0); blend = blends } else if !both, blend != nil { blend = nil }
