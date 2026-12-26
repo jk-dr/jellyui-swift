@@ -141,7 +141,8 @@ struct ListMenu: View {
     }
 }
 
-/// A song's menu: Play next, Add to queue, Add to playlist (a submenu), Favourite, Go to album, Edit, the deletes. In the player without the first two.
+/// A song's menu: Play next, Add to queue, Add to playlist (a submenu), Favourite, Go to album and artist, Edit, the deletes. In the player without
+/// the first two, nor the two places (there the name itself opens them: SongPlaces).
 struct SongMenu<Content: View>: View {
     let it: Item
     var player = false
@@ -179,8 +180,10 @@ struct SongMenuItems: View {
         } label: { Label("Add to playlist", sym: "music.note.list") }
         let fav = Favs.isFav(it)
         Button { Favs.toggle(it) } label: { Label(fav ? "Remove from favourites" : "Add to favourites", sym: fav ? "heart.slash" : "heart") }
-        if let a = it.albumId { Button { pm.showFull = false; nav.go(.album(a)) } label: { Label("Go to album", sym: "square.stack") } }
-        goToArtist
+        if !player {
+            if let a = it.albumId { Button { nav.go(.album(a)) } label: { Label("Go to album", sym: "square.stack") } }
+            goToArtist
+        }
         if Session.shared.isAdmin, Net.shared.online, !pm.isOnline(it) { // only a song that is in the library
             Button { Editor.shared.open(it.id) } label: { Label("Edit", sym: "pencil") }
         }
@@ -204,17 +207,52 @@ struct SongMenuItems: View {
             Button { open(a) } label: { Label("Go to artist", sym: "music.mic") }
         } else if !it.artistLine.isEmpty, Net.shared.online, !pm.isOnline(it) {
             // a list saved before artists were kept with their ids: asked for now
-            Button {
-                Task { @MainActor in
-                    if let a = (try? await Api.item(it.id, live: true))?.artistItems?.first(where: { $0.id != nil }) { open(a) }
-                    else { Confirm.shared.ask(Notice(title: "Couldn\u{2019}t open the artist", message: "The server has no page for \(it.artistLine).")) }
-                }
-            } label: { Label("Go to artist", sym: "music.mic") }
+            Button { findArtist(it, open) } label: { Label("Go to artist", sym: "music.mic") }
         }
     }
     private func open(_ a: ArtistRef) {
         guard let id = a.id else { return }
         pm.showFull = false; nav.go(.artist(id))
+    }
+}
+
+/// Asks the server who a song is by.
+@MainActor private func findArtist(_ it: Item, _ open: @escaping (ArtistRef) -> Void) {
+    Task { @MainActor in
+        if let a = (try? await Api.item(it.id, live: true))?.artistItems?.first(where: { $0.id != nil }) { open(a) }
+        else { Confirm.shared.ask(Notice(title: "Couldn\u{2019}t open the artist", message: "The server has no page for \(it.artistLine).")) }
+    }
+}
+
+/// Where the name of the playing song leads: its album, and the page of each of its artists.
+struct SongPlaces: View {
+    let it: Item
+    /// closes the little list, before the page opens
+    let close: () -> Void
+    @Environment(PlayerModel.self) private var pm
+    @Environment(Nav.self) private var nav
+
+    private static func artists(_ it: Item) -> [ArtistRef] { (it.artistItems ?? []).filter { $0.id != nil } }
+    @MainActor private static func canAsk(_ it: Item) -> Bool { !it.artistLine.isEmpty && Net.shared.online && !PlayerModel.shared.isOnline(it) }
+    /// a song that isn't in the library may have neither
+    @MainActor static func any(_ it: Item) -> Bool { it.albumId != nil || !artists(it).isEmpty || canAsk(it) }
+
+    var body: some View {
+        let who = Self.artists(it)
+        VStack(alignment: .leading, spacing: 0) {
+            if let a = it.albumId { row("Go to album", "square.stack") { go(.album(a)) } }
+            ForEach(who, id: \.self) { a in row(who.count == 1 ? "Go to artist" : "Go to \(a.name ?? "artist")", "music.mic") { open(a) } }
+            if who.isEmpty, Self.canAsk(it) { row("Go to artist", "music.mic") { close(); findArtist(it, open) } }
+        }
+        .padding(.vertical, 8).frame(minWidth: 200, maxWidth: 300)
+    }
+    private func open(_ a: ArtistRef) { if let id = a.id { go(.artist(id)) } }
+    private func go(_ r: Route) { close(); pm.showFull = false; nav.go(r) }
+    private func row(_ t: String, _ sym: String, _ act: @escaping () -> Void) -> some View {
+        Button(action: act) {
+            HStack(spacing: 14) { Sym(sym, 18).frame(width: 24); Text(t).font(.q(16)).lineLimit(1); Spacer(minLength: 0) }
+                .foregroundStyle(Color.white).padding(.horizontal, 18).frame(height: 46).contentShape(Rectangle())
+        }.buttonStyle(PressStyle())
     }
 }
 
