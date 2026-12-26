@@ -46,3 +46,16 @@ for n in 9 4; do
   shot "glide-$n-after"
 done
 assert_no_crash
+# the first song's words stop early and the second one comes in cut up: the bar goes on, the lines wait at the next real one
+adb shell am force-stop "$PKG"; kill "$LOGGER" 2>/dev/null || true
+fresh
+server_set '{"levels":"chops"}'
+launch play -e songs "$(songs 4 9 3)" -e seek 8
+wait_said Playing "^$(song 4) "
+sleep 1
+tap 300 2010
+for _ in $(seq 160); do [ "$(joins)" -ge 1 ] && break; sleep 0.25; done
+[ "$(joins)" -ge 1 ] || { grep "mix. " "$LOG" | tail; fail "the join did not come"; }
+for i in 1 2 3 4 5 6 7 8; do shot "chops-$i"; sleep 0.5; done
+wait_said Playing "^$(song 9) " 20
+assert_no_crash

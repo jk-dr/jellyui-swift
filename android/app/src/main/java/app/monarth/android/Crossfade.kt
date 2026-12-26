@@ -69,6 +69,12 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
         return between(map, t)
     }
 
+    /** from this second of the clip on the first song isn't sung on: a bar of it goes round, it is chopped up, or its time has stopped */
+    val chop: Double? = listOfNotNull(loop?.clip, mapA.zipWithNext().firstOrNull { (a, b) -> b.second < a.second - 0.02 }?.first?.first, mapA.lastOrNull()?.first?.takeIf { mapA.size > 1 })
+        .minOrNull()?.takeIf { it < joinB - 0.05 }
+    /** from this second of the clip on the second song plays through (before it: nothing of it, or only cuts) */
+    val starts: Double = min(joinB, map.zipWithNext().lastOrNull { (a, b) -> b.second < a.second - 0.02 }?.second?.first ?: if (map.size > 1) max(0.0, map[0].first) else 0.0)
+
     /** the second song's part of what is heard, and how loud the two voices are */
     private class Share(val clip: Double, val all: Double, val first: Double, val second: Double)
     private val shares = levels.filter { l -> l.size >= 3 && l.all { it >= 0 } && l[1] + l[2] > 0.02 }
@@ -89,8 +95,8 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
     val spanTo: Double
     init {
         fun changed(m: List<Pair<Double, Double>>) = m.zipWithNext().filter { (a, b) -> b.first > a.first && kotlin.math.abs((b.second - a.second) / (b.first - a.first) - 1) > 0.01 }
-        spanFrom = max(0.0, minOf(heardFrom, changed(mapA).firstOrNull()?.first?.first ?: heardFrom, loop?.clip ?: heardFrom))
-        spanTo = min(joinB, max(heardTo, changed(map).lastOrNull()?.second?.first ?: heardTo))
+        spanFrom = max(0.0, minOf(heardFrom, changed(mapA).firstOrNull()?.first?.first ?: heardFrom, chop ?: heardFrom))
+        spanTo = min(joinB, maxOf(heardTo, changed(map).lastOrNull()?.second?.first ?: heardTo, starts))
     }
     /** the songs change over at once: nothing is shown of both */
     val quick: Boolean get() = heardTo - heardFrom < 3
@@ -117,17 +123,17 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
     }
     /** How the screen goes over from the first song to the second, all of it together: lyrics, name, cover and background. By how much is
      *  heard of each while both are sung; it stays with the first while only that one is sung (a pause of up to three seconds is part of it),
-     *  and goes to the second when the first is done, or a bar of it goes round. It never turns back, takes at least `over` seconds
+     *  and goes to the second when the first is done, or it is only chopped up. It never turns back, takes at least `over` seconds
      *  (a scratch is over sooner), and is complete when the join is. `a`, `b`: when each is sung (`a` empty: not known). */
     fun course(a: List<ClosedFloatingPointRange<Double>>, b: List<ClosedFloatingPointRange<Double>>, over: Double = 2.5): MixCourse {
-        val from = min(heardFrom, loop?.clip ?: Double.MAX_VALUE); val to = max(heardTo, from + 0.1); val step = 0.05; val n = kotlin.math.ceil((to - from) / step).toInt()
-        val w = max(1, (min(if (quick && loop == null) 0.6 else over, (to - from) / 2) / step).toInt()); val ahead = (3 / step).toInt()
+        val from = min(heardFrom, chop ?: Double.MAX_VALUE); val to = max(heardTo, from + 0.1); val step = 0.05; val n = kotlin.math.ceil((to - from) / step).toInt()
+        val w = max(1, (min(if (quick && chop == null) 0.6 else over, (to - from) / 2) / step).toInt()); val ahead = (3 / step).toInt()
         fun t(i: Int) = from + i * step
         val ones = DoubleArray(n + 1) { glow(a, false, t(it)) }; val twos = DoubleArray(n + 1) { glow(b, true, t(it)) }
         var far = 0.0
         val raw = DoubleArray(n + 1) { i ->
             val k = eased(slowShare(t(i)))
-            if (i >= n - w || loop != null && t(i) >= loop.clip) far = 1.0
+            if (i >= n - w || chop != null && t(i) >= chop) far = 1.0
             else if (a.isEmpty()) far = max(far, k)
             else {
                 val one = (i..min(n, i + ahead)).maxOf { ones[it] }; val two = twos[i]; val x = (1 - k) * one; val y = k * two + 1 - max(one, two)
@@ -142,13 +148,17 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
     val atSwitch: MixCourse get() { val half = max(0.05, min(if (quick) 0.3 else 1.0, min(switchAt - heardFrom, heardTo - switchAt))); return MixCourse(switchAt - half, half, doubleArrayOf(0.0, 0.5, 1.0)) }
     /** how bright a song's words are at `t`: by how loud its voice is, and not at all while it is too quiet or nobody sings in it */
     fun glow(sung: List<ClosedFloatingPointRange<Double>>, second: Boolean, t: Double): Double {
+        if (if (second) t < starts else t > (chop ?: Double.MAX_VALUE)) return 0.0
         val v = voices(t); val mine = if (second) v.second else v.first; val at = if (second) wordsSecond(t) else wordsFirst(t)
         if (mine <= 0.1 || sung.none { it.start - 1.3 <= at && at <= it.endInclusive + 0.5 }) return 0.0
         return min(1.0, (mine - 0.1) / 0.25)
     }
-    /** where each song's words are at `t`: the second is silent before its first point, the first stops or is gone after its last */
+    /** The first song's place as the bar and the clock show it: it goes on while the song is chopped up */
+    fun steadyFirst(t: Double) = if (chop != null && t > chop) first(chop) + t - chop else first(t)
+    /** where each song's words are at `t`: the first stops or is gone after its last point. The second runs up to the place it really
+     *  starts from, so its words are ready there */
     fun wordsFirst(t: Double) = first(if (mapA.size > 1) min(t, mapA.last().first) else t)
-    fun wordsSecond(t: Double) = second(if (map.size > 1) max(t, map.first().first) else t)
+    fun wordsSecond(t: Double) = if (t < starts) max(0.0, second(starts) - (starts - t)) else second(t)
 
     companion object {
         /** the course of the fade: slowly at first and at the end */

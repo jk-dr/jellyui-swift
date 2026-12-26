@@ -99,11 +99,32 @@ class CrossfadeTest {
         assert(j.course(on, off).at(4.0) < 0.3)   // only the first is sung: it stays
         assert(j.course(off, on).at(4.0) > 0.99)  // the first is done: over in two and a half seconds
     }
-    @Test fun `each songs words stand still where its sound does`() {
-        val j = levelled("")
-        assertEquals(1.0, j.wordsSecond(0.5), 1e-9); assertEquals(26.5, j.wordsFirst(1.0), 1e-9); assertEquals(31.5, j.wordsFirst(8.0), 1e-9)
+    @Test fun `chopped up songs`() {
+        // the first song's time stops at 2 s, the second comes in as cuts and plays through from 6 s on
+        val j = MixJoin("k", "/c", 44100, 11.0, 50.0, 10.0, 24.0, 5.0, listOf(2.0 to 20.0, 2.8 to 20.8, 2.801 to 20.0, 5.999 to 23.198, 6.0 to 20.0), 1, 1, listOf(0.0 to 50.0, 2.0 to 52.0))
+        assertEquals(2.0, j.chop!!, 1e-9); assertEquals(6.0, j.starts, 1e-9)
+        assertEquals(52.0, j.wordsFirst(4.0), 1e-9)
+        assertEquals(54.0, j.steadyFirst(4.0), 1e-9) // (the bar goes on)
+        assertEquals(17.0, j.wordsSecond(3.0), 1e-9); assertEquals(20.0, j.wordsSecond(6.0), 1e-9); assertEquals(21.0, j.wordsSecond(7.0), 1e-9)
+        assertEquals(0.0, j.glow(listOf(0.0..100.0), true, 4.0), 0.0); assertEquals(0.0, j.glow(listOf(0.0..100.0), false, 4.0), 0.0)
+        assertTrue(j.spanFrom <= 2.0 && j.spanTo >= 6.0)
+        val l = levelled(""); assertEquals(26.5, l.wordsFirst(1.0), 1e-9); assertEquals(31.5, l.wordsFirst(8.0), 1e-9)
+        // an ordinary join has none of it
+        val plain = MixJoin("k", "/c", 44100, 11.0, 50.0, 10.0, 24.0, 5.0, listOf(0.0 to 14.0), 1, 1)
+        assertEquals(null, plain.chop); assertEquals(0.0, plain.starts, 1e-9); assertEquals(57.0, plain.steadyFirst(7.0), 1e-9)
     }
-
+    @Test fun `the lines wait where the song will be sung from`() {
+        val lines = (0 until 8).map { LyricLine("line $it", 10.0 + it * 3, words = listOf(LyricWord(10.0 + it * 3, 11.0 + it * 3, "line"))) }
+        var at = 14.0; var lead: Double? = 22.0
+        val c = LyricsClock({ at }, { true }, { 0.0 }, lead = { lead })
+        c.set(lines)
+        val w = c.sidx
+        assertTrue("$w", w in 4..5)
+        assertTrue(c.idx < w)
+        at = 18.0; c.step(); assertEquals(w, c.sidx)
+        lead = null; at = 22.5; c.step(); assertTrue(c.sidx >= 4 && c.sidx <= w)
+        at = 29.0; c.step(); assertEquals(6, c.sidx)
+    }
     @Test fun `finds a place`() {
         val x = noise(9000)
         assertEquals(1234, align(x.copyOfRange(2468, 2468 + 4096), x, 5000, 0))

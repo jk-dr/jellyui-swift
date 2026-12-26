@@ -349,7 +349,7 @@ fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modif
 
     val time = remember { SongTime(song) }
     val now = remember { { System.nanoTime() / 1e9 } }
-    val clock = remember { LyricsClock({ time.ahead }, { time.isPlaying }, now, { if (time.mixing) 0.04 else 0.25 }, { time.loop }) }
+    val clock = remember { LyricsClock({ time.ahead }, { time.isPlaying }, now, { if (time.mixing) 0.04 else 0.25 }, { time.loop }, { time.lead }) }
     // the sung line now, before the first frame: the screen opens at it
     remember(lines) { clock.set(lines) }
     fun place(i: Int, a: Float = anchor): Int { val r = i.coerceIn(0, lines.size - 1); return (top + geo.at[r] + geo.rows[r].height * a - viewH * a).roundToInt().coerceIn(0, total - viewH) }

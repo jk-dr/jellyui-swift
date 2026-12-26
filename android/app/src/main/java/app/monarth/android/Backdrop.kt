@@ -59,8 +59,37 @@ object LowPower {
 /** A join: the first song's lamp as it stood at `t`, and the second one's colours, coming up over it. */
 private class LampSweep(val a: FloatArray, val b: FloatArray, val cover: String, val t: Double)
 
+/** The colours of the screen's top and bottom edge. The backdrop sets them as it changes its own, and they go over as it does. */
+class EdgeTint(cover: String?) {
+    private var a = look(cover)
+    private var b by mutableStateOf(a)
+    var from by mutableStateOf<Long?>(null); private set
+    private var len = 0.9
+    /** a join: the two songs' (how far it has come is MixSweep's) */
+    private var pair by mutableStateOf<Pair<CoverLook, CoverLook>?>(null)
+    /** (counted on with the frames while they change) */
+    val tick = mutableIntStateOf(0)
+    val now: CoverLook get() {
+        pair?.let { return it.first.to(it.second, MixSweep.k.toDouble()) }
+        val f = from ?: return b
+        tick.intValue
+        val m = ((System.nanoTime() - f) / 1e9 / len).coerceIn(0.0, 1.0)
+        return a.to(b, m * m * (3 - 2 * m))
+    }
+    fun join(x: String, y: String) { pair = look(x) to look(y) }
+    fun show(cover: String?, over: Double) { a = now; pair = null; b = look(cover); len = over; from = if (a == b) null else System.nanoTime() }
+    fun rest() { if (pair == null) { a = b; from = null } }
+    /** the join is over, or cut short: `over`: the time to the colours of the song nearer by (null: at once) */
+    fun land(over: Double?) {
+        val p = pair ?: return; val c = now
+        pair = null; b = if (MixSweep.k > 0.5f) p.second else p.first
+        if (over != null && c != b) { a = c; len = over; from = System.nanoTime() } else { a = b; from = null }
+    }
+    companion object { fun look(cover: String?) = cover?.let { CoverInk.cached(it) ?: CoverLook.monarth } ?: CoverLook.monarth }
+}
+
 /** The lamp's colours: those shown and those fading in, and its clock. */
-private class Lamp(cover: String?) {
+private class Lamp(cover: String?, val tint: EdgeTint) {
     val known = cover?.let { CoverColours.cached(it) }
     var a = known?.let(Lava::palette) ?: Lava.monarth
     var b = a
@@ -84,14 +113,16 @@ private class Lamp(cover: String?) {
             val done = cover == s.cover
             a = if (done || MixSweep.k > 0.5f) s.b else s.a; b = a; fadeFrom = null
             if (done) shown = cover else if (shown == s.cover) shown = null
+            tint.land(null)
             sweep = null
             return
         }
         val c = drawn; both = null; drawn = null
+        tint.land(0.35)
         if (c == null || c.contentEquals(b)) return
         val now = System.nanoTime(); a = c; fadeLen = 0.35; fadeFrom = now
         delay(450)
-        if (fadeFrom == now) { a = b; fadeFrom = null }
+        if (fadeFrom == now) { a = b; fadeFrom = null; tint.rest() }
     }
 
     /** Fades to these colours from whatever is on screen now (a fade under way carries on from where it is): short after a skip. */
@@ -100,9 +131,10 @@ private class Lamp(cover: String?) {
         a = colours(now); b = cols; shown = of
         fadeLen = if (smooth) 0.9 else 0.35
         fadeFrom = if (a.contentEquals(b)) null else now
+        tint.show(of, fadeLen)
         // the fade is over: a paused lamp stops being drawn again
         delay((fadeLen * 1000 + 100).toLong())
-        a = b; fadeFrom = null
+        a = b; fadeFrom = null; tint.rest()
     }
 }
 
@@ -110,20 +142,21 @@ private class Lamp(cover: String?) {
  *  the picture is smooth and cheap. `covered`: hidden behind something opaque: nothing is drawn until it shows again. `smooth`
  *  false: a skip; only a very short fade to the new colours. */
 @Composable
-fun BackdropView(cover: String?, playing: Boolean, modifier: Modifier = Modifier, smooth: Boolean = true, covered: Boolean = false, /** a join: the colours go from the first cover's to the second's by how much of each song is heard */ pair: Pair<String, String>? = null, /** the songs change over at once: the colours just turn into the other's */ quick: Boolean = false) {
+fun BackdropView(cover: String?, playing: Boolean, tint: EdgeTint, modifier: Modifier = Modifier, smooth: Boolean = true, covered: Boolean = false, /** a join: the colours go from the first cover's to the second's by how much of each song is heard */ pair: Pair<String, String>? = null, /** the songs change over at once: the colours just turn into the other's */ quick: Boolean = false) {
     // the cover's colours are usually known already (the player bar loaded them): the first frame has them, no fade from grey
-    val lamp = remember { Lamp(cover) }
+    val lamp = remember { Lamp(cover, tint) }
     LaunchedEffect(pair) {
         if (pair == null) { lamp.land(cover); return@LaunchedEffect }
         val x = CoverColours.load(pair.first); val y = CoverColours.load(pair.second)
-        if (x != null && y != null) { if (quick) lamp.both = Lava.palette(x) to Lava.palette(y) else lamp.sweep = LampSweep(Lava.palette(x), Lava.palette(y), pair.second, lamp.t) }
+        CoverInk.load(pair.first); CoverInk.load(pair.second)
+        if (x != null && y != null) { tint.join(pair.first, pair.second); if (quick) lamp.both = Lava.palette(x) to Lava.palette(y) else lamp.sweep = LampSweep(Lava.palette(x), Lava.palette(y), pair.second, lamp.t) }
     }
     LaunchedEffect(cover) {
         if (cover == null) { lamp.show(Lava.monarth, null, smooth); return@LaunchedEffect }
         if (cover == lamp.shown) return@LaunchedEffect
         var tries = 0
         while (true) {
-            CoverColours.load(cover)?.let { lamp.show(Lava.palette(it), cover, smooth); return@LaunchedEffect }
+            CoverColours.load(cover)?.let { CoverInk.load(cover); lamp.show(Lava.palette(it), cover, smooth); return@LaunchedEffect }
             // no picture: the app's own colours, not the last song's. Asked for again now and then, in case it was only the connection.
             if (tries == 0) lamp.show(Lava.monarth, null, smooth)
             tries++

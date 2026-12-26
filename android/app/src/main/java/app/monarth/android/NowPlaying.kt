@@ -247,6 +247,7 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
     private var lookTo by mutableStateOf(CoverLook())
     private val lookK = Animatable(1f)
     val look: CoverLook get() = lookFrom.to(lookTo, lookK.value.toDouble())
+    val tint = EdgeTint(PlayerModel.current?.let { Pic.square(it, 160) })
     suspend fun turnTo(l: CoverLook, ms: Int) { if (l == lookTo) return; lookFrom = look; lookTo = l; lookK.snapTo(0f); lookK.animateTo(1f, tween(ms, easing = EaseInOut)) }
 
     init {
@@ -507,7 +508,7 @@ fun NowPlaying() = BoxWithConstraints(Modifier.fillMaxSize()) {
             // the phone's layout, in the middle of a wider window; the other layouts place their parts in the whole of it
             val col = if (plan.kind == FullKind.column) Modifier.offset(x = plan.x.dp).width(plan.W.dp).fillMaxHeight() else Modifier.fillMaxSize()
             Box(Modifier.fillMaxSize().then(behind)) {
-                BackdropView(cover, PlayerModel.isPlaying, Modifier.fillMaxSize(), smooth = PlayerModel.smoothChange, pair = blend?.let { x -> Pic.square(x.a, 160)?.let { a -> Pic.square(x.b, 160)?.let { a to it } } }, quick = blend?.join?.quick == true)
+                BackdropView(cover, PlayerModel.isPlaying, st.tint, Modifier.fillMaxSize(), smooth = PlayerModel.smoothChange, pair = blend?.let { x -> Pic.square(x.a, 160)?.let { a -> Pic.square(x.b, 160)?.let { a to it } } }, quick = blend?.join?.quick == true)
                 if (late) GrainView()
             }
             if (showLyrics || lyricsUp || st.cross != null || (st.isCarried && st.canLyrics)) Box(col) { LyricsLayer(st, early, woke, showLyrics, queued) }
@@ -523,7 +524,7 @@ fun NowPlaying() = BoxWithConstraints(Modifier.fillMaxSize()) {
             // closed: put in only once the queue opened, it snapped into view
             val fade = g.lift + g.foot + 72 + g.bottom
             Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(fade.dp).graphicsLayer { val q = if (st.plan.phone) min(1f, max(0f, st.qp)) else 0f; alpha = 0.5f * q; translationY = (24 * (1 - q)).dp.toPx() }
-                .drawBehind { val c = st.look.bottom.color(0.62); drawRect(Brush.verticalGradient(0f to c.copy(alpha = 0f), 150 / fade to c, 1f to c)) })
+                .drawBehind { val c = st.tint.now.bottom.color(0.62); drawRect(Brush.verticalGradient(0f to c.copy(alpha = 0f), 150 / fade to c, 1f to c)) })
             // the queue: always as tall as the full queue, moved (never resized) with the finger
             // (beside the player it fades in, in the lyrics' place)
             if (late) Box(col) {
@@ -765,12 +766,11 @@ private fun Title(text: String, style: TextStyle, modifier: Modifier = Modifier,
 @Composable
 private fun EdgeFades(st: FullState) {
     val a = animateFloatAsState(if (PlayerModel.isPlaying) 1f else 0.4f, tween(700, easing = EaseInOut), label = "edges")
-    // (in a join: from one song's colours to the next one's)
-    val blend = PlayerModel.blend; val mix = mixShare(blend != null)
-    val pair = remember(blend) { blend?.let { x -> Pic.square(x.a, 160)?.let(CoverInk::cached)?.let { a -> Pic.square(x.b, 160)?.let(CoverInk::cached)?.let { a to it } } } }
+    // (they change as the backdrop does, with the song and in a join: the backdrop says to what)
+    val tint = st.tint
+    LaunchedEffect(tint.from) { while (tint.from != null) androidx.compose.runtime.withFrameNanos { tint.tick.intValue++ } }
     Box(Modifier.fillMaxSize().drawBehind {
-        val was = st.look; val x = pair
-        val l = if (x == null) was else x.first.to(x.second, mix.value.toDouble()).let { v -> CoverLook(was.ink, v.top, v.bottom) }; val k = a.value
+        val l = tint.now; val k = a.value
         fun stops(c: Rgb, up: Boolean) = Array(9) { n -> val i = if (up) 8 - n else n; (if (up) 1 - CoverInk.fadeAt[i] else CoverInk.fadeAt[i]) to c.color(alpha = CoverInk.fadeAlpha[i] * k) }
         drawRect(Brush.verticalGradient(*stops(l.top, false), startY = 0f, endY = size.height * 0.22f), size = Size(size.width, size.height * 0.22f))
         drawRect(Brush.verticalGradient(*stops(l.bottom, true), startY = size.height * 0.62f, endY = size.height), Offset(0f, size.height * 0.62f), Size(size.width, size.height * 0.38f))

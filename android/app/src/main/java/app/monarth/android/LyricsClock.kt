@@ -24,6 +24,7 @@ class SongTime(private val song: String?) {
     /** two songs run into one another: the time can jump back without anyone skipping */
     val mixing: Boolean get() = on && PlayerModel.mixing
     val loop: Pair<MixJoin.Loop, Boolean>? get() = if (shown) PlayerModel.loop(Lyr.ahead) else null
+    val lead: Double? get() = PlayerModel.lead(song)
     val isPlaying: Boolean get() = on && PlayerModel.isPlaying
     /** (lines left behind keep their brightness: they are not dimmed as paused ones are) */
     val dimmed: Boolean get() = on && !PlayerModel.isPlaying
@@ -32,7 +33,8 @@ class SongTime(private val song: String?) {
 /** The sung line and the line to scroll to, changed only at the lines' own starts: nothing is polled frame by frame.
  *  `at`: the place the words are shown for, `wall`: any clock in seconds, `most`: the longest it may sleep. */
 class LyricsClock(private val at: () -> Double, private val playing: () -> Boolean, private val wall: () -> Double, private val most: () -> Double = { 0.25 },
-    /** the bar that repeats in a join, and whether it is going round */ private val loop: () -> Pair<MixJoin.Loop, Boolean>? = { null }) {
+    /** the bar that repeats in a join, and whether it is going round */ private val loop: () -> Pair<MixJoin.Loop, Boolean>? = { null },
+    /** a song coming in cut up: where it will really play on from */ private val lead: () -> Double? = { null }) {
     var idx by mutableIntStateOf(-1); private set
     var sidx by mutableIntStateOf(-1); private set
     /** a line before the sung one whose last words are still filling: it stays lit, full size, until they are sung */
@@ -50,9 +52,11 @@ class LyricsClock(private val at: () -> Double, private val playing: () -> Boole
     /** the line that was tapped, and the time the song was sent to (a second before it): it is the sung line from the tap on, so the
      *  line above doesn't light up and the column doesn't move up for that second */
     private var pin: Pin? = null
+    /** the line it will really be sung from, where the lines wait until it is */
+    private var wait: Int? = null
     fun hold(i: Int, from: Double) { pin = Pin(i, from, wall()); filled = -1 }
 
-    fun set(lines: List<LyricLine>) { starts = Lyr.activeStarts(lines); sstarts = Lyr.scrollStarts(lines); ends = Lyr.ends(lines); sung = Lyr.monotone(lines.map { it.t ?: Lyr.NEVER }); step() }
+    fun set(lines: List<LyricLine>) { starts = Lyr.activeStarts(lines); sstarts = Lyr.scrollStarts(lines); ends = Lyr.ends(lines); sung = Lyr.monotone(lines.map { it.t ?: Lyr.NEVER }); wait = null; step() }
 
     /** Updates the sung line and the scroll target; returns how long (in seconds) to sleep before the next boundary. */
     fun step(): Double {
@@ -75,6 +79,12 @@ class LyricsClock(private val at: () -> Double, private val playing: () -> Boole
             }
             i = minOf(i, h.last); s = minOf(s, h.first)
         }
+        // the lines before the one it will be sung from run by above it
+        if (pin == null) lead()?.let { p ->
+            val k = maxOf(0, Lyr.indexAt(sung, p + 0.05))
+            wait = if (k in ends.indices && ends[k].isFinite() && ends[k] <= p + 0.1 && k + 1 < sung.size) k + 1 else k
+        } else wait = null
+        wait?.let { w -> if (s >= w) wait = null else s = w }
         val moved = i != idx
         if (moved) { jumped = i < idx || i > idx + 1; idx = i }
         if (s != sidx) sidx = s

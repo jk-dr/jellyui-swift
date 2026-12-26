@@ -112,9 +112,9 @@ object PlayerModel {
         /** (a join) its own song is the one on the screen */
         var shown = join == null
         /** seconds of the song when the player is at `t`: until `shown`, of the song before it */
-        fun place(t: Double) = join?.let { if (shown) it.second(t + JoinedSound.START) else it.first(t + JoinedSound.START) } ?: t
+        fun place(t: Double) = join?.let { if (shown) it.wordsSecond(t + JoinedSound.START) else it.steadyFirst(t + JoinedSound.START) } ?: t
         /** the same `d` seconds on: never past the moment the next song is shown */
-        fun place(t: Double, d: Double) = if (join != null && !shown) place(minOf(t + d, join.switchAt - JoinedSound.START - 0.001)) else place(t + d)
+        fun place(t: Double, d: Double) = if (join != null && !shown) join.first(minOf(t + JoinedSound.START + d, join.switchAt - 0.001)) else place(t + d)
         /** where second `s` of the song is in what plays */
         fun spot(s: Double) = join?.let { s - it.inB + it.joinB - JoinedSound.START } ?: s
         companion object { var made = 0 } }
@@ -187,6 +187,13 @@ object PlayerModel {
         if (p == null || cur == null || !opened) return position
         val t = clock.read(p.currentPosition / 1000.0, System.nanoTime(), p.isPlaying)
         return cur?.place(t) ?: t
+    }
+    /** a song that comes in cut up, or not at all yet: the place it will play on from (null: it plays) */
+    fun lead(song: String?): Double? {
+        val x = blend ?: return null
+        if (song == null || song != x.b.id || x.a.id == song) return null
+        val (j, t) = clipAt(Lyr.ahead) ?: return null
+        return if (t < j.starts) j.second(j.starts) else null
     }
     /** the bar of this song that repeats in the join under way, and whether it is going round (`d` seconds from now) */
     fun loop(d: Double): Pair<MixJoin.Loop, Boolean>? {
@@ -998,7 +1005,7 @@ object PlayerModel {
         }
         cutKey = c.key; prepared = t; joiner.armed = true
         DebugLog.log("mix", "ready: joins at ${join.outA.toInt()} s${if (clip.extension == "m4a") ", small clip" else ""}")
-        mixMark = MixMark(a.id, minOf(join.first(join.spanFrom), join.lastA), join.lastA, false)
+        mixMark = MixMark(a.id, minOf(join.first(join.spanFrom), join.lastA), Double.MAX_VALUE, false) // (to the end of the bar)
     }
 
     /** The server takes a while over a pair it hasn't joined before: the pair after this one is asked for from the start, not once this
@@ -1073,17 +1080,17 @@ object PlayerModel {
             if (cur !== p) return@main
             mixing = true
             // (from where a bar goes round, too: the next song's words come up then)
-            until(minOf(j.heardFrom, j.loop?.clip ?: j.heardFrom)); if (cur === p) both = true
-            until(j.heardTo); if (cur === p) both = false
+            until(minOf(j.heardFrom, j.chop ?: j.heardFrom)); if (cur === p) both = true
+            until(maxOf(j.heardTo, j.starts)); if (cur === p) both = false
             until(j.spanTo)
             if (cur === p || cur?.join == null) { mixing = false; mixTail = null }
         }
         val old = current?.id
         loopFade = null
-        p.join?.loop?.let { l -> App.main {
+        p.join?.chop?.let { from -> App.main {
             fun at() = exo.currentPosition / 1000.0 + JoinedSound.START
-            while (cur === p && !p.shown && at() < l.clip) delay(((l.clip - at()) * 1000).toLong().coerceIn(10, 250))
-            if (cur === p && !p.shown && old != null) { loopFade = LoopFade(old, ((p.join!!.switchAt - at() - 0.2) * 1000).toInt().coerceAtLeast(400)); while (cur === p) delay(500); loopFade = null }
+            while (cur === p && !p.shown && at() < from) delay(((from - at()) * 1000).toLong().coerceIn(10, 250))
+            if (cur === p && !p.shown && old != null) { loopFade = LoopFade(old, ((p.join!!.switchAt - at() - 0.2) * 1000).toInt().coerceIn(400, 1500)); while (cur === p) delay(500); loopFade = null }
         } }
         App.main {
             while (cur === p && !p.shown) {

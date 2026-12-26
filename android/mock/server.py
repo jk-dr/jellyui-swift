@@ -53,6 +53,7 @@ SWITCHES = {
     "saveSec": 6,          # an online song is filed this long after it starts playing
     "lateLyricsSec": 10,   # "Late Words" gets its lyrics this long after it starts playing
     "scores": {},          # what the person makes of songs, by id (0 to 100; 40.5 is where one starts)
+    "longnames": None,     # true: every song's name and artist is too long for its place
     "wordless": [],        # these songs (by number) lose their lyrics, until a reset
     "building": False,     # Discover music says it is still being put together
     "seed": None,          # a number makes "random" lists the same each time
@@ -647,6 +648,11 @@ class H(BaseHTTPRequestHandler):
             if bad:
                 raise Bad(400, "no such switch: " + ", ".join(bad))
             S.sw.update(o)
+            # "longnames": every song's name and artist too long for their places
+            for it in S.lib.items.values():
+                if it["Type"] == "Audio" and o.get("longnames") is not None:
+                    for k in ("Name", "Album"): it.setdefault("_was", {}).setdefault(k, it[k]); it[k] = it["_was"][k] + (" (The Extraordinarily Long Extended Anniversary Remaster)" if o["longnames"] else "")
+                    it["_was"].setdefault("Artists", it["Artists"]); it["Artists"] = [x + ", His Entire Travelling Orchestra and Every Last One of Their Friends" for x in it["_was"]["Artists"]] if o["longnames"] else it["_was"]["Artists"]
             for n in o.get("wordless") or []:
                 S.lib.items[mk(KIND["song"], int(n))].update(_lyrics="none", HasLyrics=False)
             if o.get("down") or o.get("live") is False:
@@ -1259,7 +1265,7 @@ def _(h, a, b):
     with open(path) as f:
         plan = json.load(f)
     # how much of each song is heard, and of its voice (here the voices change over a little later). "levels": "scratch": at once;
-    # "first" or "second": only that song's voice is heard until the end or from the start; "round": a bar of three lines goes round, then at once
+    # "first" or "second": only that song's voice is heard until the end or from the start; "chops": cuts of the second song before it plays; "round": a bar of three lines goes round, then at once
     kind = S.sw["levels"]
     ends = lambda t, at, long=6: max(0.0, min(1.0, 0.5 + (t - at) / long))
     ts = [i / 2 for i in range(int(plan["joinB"] * 2) + 1)] + [plan["joinB"]]
@@ -1272,6 +1278,10 @@ def _(h, a, b):
         o = plan["outA"]
         plan["loop"] = [0.5, 5.2, o - 8, o + 4]
         plan["mapA"] = [[0, o], [0.5, o + 0.5], [0.501, o - 8], [5.2, o - 3.3]]
+    if kind == "chops":  # the first song's words stop early, and the second one comes in cut up: it plays through only from 6 s on
+        o = plan["outA"]; at = lambda t: plan["inB"] - plan["joinB"] + t
+        plan["mapA"] = [[0, o], [1.5, o + 1.5]]
+        plan["map"] = [[2, "B", at(6)], [2.8, "B", at(6.8)], [2.801, "B", at(6)], [4.4, "B", at(7.6)], [4.401, "B", at(6)], [5.999, "B", at(7.598)], [6, "B", at(6)]]
     small = path[:-5] + ".m4a"
     if os.path.isfile(small):
         plan["low"] = {"clipBytes": os.path.getsize(small)}
