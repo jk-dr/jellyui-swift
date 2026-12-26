@@ -16,6 +16,10 @@ final class Scores {
     private var startLibrary: Double = 40
     private var mine: Set<String> = []
     private var loadedAt = Date.distantPast
+    /// what the server makes of every song this person has heard, liked or picked (0 to 100), for the search
+    private var scores: [String: Double] = [:]
+    private var scoresAt = Date.distantPast
+    private var boost = SearchBoost()
 
     /// when the person picked a song from search / tapped it directly (cleared once its play is reported)
     private var searched: [String: Date] = [:]
@@ -35,6 +39,11 @@ final class Scores {
                 if let v = s["minListenSec"] as? Double { minListenSec = v }
                 if let v = s["startDownloaded"] as? Double { startDownloaded = v }
                 if let v = s["startLibrary"] as? Double { startLibrary = v }
+                if let v = s["searchBoost"] as? Bool { boost.on = v }
+                if let v = s["searchBoostFlat"] as? Double { boost.flat = v }
+                if let v = s["searchBoostPerPoint"] as? Double { boost.perPoint = v }
+                if let v = s["searchBoostMax"] as? Double { boost.most = v }
+                if let v = s["searchPenaltyMax"] as? Double { boost.least = v }
             }
             if let d = try? await Api.request("/YtSearch/MyDownloads", quiet: true),
                let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
@@ -46,6 +55,36 @@ final class Scores {
 
     /// the song's starting score, as the web works it out
     private func base(_ id: String) -> Double { mine.contains(Scores.norm(id)) ? startDownloaded : startLibrary }
+
+    // MARK: search
+
+    /// The scores, for ordering what a search finds: asked for when the search opens, at most once a minute
+    /// (with no connection: the ones the server gave last time).
+    func loadScores() async {
+        refresh()
+        guard Session.shared.isSignedIn, Date().timeIntervalSince(scoresAt) > 60 else { return }
+        scoresAt = Date()
+        guard let d = try? await Api.request("/Monarth/Scores", quiet: true), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let s = j["scores"] as? [String: Any] else { scoresAt = .distantPast; return }
+        scores = Dictionary(s.compactMap { k, v in (v as? Double).map { (Scores.norm(k), $0) } }, uniquingKeysWith: { a, _ in a })
+    }
+
+    /// `items` as the web's search orders them: how well the name fits what was typed, and for songs what this person makes of them.
+    /// Equal ones keep their order. `slips`: the server's count of typing mistakes, by id.
+    func ranked(_ items: [Item], _ query: String, slips: [String: Double] = [:]) -> [Item] {
+        let all = items.map { it -> (item: Item, points: Double) in
+            var p = points(it, query, slips: slips)
+            if it.type == "Audio", let s = scores[Scores.norm(it.id)] { p += boost.points(gain: s - base(it.id)) }
+            return (it, p)
+        }
+        return all.enumerated().sorted { ($0.element.points, -$0.offset) > ($1.element.points, -$1.offset) }.map(\.element.item)
+    }
+
+    /// how well `it` fits what was typed
+    func points(_ it: Item, _ query: String, slips: [String: Double] = [:]) -> Double {
+        let other = it.type == "Audio" || it.type == "MusicAlbum" ? it.artistLine : it.type == "Book" ? it.albumArtist ?? "" : ""
+        return SearchBoost.fit(SearchScreen.loose(it.title), SearchScreen.loose(other), SearchScreen.loose(query), video: it.type == "Audio" && SearchBoost.isVideo(it.title), slips: slips[Scores.norm(it.id)])
+    }
 
     // MARK: picks
 
@@ -189,5 +228,37 @@ final class ScoreOutbox {
                 ScoreOutbox.shared.flush()
             }
         }
+    }
+}
+
+/// The web's search points (its relevance, fuzzyRel and songBoost; the amounts are the server's ScoreSettings).
+struct SearchBoost {
+    var on = true, flat = 150.0, perPoint = 100.0, most = 500.0, least = 200.0
+
+    /// what a song gains for being listened to, or loses for being skipped; `gain` is its score less the one it started with
+    func points(gain: Double) -> Double {
+        guard on, abs(gain) > 0.001 else { return 0 }
+        return max(-least, min(most, gain > 0 ? flat + gain * perPoint : gain * perPoint))
+    }
+
+    /// `title`, `other` (its artist) and `query` as SearchScreen.loose gives them
+    static func fit(_ title: String, _ other: String, _ query: String, video: Bool = false, slips: Double? = nil) -> Double {
+        guard !query.isEmpty else { return 0 }
+        let longer = Double(min(150, max(0, title.count - query.count)))
+        var p = one(title, query)
+        if !other.isEmpty { p = max(p, one(other, query) - 150) }
+        if let slips { p = max(p, 560 - 140 * slips - longer) }
+        return video ? p - 300 : p
+    }
+
+    private static func one(_ t: String, _ q: String) -> Double {
+        let words = q.split(separator: " "), spaced = " \(t) "
+        let p: Double = t == q ? 1000 : t.hasPrefix(q) ? 800 : spaced.contains(" \(q) ") ? 700
+            : words.allSatisfy { spaced.contains(" \($0) ") } ? 600 : t.contains(q) ? 500 : words.allSatisfy { t.contains($0) } ? 300 : 100
+        return p - Double(min(150, max(0, t.count - q.count)))
+    }
+
+    static func isVideo(_ title: String) -> Bool {
+        title.range(of: #"\b(?:music|lyrics?|official|performance)\s+video\b|[(\[]\s*(?:video|mv|m/v)\s*[)\]]|\bvisuali[sz]er\b"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 }

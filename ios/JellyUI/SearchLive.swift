@@ -15,6 +15,17 @@ private struct SearchResults {
         return SearchResults(movies: both(movies, o.movies), shows: both(shows, o.shows), artists: both(artists, o.artists), albums: both(albums, o.albums),
                              songs: both(songs, o.songs), playlists: both(playlists, o.playlists), books: both(books, o.books))
     }
+    /// every row in the web's order for `query`: the closest names first, songs this person listens to above ones they don't
+    @MainActor func ranked(_ query: String, slips: [String: Double] = [:]) -> SearchResults {
+        func r(_ l: [Item]) -> [Item] { Scores.shared.ranked(l, query, slips: slips) }
+        return SearchResults(movies: r(movies), shows: r(shows), artists: r(artists), albums: r(albums), songs: r(songs), playlists: r(playlists), books: books)
+    }
+    /// the kinds that found something, the one with the closest name first (the web's order of its groups)
+    @MainActor func best(_ query: String, slips: [String: Double] = [:]) -> [String] {
+        func top(_ l: [Item]) -> Double { l.map { Scores.shared.points($0, query, slips: slips) }.max() ?? 0 }
+        let at = ["movies": top(movies), "shows": top(shows), "books": top(books), "music": top(songs), "artists": top(artists), "albums": top(albums), "playlists": top(playlists)]
+        return kinds.enumerated().sorted { (at[$0.element] ?? 0, -$0.offset) > (at[$1.element] ?? 0, -$1.offset) }.map(\.element)
+    }
     func only(_ keep: (Item) -> Bool) -> SearchResults {
         SearchResults(movies: movies.filter(keep), shows: shows.filter(keep), artists: artists.filter(keep), albums: albums.filter(keep),
                       songs: songs.filter(keep), playlists: playlists.filter(keep), books: books.filter(keep))
@@ -31,6 +42,8 @@ struct SearchScreen: View {
     /// the kinds with a row of finds, from the top
     @State private var order: [String] = []
     @State private var loading = false
+    /// what the results on the page answer, once they are all in
+    @State private var answered = ""
     @State private var error = ""
     @State private var dym = ""
     @State private var recent: [String] = UserDefaults.standard.stringArray(forKey: "recentSearches") ?? []
@@ -110,12 +123,17 @@ struct SearchScreen: View {
             }
         }
         .task(id: q) { await runSearch() }
+        #if DEBUG
+        .task { if Tour.route == "search", q.isEmpty, answered.isEmpty, let w = Tour.env["JUI_ACT"], !w.isEmpty { try? await Task.sleep(for: .seconds(1.5)); q = w; focused = true } }
+        #endif
+        .task(id: focused) { if focused { await Scores.shared.loadScores() } } // there before the first letter is typed
         .task { if home == nil, let h = await Plugin.home() { home = h; Mem.set("home", h) } }
         .onChange(of: q) { _, _ in expanded = [] }
         // a song deleted from the server leaves the results and the recent rows at once
         .onReceive(NotificationCenter.default.publisher(for: .songDeleted)) { n in
             guard let id = n.object as? String else { return }
             res.songs.removeAll { $0.id == id }
+            res.playlists.removeAll { $0.id == id } // (a deleted playlist says so the same way)
             if recentItems.contains(where: { $0.id == id }) { recentItems.removeAll { $0.id == id }; saveRecent() }
         }
         .onEdited { res.songs.replaceEdited($0) }
@@ -342,8 +360,10 @@ struct SearchScreen: View {
         .buttonStyle(PressStyle())
         .heldMenu {
             if it.type == "Audio" { SongMenuItems(it: it) }
+            if it.type == "Playlist" { PlaylistMenuItems(it: it) }
             if clear != nil { Button(role: .destructive) { forget(it) } label: { Label("Remove from recent", sym: "xmark") } }
         }
+        .onAppear { if it.type == "Playlist" { PlaylistRights.shared.ask(it) } }
     }
 
     /// films and shows found past the library (Seerr), each with a small cloud
@@ -625,13 +645,15 @@ struct SearchScreen: View {
     /// shown for a new one: a cancelled run (the box changed again) stops before it writes anything.
     private func runSearch() async {
         let query = term
-        guard !query.isEmpty else { res = SearchResults(); loading = false; dym = ""; return }
+        guard !query.isEmpty else { res = SearchResults(); loading = false; dym = ""; answered = ""; return }
+        if query == answered, !offline { return } // back from a page opened from here: everything stays where it was
+        answered = ""
         // what is saved on this iPhone shows at once, before the server answers (on slow Wi-Fi that can take a while)
         // with what the last words found that still fits: typing on doesn't empty the page and fill it again
         let words = Self.loose(query).split(separator: " ").map(String.init)
-        let mine = offline ? Self.localHits(query) : Self.localHits(query).joined(res.only { Self.fits($0, words) })
+        let mine = offline ? Self.localHits(query) : Self.localHits(query).joined(res.only { Self.fits($0, words) }).ranked(query)
         res = mine; error = ""; dym = ""
-        order = mine.kinds
+        order = mine.best(query)
         if offline { loading = false; return } // offline: only what is here
         loading = true
         try? await Task.sleep(nanoseconds: 250_000_000)
@@ -640,7 +662,7 @@ struct SearchScreen: View {
         do {
             // the library's own movies, shows, artists, albums, songs and playlists, searched on the server with nothing online (the web's /JellyUI/Find).
             // Jellyfin's own search is what the YouTube / SoundCloud plugin hooks into: it went online on every search. Those come only from the Discover › Music tile.
-            struct Found: Decodable { var items: [Item]? }
+            struct Found: Decodable { var items: [Item]?; var fz: [String: Double]? }
             var q: [String: Any?] = ["q": query, "limit": 80]
             let plain = String(query.filter { !"\u{2019}\u{2018}'`".contains($0) })
             if plain != query { q["alt"] = plain } // "don't" also as "dont", as the web asks
@@ -653,11 +675,16 @@ struct SearchScreen: View {
             if Task.isCancelled { return }
             func by(_ t: String) -> [Item] { r.filter { $0.type == t } }
             // what is showing stays exactly where it is: the server's other finds go in behind it, and rows it adds go under the ones there
-            let all = mine.joined(SearchResults(movies: by("Movie"), shows: by("Series"), artists: by("MusicArtist"), albums: by("MusicAlbum"),
-                                                songs: by("Audio"), playlists: by("Playlist"), books: books))
-            order += all.kinds.filter { !order.contains($0) }
+            // (its finds in the web's order: the closest names, and the songs listened to)
+            Task { await Scores.shared.loadScores() } // never waited for: the ones there now order these
+            let slips = f?.fz ?? [:]
+            let finds = SearchResults(movies: by("Movie"), shows: by("Series"), artists: by("MusicArtist"), albums: by("MusicAlbum"),
+                                                songs: by("Audio"), playlists: by("Playlist"), books: books).ranked(query, slips: slips)
+            let all = mine.joined(finds)
+            order += finds.best(query, slips: slips).filter { !order.contains($0) }
             res = all
             error = ""; dym = ""
+            if f != nil, all.total > 0 { answered = query }
             if res.total == 0 {
                 struct Sug: Decodable { var suggestion: String? }
                 let s: Sug? = try? await Api.get("/JellyUI/Suggest", ["q": query], quiet: true)
@@ -676,7 +703,7 @@ struct SearchScreen: View {
         let films = VideoDownloads.shared.all.filter { $0.state == .done && $0.kind == "Movie" && hit($0.title) }
             .map { d -> Item in var it = Item(id: d.id, type: "Movie"); it.name = d.title; it.productionYear = d.year; return it }
         let books = BookStore.shared.books.values.filter { hit([$0.title, $0.author ?? ""].joined(separator: " ")) }.sorted { $0.title < $1.title }.map { Item(id: $0.id, name: $0.title, type: "Book") }
-        return SearchResults(movies: films, songs: Array(songs.prefix(30)), books: books)
+        return SearchResults(movies: films, songs: Array(Scores.shared.ranked(songs, query).prefix(30)), books: books)
     }
 
     // MARK: Books
