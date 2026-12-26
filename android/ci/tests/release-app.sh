@@ -38,6 +38,7 @@ key BACK; sleep 4; key BACK; sleep 4
 assert_no_crash
 
 adb shell am force-stop "$PKG"; sleep 1; start 14
+swipe 540 1500 540 900 400; sleep 2                          # (from under the playback bar)
 tap_text Books; sleep 10; shot books
 tap_like "The Lighthouse Acc|Pocket Guide|Notes on"; sleep 6; tap_like "Read|Continue"; sleep 14; shot book
 assert_no_crash

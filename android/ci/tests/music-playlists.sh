@@ -18,7 +18,7 @@ tap_text "Add songs"
 sleep 3
 shot choose
 adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
-adb shell cat /sdcard/ui.xml | grep -Eo 'content-desc="[^"]*, [^"]*" [^>]*bounds="\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]"' | sed -E 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]"/\1 \2 \3 \4/' | awk '{print int(($1+$3)/2), int(($2+$4)/2)}' | sed -n 1,4p >"$OUT/songs.txt"
+adb shell cat /sdcard/ui.xml | grep -Eo 'content-desc="[^"]*, [^"]*" [^>]*bounds="\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]"' | sed -E 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]"/\1 \2 \3 \4/' | awk '$2 > 300 {print int(($1+$3)/2), int(($2+$4)/2)}' | sed -n 1,4p >"$OUT/songs.txt" # (not the button at the top)
 [ "$(wc -l <"$OUT/songs.txt")" -ge 4 ] || fail "no songs to choose from"
 while read -r x y; do tap "$x" "$y" </dev/null; sleep 0.4; done <"$OUT/songs.txt"
 shot chosen

@@ -926,8 +926,8 @@ object PlayerModel {
     }
     /** how much of what is heard is the second song's, 0 to 1 */
     fun blendShare(): Double { if (cur?.join == null || blend == null) return 1.0; val (j, t) = clipAt(0.0) ?: return if (cur?.shown == true) 1.0 else 0.0; return j.slowShare(t) }
-    /** how bright the words of one of its songs are */
-    fun blendGlow(sung: List<ClosedFloatingPointRange<Double>>, second: Boolean): Double { if (blend == null) return if (second) 1.0 else 0.0; val (j, t) = clipAt(0.0) ?: return 0.0; return j.glow(sung, second, t) }
+    /** how much of the lyrics shown are the second song's */
+    fun blendWords(a: List<ClosedFloatingPointRange<Double>>, b: List<ClosedFloatingPointRange<Double>>): Double { if (blend == null) return 1.0; val (j, t) = clipAt(0.0) ?: return if (cur?.shown == true) 1.0 else 0.0; return j.words(a, b, t) }
     /** the place in either song of the join under way, `d` seconds from now */
     fun blendPlace(song: String?, d: Double): Double? {
         val x = blend ?: return null
@@ -1066,7 +1066,8 @@ object PlayerModel {
             until(j.spanFrom)
             if (cur !== p) return@main
             mixing = true
-            until(j.heardFrom); if (cur === p) both = true
+            // (from where a bar goes round, too: the next song's words come up then)
+            until(minOf(j.heardFrom, j.loop?.clip ?: j.heardFrom)); if (cur === p) both = true
             until(j.heardTo); if (cur === p) both = false
             until(j.spanTo)
             if (cur === p || cur?.join == null) { mixing = false; mixTail = null }

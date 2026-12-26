@@ -79,11 +79,21 @@ class CrossfadeTest {
         val j = levelled(blend)
         val sung = MixJoin.sung(listOf(LyricLine("a", t = 26.0, e = 28.0), LyricLine("", t = 28.0, brk = true), LyricLine("b", t = 40.0)))
         assertEquals(listOf(26.0..28.0, 40.0..44.0), sung)
-        assert(j.sings(sung, false)); assert(!j.sings(listOf(40.0..44.0), false)); assert(!j.sings(emptyList(), true))
         assertEquals(1.0, j.glow(sung, false, 1.5), 1e-9)
         assertEquals(0.0, j.glow(sung, false, 5.0), 1e-9)          // half a second after its last word
         assertEquals(0.0, j.glow(listOf(0.0..60.0), true, 3.0), 1e-9) // sung, but not heard yet
         assertEquals(1.0, j.glow(listOf(0.0..60.0), true, 7.0), 1e-9)
+    }
+    @Test fun `there are always words, the next songs when nobody sings`() {
+        val j = levelled(blend); val on = listOf(0.0..60.0); val off = emptyList<ClosedFloatingPointRange<Double>>()
+        for (i in 0..40) {
+            val t = i / 4.0; val both = j.words(on, on, t)
+            assert(both in 0.0..1.0); assertEquals(1.0, j.words(off, off, t), 1e-9)
+            if (i > 0) assert(both >= j.words(on, on, t - 0.25) - 1e-9) { "back at $t" }
+        }
+        assertEquals(0.0, j.words(on, off, 1.0), 1e-9)   // only the first is sung
+        assertEquals(1.0, j.words(off, on, 9.0), 1e-9)   // only the second
+        assertEquals(1.0, j.words(on, off, 9.5), 0.05)   // the first is no longer heard
     }
     @Test fun `each songs words stand still where its sound does`() {
         val j = levelled("")

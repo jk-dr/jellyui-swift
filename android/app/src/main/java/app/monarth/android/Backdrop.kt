@@ -76,7 +76,7 @@ private class Lamp(cover: String?) {
     var both: Pair<FloatArray, FloatArray>? = null
     private var drawn: FloatArray? = null
     var sweep by mutableStateOf<LampSweep?>(null)
-    fun colours(now: Long): FloatArray { sweep?.let { return it.b }; val p = both ?: return Lava.mix(a, b, amount(now)); return Lava.mix(p.first, p.second, PlayerModel.blendShare().toFloat()).also { drawn = it } }
+    fun colours(now: Long): FloatArray { sweep?.let { return it.b }; val p = both ?: return Lava.mix(a, b, amount(now)); return Lava.mix(p.first, p.second, MixJoin.eased(PlayerModel.blendShare()).toFloat()).also { drawn = it } }
     /** the join is over, or cut short by a skip: on from the colours it had come to */
     suspend fun land(cover: String?) {
         sweep?.let { s ->
@@ -164,8 +164,8 @@ fun BackdropView(cover: String?, playing: Boolean, modifier: Modifier = Modifier
 /** In a join the second song has a background of its own, which fades in over the first one's and its words: how far, 0 to 1. */
 object MixSweep {
     var k by androidx.compose.runtime.mutableFloatStateOf(0f)
-    /** the words of the two songs: the first one's go early and the second one's come late, so they are never both strong */
-    fun words(new: Boolean): Float { val u = (if (new) (k - 0.35f) / 0.65f else 1 - k / 0.65f).coerceIn(0f, 1f); return u * u * (3 - 2 * u) }
+    /** how much of the lyrics shown are the second song's (the rest are the first one's) */
+    var words by androidx.compose.runtime.mutableFloatStateOf(0f)
 }
 
 @RequiresApi(33)

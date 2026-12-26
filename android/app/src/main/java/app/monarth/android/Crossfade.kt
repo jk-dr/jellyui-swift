@@ -115,12 +115,14 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
         val a = shares[n - 1]; val b = shares[n]; val u = (t - a.clip) / max(0.0001, b.clip - a.clip)
         return a.first + (b.first - a.first) * u to a.second + (b.second - a.second) * u
     }
-    /** whether the song is sung, loud enough to be heard, for a second or more while both run */
-    fun sings(sung: List<ClosedFloatingPointRange<Double>>, second: Boolean): Boolean =
-        generateSequence(heardFrom) { it + 0.25 }.takeWhile { it < heardTo }.count { t ->
-            val v = voices(t); val at = if (second) wordsSecond(t) else wordsFirst(t)
-            (if (second) v.second else v.first) > 0.25 && sung.any { at in it }
-        } >= 4
+    /** How much of the lyrics shown at `t` are the second song's, 0 to 1 (the rest are the first one's, so there is never a gap): by how
+     *  much is heard of each while both are sung, the one that is sung when only one is, and the second one's when neither is. */
+    fun words(a: List<ClosedFloatingPointRange<Double>>, b: List<ClosedFloatingPointRange<Double>>, t: Double): Double {
+        loop?.let { if (t >= it.clip) return 1.0 } // (a bar goes round: the next song's are up already)
+        val one = glow(a, false, t); val two = glow(b, true, t); val k = eased(slowShare(t))
+        val x = (1 - k) * one; val y = k * two + 1 - max(one, two)
+        return if (x + y > 0) y / (x + y) else 1.0
+    }
     /** how bright a song's words are at `t`: by how loud its voice is, and not at all while it is too quiet or nobody sings in it */
     fun glow(sung: List<ClosedFloatingPointRange<Double>>, second: Boolean, t: Double): Double {
         val v = voices(t); val mine = if (second) v.second else v.first; val at = if (second) wordsSecond(t) else wordsFirst(t)
@@ -132,6 +134,8 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
     fun wordsSecond(t: Double) = second(if (map.size > 1) max(t, map.first().first) else t)
 
     companion object {
+        /** the course of the fade: slowly at first and at the end */
+        fun eased(k: Double) = k * k * (3 - 2 * k)
         /** when each line of a song is sung, first word to last */
         fun sung(lines: List<LyricLine>): List<ClosedFloatingPointRange<Double>> = lines.mapIndexedNotNull { i, l ->
             val t = l.t

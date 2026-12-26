@@ -136,23 +136,10 @@ private class Columns { var last = emptyList<LyricColumn>(); val leaving = andro
 /** Follows the join under way: how much of the second song is heard, looked at sixteen times a second. */
 @Composable
 private fun mixShare(on: Boolean): androidx.compose.runtime.State<Float> {
-    val k = remember { androidx.compose.runtime.mutableFloatStateOf(PlayerModel.blendShare().toFloat()) }
-    LaunchedEffect(on) { if (on) while (true) { k.floatValue = PlayerModel.blendShare().toFloat(); MixSweep.k = k.floatValue; delay(60); Front.wait() } }
+    val k = remember { androidx.compose.runtime.mutableFloatStateOf(MixJoin.eased(PlayerModel.blendShare()).toFloat()) }
+    LaunchedEffect(on) { if (on) while (true) { k.floatValue = MixJoin.eased(PlayerModel.blendShare()).toFloat(); MixSweep.k = k.floatValue; delay(60); Front.wait() } }
     return k
 }
-/** How bright a column's words are in a join: by how much its voice is heard; gone while nobody sings in it. */
-@Composable
-private fun mixGlow(c: LyricColumn): androidx.compose.runtime.State<Float> {
-    val k = remember { Animatable(if (c.side == 2) 0f else 1f) }
-    LaunchedEffect(c.side) {
-        if (c.side == 0) { k.animateTo(1f, tween(500, easing = EaseInOut)); return@LaunchedEffect }
-        val sung = MixJoin.sung(c.lines)
-        // (over half a second or so, however suddenly a voice comes or goes)
-        while (true) { k.snapTo(k.value + (PlayerModel.blendGlow(sung, c.side == 2).toFloat() - k.value) * 0.14f); delay(60); Front.wait() }
-    }
-    return k.asState()
-}
-
 /** Everything that moves on the full screen, in dp. Read while drawing, not while composing. */
 @Stable
 class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
@@ -205,15 +192,12 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
     private val on: Boolean get() = !coverOnly && !Settings.lyricsHidden
     /** the lyrics can be shown for this song (there are some, or they are on their way) */
     /** both songs' lyrics while one runs into the other (null: only one is up) */
-    private var duo by mutableStateOf<Triple<PlayerModel.Blend, List<LyricLine>?, List<LyricLine>?>?>(null)
+    var duo by mutableStateOf<Triple<PlayerModel.Blend, List<LyricLine>, List<LyricLine>>?>(null); private set
     fun pairUp(x: PlayerModel.Blend?) {
         fun known(s: Item) = (LyricsMemo[s.id] ?: LyricsStore.savedLines(s))?.takeIf { l -> l.any { it.t != null } }?.also { LyricsMemo[s.id] = it }
-        // both songs' lines only when both are sung while they run together; when one of them is, that one's alone; neither: as after any song
-        duo = x?.takeIf { it.a.id != it.b.id && !it.join.quick }?.let { b ->
+        duo = x?.takeIf { it.a.id != it.b.id && (!it.join.quick || it.join.loop != null) }?.let { b ->
             val l = known(b.a); val m = known(b.b)
-            if (l == null || m == null) return@let null
-            val one = b.join.sings(MixJoin.sung(l), false); val two = b.join.sings(MixJoin.sung(m), true)
-            if (one || two) Triple(b, l.takeIf { one }, m.takeIf { two }) else null
+            if (l == null || m == null) null else Triple(b, l, m)
         }
     }
     internal fun columns(woke: Int): List<LyricColumn> {
@@ -430,7 +414,14 @@ fun NowPlaying() = BoxWithConstraints(Modifier.fillMaxSize()) {
     LaunchedEffect(it?.id, Net.online) { if (it != null && it.id != st.cur?.id) st.change(it); st.loadSong(it); if (it != null) st.cur = it }
     LaunchedEffect(it == null) { if (it == null) st.close() }
     val blend = PlayerModel.blend
-    remember(blend) { st.pairUp(blend) }
+    remember(blend) { st.pairUp(blend); if (blend != null) MixSweep.words = 0f }
+    val duo = st.duo
+    LaunchedEffect(duo) {
+        val d = duo ?: return@LaunchedEffect
+        val a = MixJoin.sung(d.second); val b = MixJoin.sung(d.third)
+        // (over half a second or so, however suddenly a voice comes or goes)
+        while (PlayerModel.blend === d.first) { MixSweep.words += (PlayerModel.blendWords(a, b).toFloat() - MixSweep.words) * 0.12f; delay(60); Front.wait() }
+    }
     LaunchedEffect(Unit) { LyricsChanged.flow.collect { id -> launch { st.renew(id) } } }
     // the lyrics on or off, by the button or because the next song has none: the cover glides between its places, the rest fades
     LaunchedEffect(showLyrics) { st.follow(showLyrics) }
@@ -593,15 +584,16 @@ private fun LyricsLayer(st: FullState, early: Boolean, woke: Int, showLyrics: Bo
             val there = remember { Animatable(if (c.id in up.quiet) 1f else 0f) }
             LaunchedEffect(gone) { there.animateTo(if (gone) 0f else 1f, tween(if (PlayerModel.mixing) 600 else 220, easing = if (gone) EaseOut else EaseIn)); if (gone) up.leaving.remove(c) }
             // two songs run into one another: their lines lie in the same place, and the second song's background and words fade in over the first's
-            val k = mixGlow(c)
+            // (both songs' always make up one whole, so the screen is never without any)
+            val single = remember { Animatable(if (c.side == 0) 1f else 0f) }
+            LaunchedEffect(c.side) { single.animateTo(if (c.side == 0) 1f else 0f, tween(500, easing = EaseInOut)) }
             val hidden = animateFloatAsState(if (risen && c.side != 0 && c.song != PlayerModel.current?.id) 0f else 1f, tween(400, easing = EaseInOut), label = "hidden")
             // while the join plays a bar of a song round and round, its words fade away
-            val f = PlayerModel.loopFade?.takeIf { it.song == c.song }
+            val f = PlayerModel.loopFade?.takeIf { c.side == 0 && it.song == c.song }
             val round = animateFloatAsState(if (f != null) 0f else 1f, tween(f?.over ?: 400, easing = EaseInOut), label = "round")
             Box(Modifier.fillMaxSize().graphicsLayer {
-                PlayerModel.blend?.let { b -> if (!b.join.quick && b.a.id != b.b.id && (c.song == b.a.id || c.song == b.b.id)) alpha = MixSweep.words(c.song == b.b.id) }
-            }.graphicsLayer {
-                alpha = there.value * hidden.value * k.value * round.value
+                val w = MixSweep.words; val mine = if (c.side == 1) 1 - w else if (c.side == 2) w else 1f
+                alpha = there.value * hidden.value * (mine + (1 - mine) * single.value) * round.value
             }) {
                 CompositionLocalProvider(LocalInk provides (c.ink ?: st.look.ink)) {
                     LyricsView(c.lines, c.song, area, unseen = unseen, tappable = !gone && showLyrics && !queued && c.song == st.lyricsFor, topInset = if (phone) (-12).dp else 32.dp, bottomInset = ((if (phone) g.H else p.height) * 0.4f).dp,
