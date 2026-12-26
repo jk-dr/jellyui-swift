@@ -202,6 +202,8 @@ struct MixCourse {
     var middle: Double { from + step * Double(v.firstIndex { $0 >= 0.5 } ?? 0) }
     /// the cover and the name: they change over in half a second, around that moment
     func turn(_ t: Double) -> Double { min(1, max(0, (t - middle) / 0.5 + 0.5)) }
+    /// the same, half way at another moment
+    func moved(to t: Double) -> MixCourse { MixCourse(from: from + t - middle, step: step, v: v) }
     func at(_ t: Double) -> Double {
         let x = (t - from) / step
         if x <= 0 { return 0 }
@@ -324,6 +326,9 @@ enum Mixes {
     var prerolled = false, readying = false, armed = false, faded = false
     /// the second song is the one on the screen
     var shown = false
+    /// when it becomes that, in the clip: as the cover, the name and the lyrics change over, where that is known (the full screen says it)
+    var turn: Double?
+    var turnAt: Double { turn ?? join.switchAt }
     var marks: [Any] = []
 
     init?(a: String, b: Item, join j: MixJoin, clip: URL, file: URL) async {

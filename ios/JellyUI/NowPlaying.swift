@@ -491,7 +491,11 @@ struct NowPlaying: View {
         }
         let p = all(b.a), q = all(b.b)
         let one = p.flatMap { p in q.map { p.isEmpty != $0.isEmpty } } ?? false // (only one of them has lyrics)
-        pm.course = (b.key, b.join.course(MixJoin.sung(p ?? []), MixJoin.sung(q ?? []), over: one ? 0.5 : 2.5))
+        var way = b.join.course(MixJoin.sung(p ?? []), MixJoin.sung(q ?? []), over: one ? 0.5 : 2.5)
+        // lyrics that can't be shown together change as the next song becomes the current one: all the rest does then, too
+        func timed(_ l: [LyricLine]?) -> Bool { l?.contains { $0.t != nil } == true }
+        if !one, !(timed(p) && timed(q)), !(p?.isEmpty == true && q?.isEmpty == true) { way = b.join.atSwitch }
+        pm.goOver(b, way)
         if one, crossing?.blend != b { past = pm.blendShare() > 0.5 }
         crossing = p.flatMap { p in q.flatMap { q in p.isEmpty == q.isEmpty ? nil : Cross(blend: b, song: p.isEmpty ? b.b : b.a, lines: p.isEmpty ? q : p, comes: p.isEmpty) } }
         func known(_ s: Item) -> [LyricLine]? {
@@ -500,8 +504,6 @@ struct NowPlaying: View {
         }
         guard let x = known(b.a), let y = known(b.b) else {
             duo = nil
-            // lyrics that can't be shown together change as the next song becomes the current one: all the rest does then, too
-            if crossing == nil, !(p?.isEmpty == true && q?.isEmpty == true) { pm.course = (b.key, b.join.atSwitch) }
             return
         }
         duo = Duo(blend: b, a: x, b: y)
