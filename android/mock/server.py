@@ -1224,6 +1224,8 @@ def _(h, k):
 
 @on("/Monarth/Mix/Clip/([\w-]+)\.flac")
 def _(h, k):
+    if h.q.get("q") == "low":
+        return h.file(k + ".m4a", "audio/mp4")
     h.file(k + ".flac", "audio/flac")
 
 
@@ -1240,7 +1242,11 @@ def _(h, a, b):
         S.mixes.add((a, b))
         return h.ok({"v": 1, "status": "pending", "retryIn": 2})
     with open(path) as f:
-        return h.ok(json.load(f))
+        plan = json.load(f)
+    small = path[:-5] + ".m4a"
+    if os.path.isfile(small):
+        plan["low"] = {"clipBytes": os.path.getsize(small)}
+    return h.ok(plan)
 
 
 @on("/Monarth/Preview/(\\d+)\\.mp3", open_=True)
