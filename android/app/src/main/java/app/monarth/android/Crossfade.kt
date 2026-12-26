@@ -368,15 +368,15 @@ class Joiner : BaseAudioProcessor() {
     override fun onQueueEndOfStream() {
         if (ended) return // (told again on every pass until the next sound comes)
         ended = true
-        if (waiting) { splice(); return }
+        // (between two songs the player ends and flushes twice, before any of the joined sound has come)
+        if (waiting) return
         if (armed && held.isNotEmpty()) waiting = true else if (held.isNotEmpty()) { out(held); held = ShortArray(0) }
     }
     override fun onFlush(m: AudioProcessor.StreamMetadata) {
         skipped = 0
-        start = ShortArray(0)
         // (the song ended: what was held back is for the joined sound that comes next. Any other flush is a skip.)
         if (!ended || !armed) waiting = false
-        if (!waiting) held = ShortArray(0)
+        if (!waiting) { held = ShortArray(0); start = ShortArray(0) }
         ended = false
     }
     private var ended = false

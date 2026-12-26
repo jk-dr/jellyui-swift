@@ -60,8 +60,8 @@ class CrossfadeTest {
             out += j.put(whole.copyOf(30_000 * 2)).toList()
             j.armed = true
             out += j.put(whole.copyOfRange(30_000 * 2, end * 2)).toList()
-            repeat(3) { j.queueEndOfStream(); out += j.drain().toList() } // (the player says so again and again)
-            j.flush()
+            // what the player does between two songs: the end, told again and again, then twice over (a new format, then a new place in time)
+            repeat(2) { repeat(3) { j.queueEndOfStream(); out += j.drain().toList() }; j.flush() }
             out += j.put(whole.copyOfRange(start * 2, whole.size)).toList()
             assertArrayEquals(whole, out.toShortArray())
             assertEquals((11_025 + cut - Joiner.HOLD).toLong(), j.skipped)
