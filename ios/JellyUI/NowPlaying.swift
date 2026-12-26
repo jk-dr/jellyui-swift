@@ -348,6 +348,7 @@ struct NowPlaying: View {
     @State private var coverOnly = UserDefaults.standard.bool(forKey: "player.coverOnly")
     @State private var look = CoverLook()
     @State private var leaving = false
+    @State private var placesOpen = false // the album and artists of the song, listed at its name
     /// when a finger last moved the sheet or the queue. The buttons ride along under it, so letting go counted as a tap on the
     /// one the swipe began on (it switched repeat on)
     private final class Moved { var at = Date.distantPast }
@@ -561,6 +562,20 @@ struct NowPlaying: View {
                 }
                 .animation(.easeOut(duration: 0.25), value: nameH) // (the spinner under the name going)
                 .allowsHitTesting(false)
+
+                // the name itself: a tap lists the song's album and artists to go to, a swipe is the screen's as beside it
+                let area = showLyrics ? CGRect(x: spots.small.maxX + 14, y: spots.small.minY, width: UIScreen.main.bounds.width - 134, height: 44)
+                    : CGRect(x: 18, y: spots.large.maxY + 14, width: UIScreen.main.bounds.width - 36, height: 72)
+                Color.clear.frame(width: area.width, height: area.height).contentShape(Rectangle())
+                    .onTapGesture { press { if SongPlaces.any(it) { placesOpen = true } } }
+                    .highPriorityGesture(zone(H)) // a short drag is a drag, not a tap
+                    .popover(isPresented: $placesOpen, arrowEdge: .top) {
+                        SongPlaces(it: it) { placesOpen = false }.presentationCompactAdaptation(.popover)
+                    }
+                    .accessibilityElement().accessibilityAddTraits(.isButton).accessibilityLabel("Go to album or artist")
+                    .offset(x: area.minX, y: area.minY).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .allowsHitTesting(qp < 1.2 && grab == nil)
+                    .onChange(of: it.id) { placesOpen = false }
             }
 
             // the fade under the risen controls (the cover's bottom colour), half strength. Always there, at nothing while the queue
