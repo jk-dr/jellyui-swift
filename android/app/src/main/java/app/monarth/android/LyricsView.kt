@@ -252,21 +252,21 @@ private fun LyricRow(i: Int, line: LyricLine, row: LyricRows.Row, geo: LyricRows
     // the line that becomes current takes its full colour at once (a fade made the words hard to follow); the others ease over 0.7 s
     if (was.look != look) {
         val snap = host.snap(i)
-        if (was.look.level != look.level || line.brk) was.levelNow = active || snap
-        if (was.look.active != active) was.sizeNow = snap
-        if (was.look.soft != look.soft) was.blurNow = snap
+        if (was.look.level != look.level || line.brk) { was.levelNow = active && !snap; was.levelQuick = snap }
+        if (was.look.active != active) was.sizeQuick = snap
+        if (was.look.soft != look.soft) was.blurQuick = snap
         was.look = look
     }
     val shade = remember { Animatable(level) }
     val levelNow = was.levelNow
-    LaunchedEffect(level, levelNow) { if (levelNow) shade.snapTo(level) else shade.animateTo(level, tween(700, easing = EaseInOut)) }
+    LaunchedEffect(level, levelNow) { if (levelNow) shade.snapTo(level) else shade.animateTo(level, if (was.levelQuick) QUICK else tween(700, easing = EaseInOut)) }
     // growing: done in 0.5 s, so the line is at full size (it turns current 0.65 s ahead) before its first word is sung; shrinking
     // keeps the slow 0.8 s
     val grow = remember { Animatable(if (active) 1f else 0f) }
-    LaunchedEffect(active) { val to = if (active) 1f else 0f; if (was.sizeNow) grow.snapTo(to) else grow.animateTo(to, if (active) tween(500, easing = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1f)) else tween(800, easing = GLIDE)) }
+    LaunchedEffect(active) { val to = if (active) 1f else 0f; grow.animateTo(to, if (active) tween(500, easing = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1f)) else if (was.sizeQuick) QUICK else tween(800, easing = GLIDE)) }
     // out of focus: sharp at once when it comes into focus; going out, it first finishes shrinking (0.8 s), then blurs over 0.7 s
     val blur = remember { Animatable(if (look.soft) 1f else 0f) }
-    LaunchedEffect(look.soft) { val to = if (look.soft) 1f else 0f; if (was.blurNow) blur.snapTo(to) else blur.animateTo(to, if (look.soft) tween(700, 840, EaseInOut) else tween(250, easing = EaseOut)) }
+    LaunchedEffect(look.soft) { val to = if (look.soft) 1f else 0f; blur.animateTo(to, if (was.blurQuick) QUICK else if (look.soft) tween(700, 840, EaseInOut) else tween(250, easing = EaseOut)) }
     // a long silence's dots come up softly each time
     val up = remember { Animatable(0f) }
     if (line.brk) LaunchedEffect(active) { if (active) up.animateTo(1f, tween(600, easing = EaseInOut)) else up.snapTo(0f) }
@@ -320,7 +320,9 @@ private fun LyricRow(i: Int, line: LyricLine, row: LyricRows.Row, geo: LyricRows
         })
 }
 private class Before { var geo: LyricRows? = null; var scroll: ScrollState? = null; var viewH = 0; var top = 0; var up = false }
-private class Look(var look: RowLook) { var levelNow = false; var sizeNow = false; var blurNow = false }
+private class Look(var look: RowLook) { var levelNow = false; var levelQuick = false; var sizeQuick = false; var blurQuick = false }
+/** a seek to somewhere else: every line takes its new look quickly, together */
+private val QUICK = tween<Float>(300, easing = EaseOut)
 
 /** Three dots for a long silence: each in turn lights over its third of the break and swells as it does. */
 private fun DrawScope.dots(l: LyricLine, t: Double, ink: Ink, s: Float) {
@@ -386,12 +388,12 @@ fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modif
         if (now() < hand.hold) return@LaunchedEffect
         browsing = false
         if (new < 0) { if (old > 0) scroll.scrollTo(0); return@LaunchedEffect }
-        // just opened, just after a seek, back, or further on than the next lines (back from the background): straight there (no
+        // just opened, back, or further on than the next lines (a seek, back from the background): straight there (no
         // glide). Opened: only while the lines are being put at their place; the song then moving on to its next line glides as always
         val opening = now() - hand.openedAt < 0.8 && (old < 0 || new > old + 1)
         // a bar that repeats in a join: a line or two back, by a short glide
         if (new < old && old - new <= 4 && time.mixing && now() - hand.seekedAt > 1.0) { scroll.animateScrollTo(place(new), tween(400, easing = GLIDE)); return@LaunchedEffect }
-        if (new < old || now() - hand.seekedAt < 1.0 || opening || new > old + 3) scroll.scrollTo(place(new))
+        if (new < old || opening || new > old + 3) scroll.scrollTo(place(new))
         else scroll.animateScrollTo(place(new), tween(800, easing = GLIDE))
     }
     // the small queue opened or closed: the sung line glides to its new resting place, with the queue's own curve
@@ -404,11 +406,12 @@ fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modif
     LaunchedEffect(scroll) { snapshotFlow { scroll.value }.collect { slide.at(it.toFloat(), browsing, now()) } }
 
     val idx = clock.idx; val fill = clock.fill
-    // a seek: lines ahead go dark and lines behind lit at once, as if the song had always been there
-    val snap = clock.jumped || now() - hand.seekedAt < 1.0
+    // a seek to somewhere else: lines ahead go dark and lines behind lit together, quickly. (Only then: the song reaching its next line
+    // just after a seek, or a seek to the next line, changes as always)
+    val snap = clock.jumped
     val filled = clock.filled
     val host = remember { RowsHost(time) }
-    host.snap = { i -> (clock.jumped || now() - hand.seekedAt < 1.0) && i != clock.filled }
+    host.snap = { i -> clock.jumped && i != clock.filled }
     val far = with(d) { 120.dp.toPx() }
     host.tap = { row, y ->
         // the lines were sliding up as the finger came down: it is taken for the line that was there when it was aimed, a fifth of a
@@ -432,7 +435,7 @@ fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modif
     val topFade = remember { Animatable(if (soft) 1f else 0f) }
     LaunchedEffect(soft) {
         val to = if (soft) 1f else 0f
-        if (!byHand && snap && filled != first) topFade.snapTo(to)
+        if (!byHand && snap && filled != first) topFade.animateTo(to, QUICK)
         else topFade.animateTo(to, if (past && !byHand) tween(700, 840, EaseInOut) else tween(250, easing = EaseOut))
     }
 
