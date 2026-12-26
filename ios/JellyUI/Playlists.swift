@@ -192,6 +192,7 @@ struct PlaylistSheet: View {
     @State private var photo: PhotosPickerItem?
     @State private var newPhoto: UIImage?
     @State private var look = Int.random(in: 0..<12) // the gradient of the cover it gets by itself
+    @State private var ownPictures = false // the server takes a picture from whoever may edit the playlist
     @State private var byItself = false // an old one: it has the cover made of its songs
     @State private var picking = false
     @FocusState private var typing: Bool
@@ -304,7 +305,7 @@ struct PlaylistSheet: View {
         .scrollDismissesKeyboard(.interactively).scrollIndicators(.hidden)
     }
 
-    /// Its own picture, or the cover made of its first songs. Only an administrator can put another picture on the server.
+    /// Its own picture, or the cover made of its first songs. The + is for whoever may edit it, where the server allows that; else administrators.
     private var picture: some View {
         let u = byItself ? nil : old.flatMap { Pic.poster($0, h: 540) }
         return ZStack {
@@ -314,7 +315,7 @@ struct PlaylistSheet: View {
         }
         .frame(width: 150, height: 150).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous)).allowsHitTesting(false)
         .overlay(alignment: .topTrailing) {
-            if Session.shared.isAdmin {
+            if Session.shared.isAdmin || old == nil || ownPictures {
                 Button { if newPhoto == nil { picking = true } else { newPhoto = nil } } label: {
                     Sym(newPhoto == nil ? "plus" : "xmark", 16).foregroundStyle(Color.bg).frame(width: 34, height: 34).background(Color.pink, in: Circle())
                         .overlay(Circle().strokeBorder(Color.bg, lineWidth: 3).padding(-3)).frame(width: 48, height: 48).contentShape(Rectangle())
@@ -342,7 +343,7 @@ struct PlaylistSheet: View {
             let s = try await Playlists.now(p.id)
             rows = s.map { PlaylistRow(song: $0, entry: $0.playlistItemId) }; was = rows
             wasOpen = await o; open = wasOpen ?? true
-            if let c = await cover { look = c.look; byItself = c.isDefault }
+            if let c = await cover { look = c.look; byItself = c.isDefault; ownPictures = true }
             ready = true
             if target.adding { try? await Task.sleep(for: .seconds(0.5)); adding = true }
         } catch { self.error = Playlists.why(error) }
@@ -369,8 +370,9 @@ struct PlaylistSheet: View {
                 pid = try jellyDecoder.decode(Made.self, from: d).id
                 made = pid
             }
-            if let i = newPhoto, let j = i.jpegData(compressionQuality: 0.9) { try await EditApi.upload(pid, jpeg: j) }
-            else if old == nil { await PlaylistCover.make(pid, look: look) }
+            if let i = newPhoto, let j = i.jpegData(compressionQuality: 0.9) { try await EditApi.uploadPlaylist(pid, jpeg: j) }
+            // (asked for again when its songs changed: answered once the new picture is there)
+            else if old == nil || byItself && rows != was { await PlaylistCover.make(pid, look: look) }
             Mem.clear()
             Playlists.changed(pid)
             Toast.shared.say(old == nil ? "Playlist created" : "Playlist saved")

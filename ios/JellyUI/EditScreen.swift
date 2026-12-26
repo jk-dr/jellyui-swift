@@ -149,6 +149,12 @@ enum EditApi {
     static func upload(_ id: String, jpeg: Data) async throws {
         _ = try await send("/Items/\(id)/Images/Primary", method: "POST", body: jpeg.base64EncodedData(), type: "image/jpeg")
     }
+    /// A playlist's picture, by whoever may edit the playlist. (Jellyfin itself takes pictures from administrators only: Monarth's own
+    /// way first, Jellyfin's where the server doesn't have it)
+    static func uploadPlaylist(_ id: String, jpeg: Data) async throws {
+        do { _ = try await send("/Monarth/PlaylistCover/\(id)/Image", method: "POST", body: jpeg, type: "image/jpeg") }
+        catch let e as ApiError where e.status == 404 || e.status == 405 { try await upload(id, jpeg: jpeg) }
+    }
     static func use(_ id: String, picture: String) async throws {
         _ = try await send("/Items/\(id)/RemoteImages/Download", query: ["type": "Primary", "imageUrl": picture], method: "POST")
     }
