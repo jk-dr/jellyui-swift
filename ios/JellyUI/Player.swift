@@ -849,16 +849,26 @@ final class PlayerModel {
             guard let j = MixJoin(p) else { return }
             join = j
         }
-        guard let j = join, j.outA - now > 6, let clip = await Mixes.file(j, wifiOnly: Settings.shared.songCacheWifi), alive() else { return }
+        guard var j = join, j.outA - now > 6, let clip = await Mixes.file(j, wifiOnly: Settings.shared.songCacheWifi), alive() else { return }
         while SongCache.shared.cached(b.id) == nil { guard j.outA - now > 6, await wait(2) else { return } }
         // the join was made from these very files
+        // (or from the same sound in another file)
+        var laterA = 0.0, laterB = 0.0
         if let f = SongCache.shared.cached(b.id), Mixes.size(f) != j.sizeB {
-            DebugLog.log("mix", "the next song's saved copy is another file")
-            guard SongCache.shared.renew(b.id) else { return }
+            if let s = await Mixes.shift(clip, at: j.joinB + 0.2, in: f, place: j.inB + 0.2) { laterB = s }
+            else {
+            DebugLog.log("mix", "the next song's saved copy is another file \(b.id)")
+            guard alive(), SongCache.shared.renew(b.id) else { return }
             while SongCache.shared.cached(b.id).map(Mixes.size) != j.sizeB { guard j.outA - now > 6, await wait(1) else { return } }
+            }
         }
         guard let fb = SongCache.shared.cached(b.id) else { return }
-        if let fa = SongCache.shared.cached(a.id), Mixes.size(fa) != j.sizeA { DebugLog.log("mix", "this song's saved copy is another file"); staleSong = a.id; return }
+        if let fa = SongCache.shared.cached(a.id), Mixes.size(fa) != j.sizeA {
+            guard let s = await Mixes.shift(clip, at: 0.4, in: fa, place: j.outA + 0.4) else { DebugLog.log("mix", "this song's saved copy is another file \(a.id)"); staleSong = a.id; return }
+            laterA = s
+        }
+        if laterA != 0 || laterB != 0 { DebugLog.log("mix", String(format: "the copies run %.1f and %.1f ms later", laterA * 1000, laterB * 1000)); j = MixJoin(j, a: laterA, b: laterB) }
+        guard alive() else { return }
         if let r = riding, j.outA < r.join.inB + 1 { return }
         // a stream that was skipped in no longer knows its place exactly
         guard realign == nil, let av = currentAV, let m = await Mix(a: a.id, b: b, join: j, clip: clip, file: fb), alive(), currentAV === av else { return }

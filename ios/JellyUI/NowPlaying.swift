@@ -602,7 +602,7 @@ struct NowPlaying: View {
             Button { press { setQ(1) } } label: {
                 VStack(spacing: 5) {
                     Capsule().fill(look.ink.color().opacity(0.35)).frame(width: 40, height: 4)
-                    Text("Queue").font(.q(12)).heavy(0.5).foregroundStyle(look.ink.color().opacity(0.6))
+                    Text("Queue").font(.q(12)).heavy(0.8).foregroundStyle(look.ink.color().opacity(0.6))
                 }
                 .frame(width: 140, height: 34).contentShape(Rectangle())
             }
@@ -1152,9 +1152,10 @@ struct PlayBar: View {
                     .shimmer(pm.mixing)
                     // while two songs run into one another: its name over the bar, a light running through both
                     .overlay(alignment: .top) {
-                        Text("Crossfade").font(.q(13)).heavy(0.5).foregroundStyle(ink.color()).shimmer(pm.mixing)
+                        Text("Mixing").font(.q(13)).heavy(0.9).foregroundStyle(ink.color()).shimmer(pm.mixing)
+                            .padding(.horizontal, 12).padding(.vertical, 5).background(ink.color(0.16), in: Capsule())
                             .opacity(pm.mixing ? 1 : 0).animation(.easeInOut(duration: 0.6), value: pm.mixing)
-                            .offset(y: -9).allowsHitTesting(false).accessibilityHidden(!pm.mixing)
+                            .offset(y: -18).allowsHitTesting(false).accessibilityHidden(!pm.mixing)
                     }
                 HStack { now; Spacer(minLength: 0); total }.padding(.horizontal, 6)
             }
