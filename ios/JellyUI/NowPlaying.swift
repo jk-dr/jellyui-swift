@@ -958,7 +958,7 @@ struct NowPlaying: View {
                         fs(pm.isPlaying || pm.loading || pm.stalled ? "pause" : "play", pm.isPlaying || pm.loading || pm.stalled ? "Pause" : "Play", main: true) { pm.toggle() }
                         fs("skipNext", "Next") { pm.nextSong() }
                     }
-                    .padding(.horizontal, 38) // the web's grid: the three sit over columns 2-7, centred over the four below
+                    .padding(.horizontal, 38) // the three below stand in the same columns
                     .frame(width: 304)
                     // shuffle at the screen's left edge, repeat (off / all / one) at its right
                     HStack(spacing: 0) {
@@ -980,15 +980,10 @@ struct NowPlaying: View {
                     }.buttonStyle(.plain).opacity(noLyrics ? 0.3 : 1).accessibilityLabel("Lyrics") }
                     // opens the small queue (a swipe up from there opens the full one); closes the queue when it is open
                     fs("queueAdd", qp > 0.5 ? "Close queue" : "Open queue") { qFromButton = false; setQ(qp > 0.5 ? 0 : 1) }
-                    cell { Button { press { if let it { Favs.toggle(it) } } } label: {
-                        let on = it.map { Favs.isFav($0) } ?? false
-                        SVGPath(d: "M12 20.2C5.6 15.7 3 12.5 3 8.9A4.9 4.9 0 0 1 12 6.2A4.9 4.9 0 0 1 21 8.9C21 12.5 18.4 15.7 12 20.2z").fill(on ? ink.color() : .clear)
-                            .overlay(SVGPath(d: "M12 20.2C5.6 15.7 3 12.5 3 8.9A4.9 4.9 0 0 1 12 6.2A4.9 4.9 0 0 1 21 8.9C21 12.5 18.4 15.7 12 20.2z").stroke(ink.color(), style: StrokeStyle(lineWidth: 2, lineJoin: .round)))
-                            .frame(width: 22, height: 22).frame(width: 46, height: 46)
-                    }.buttonStyle(.plain) }
+                    // (favourites are in the menu)
                     if let it { cell { SongMenu(it: it, player: true) { Icon(name: "moreV", size: 22, color: ink.color()).frame(width: 46, height: 46) } } }
                 }
-                .frame(width: 304)
+                .frame(width: 228) // each under one of the three above
             }
             // full width, so the shuffle and loop buttons at the screen's edges take taps
             .frame(maxWidth: .infinity)
