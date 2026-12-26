@@ -2,7 +2,7 @@
 # Android gives no screen contents there: everything is found by its place (1080 x 2400, whichever navigation bar the phone has).
 BAR="540 2010"                                            # the player bar over the tab bar
 KEYS=2200                                                 # the row of three under play: lyrics, queue, menu
-LYRICS="340 $KEYS"; QUEUE="540 $KEYS"; MORE="740 $KEYS"
+LYRICS="288 $KEYS"; QUEUE="540 $KEYS"; MORE="792 $KEYS"
 
 # full SECONDS SONG...: plays these songs, goes to that second and opens the full screen
 full() {

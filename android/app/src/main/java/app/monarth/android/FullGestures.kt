@@ -99,6 +99,8 @@ fun queueEnd(base: Float, peak: Float, at: Float, speed: Float, high: Boolean = 
     if (flick) to = if (up) min(2f, min(base + 1, ceil(at))) else max(0f, max(base - 1, floor(at)))
     // one long swipe, from no queue to near the top of the screen: the full queue, not only the next level
     if (base == 0f && (at >= 1.5f || (high && at > 1.1f))) to = 2f
+    // a really quick swipe up from no queue goes all the way too, however short it was (about 2400 dp a second)
+    if (base == 0f && speed < -600) to = 2f
     // let go while moving back to where it came from: it goes there, at any speed
     if ((at > base + 0.02f && speed > 30) || (at < base - 0.02f && speed < -30)) to = base
     // on the way to the full queue and brought back: the small queue, however far down the finger ends

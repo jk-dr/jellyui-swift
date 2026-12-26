@@ -471,7 +471,7 @@ fun NowPlaying() = BoxWithConstraints(Modifier.fillMaxSize()) {
                 Box((if (plan.phone) Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(high.dp) else Modifier.offset(p.left.dp, p.top.dp).size(p.width.dp, high.dp)).then(behind)
                     .graphicsLayer { val q = st.qp; val on = st.plan.phone; alpha = (if (on) q * 5 else 2 * q - 1).coerceIn(0f, 1f); translationY = if (q < 0.01f) st.geo.H.dp.toPx() * 2 else if (on) g.listY(q).dp.toPx() else (24 * (1 - q.coerceIn(0f, 1f))).dp.toPx() }) { QueuePanel(st, full, high) }
             }
-            if (plan.phone) Box(col) { UpArrow(st); CloseQueue(st, full, glass) }
+            if (plan.phone) Box(col) { QueueBar(st); CloseQueue(st, full, glass) }
             // no fade on the way to the full queue: the controls slide up and are cut off at the status bar's edge
             Box(if (plan.phone) col.padding(top = g.top.dp).clipToBounds() else Modifier.offset(x = (plan.mid - plan.keysW / 2).dp).width(plan.keysW.dp).fillMaxHeight()) { Controls(st, it, !st.loading && st.lines.isEmpty(), full, showLyrics, queued) }
             // (it stays in place with no Chromecast about: it does the looking, and shows only once one is found)
@@ -480,12 +480,17 @@ fun NowPlaying() = BoxWithConstraints(Modifier.fillMaxSize()) {
     }
 }
 
-/** with no queue: an up arrow at the very bottom, under the controls, that opens the small queue */
+/** with no queue: a faint bar and its name at the very bottom, under the controls. A tap or a pull up opens the queue */
 @Composable
-private fun androidx.compose.foundation.layout.BoxScope.UpArrow(st: FullState) {
+private fun androidx.compose.foundation.layout.BoxScope.QueueBar(st: FullState) {
     val on by remember { derivedStateOf { st.qp < 0.3f } }
     Box(Modifier.align(Alignment.BottomCenter).padding(bottom = max(2f, st.geo.bottom - 21).dp).graphicsLayer { alpha = max(0f, 1 - max(0f, st.qp) * 3) }
-        .tap(on, label = "Show the queue") { st.openQueue() }.size(64.dp, 36.dp), Alignment.Center) { Sym(Ic.chevronUp, 26, st.look.ink.color(0.7)) }
+        .tap(on, label = "Show the queue") { st.openQueue() }.size(140.dp, 36.dp), Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Box(Modifier.size(40.dp, 4.dp).drawBehind { drawRoundRect(st.look.ink.color(0.35), cornerRadius = CornerRadius(size.height / 2)) })
+            Txt("Queue", q(12, st.look.ink.color(0.6)))
+        }
+    }
 }
 
 /** the full queue's close button: on top of everything, sliding in from the right once the queue is full. It closes the queue
@@ -694,12 +699,12 @@ private fun Controls(st: FullState, it: Item?, noLyrics: Boolean, full: Boolean,
                 for (b in listOf(shuffle, prev, { play(44.dp) }, next, repeat, lyrics, queue, { if (it != null) PlayerMenu(it, ink, !full) })) Box(Modifier.weight(1f), Alignment.Center) { b() }
             } else {
                 Box(Modifier.fillMaxWidth(), Alignment.Center) {
-                    // the three sit each over one of the three below
+                    // the three below stand a little further apart
                     Row(Modifier.width(228.dp)) { Cell { prev() }; Cell { play(54.dp) }; Cell { next() } }
                     // shuffle at the screen's left edge, repeat (off / all / one) at its right
                     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) { shuffle(); Spacer(Modifier.weight(1f)); repeat() }
                 }
-                Row(Modifier.width(228.dp)) { Cell { lyrics() }; Cell { queue() }; if (it != null) Cell { PlayerMenu(it, ink, !full) } }
+                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) { Cell { lyrics() }; Cell { queue() }; if (it != null) Cell { PlayerMenu(it, ink, !full) } }
             }
         }
         PlayBar(PlayerModel.duration, { st.look.ink }, Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp).padding(bottom = ((if (plan.row) 75 else 131) + foot).dp))

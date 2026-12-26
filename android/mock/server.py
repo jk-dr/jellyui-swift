@@ -36,6 +36,7 @@ SWITCHES = {
     "imageLatency": 0,     # ms added to every picture
     "slowFind": 0,         # seconds the library search takes to answer
     "down": False,         # every connection is dropped without an answer (as if the server were gone)
+    "mix": True,           # songs can join (/Monarth/Mix); off: a server that doesn't know it
     "audioBps": 0,         # most bytes a second for songs, 0: no limit
     "videoBps": 0,         # the same for films
     "noLength": False,     # songs come with no Content-Length and no ranges (as a converted song does)
@@ -74,6 +75,7 @@ class State:
         self.lib = data.Library()
         self.uploads = {}
         self.pictures = OrderedDict()
+        self.mixes = set()  # pairs of songs asked about once already
         self.pictureBytes = 0
         self.jobs = {}        # on-demand films: tmdb -> start time
         self.online = {}      # id -> song the library lacks
@@ -1218,6 +1220,27 @@ def _(h, i):
 @on("/Monarth/Art/(.+)\\.png", open_=True)
 def _(h, k):
     h.picture("art" + k, k, 1000, 1000, "")
+
+
+@on("/Monarth/Mix/Clip/([\\w-]+)\\.flac")
+def _(h, k):
+    h.file(k + ".flac", "audio/flac")
+
+
+@on("/Monarth/Mix/{}/{}")
+def _(h, a, b):
+    """how two songs join: pending the first time, then the plan make_mix.py wrote beside their files"""
+    if not S.sw["mix"]:
+        raise Bad(404)
+    fa, fb = (re.sub(r"\\D", "", ((S.lib.items.get(x) or {}).get("_file") or "").split(".")[0]) for x in (a, b))
+    path = os.path.join(ARGS.media or "/none", "mix-%s-%s.json" % (fa, fb))
+    if not os.path.isfile(path):
+        return h.ok({"v": 1, "status": "none"})
+    if (a, b) not in S.mixes:
+        S.mixes.add((a, b))
+        return h.ok({"v": 1, "status": "pending", "retryIn": 2})
+    with open(path) as f:
+        return h.ok(json.load(f))
 
 
 @on("/Monarth/Preview/(\\d+)\\.mp3", open_=True)

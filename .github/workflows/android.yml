@@ -111,12 +111,22 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: media
-          key: media-${{ hashFiles('android/mock/make_media.sh') }}
+          key: media-${{ hashFiles('android/mock/make_media.sh', 'android/mock/make_mix.py') }}
       - name: Make the test songs and films
         if: steps.pick.outputs.tests != '' && steps.media.outputs.cache-hit != 'true'
         run: |
           command -v ffmpeg || { sudo apt-get update -q; sudo apt-get install -yq --no-install-recommends ffmpeg; }
           bash android/mock/make_media.sh "$PWD/media"
+      # "[media]" in the commit message: the songs and their joins can be fetched, for trying them on a Mac
+      - name: Keep the test songs
+        if: steps.pick.outputs.tests != '' && contains(github.event.head_commit.message, '[media]') && startsWith(matrix.group, 'full-art')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: media
+          path: |
+            media/song-*
+            media/mix-*
+          retention-days: 7
 
       - name: Emulator (cached)
         if: steps.pick.outputs.tests != ''

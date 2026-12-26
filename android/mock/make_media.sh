@@ -21,6 +21,9 @@ for i in $(seq 0 9); do
   ff -f lavfi -i "$(notes $((220 + i * 30)) 5 12)" -ac 2 -c:a libmp3lame -b:a 96k "$out/short-$(printf %02d "$i").mp3"
 done
 
+# songs that run into one another (server.py: /Monarth/Mix)
+python3 -I "$(dirname "$0")/make_mix.py" "$out"
+
 # the film: 3 minutes, a key picture every 2 s, two sound tracks
 ff -f lavfi -i "testsrc2=size=854x480:rate=25:duration=180" -f lavfi -i "$(notes 220 7 180)" -f lavfi -i "$(notes 330 4 180)" \
   -map 0:v -map 1:a -map 2:a -c:v libx264 -preset veryfast -crf 30 -profile:v main -pix_fmt yuv420p -g 50 -keyint_min 50 -sc_threshold 0 \
