@@ -406,25 +406,74 @@ struct NowPlaying: View {
     }
 
     /// both songs' lyrics while one runs into the other
-    private struct Duo { let blend: PlayerModel.Blend, a: [LyricLine], b: [LyricLine] }
+    private struct Duo { let blend: PlayerModel.Blend, a: [LyricLine]?, b: [LyricLine]? }
     @State private var duo: Duo?
+    /// both are up: from the moment the second one's words can be heard
+    @State private var together = false
     /// the columns of lyrics up: one, or in a join both songs' (`side` 1 the one ending, 2 the one coming in)
     private struct Column: Identifiable { let id: String, song: String?, lines: [LyricLine], side: Int, ink: Ink? }
+    @ViewBuilder private func column(_ c: Column, song: String?, showLyrics: Bool, grabbed: CGFloat) -> some View {
+        // two songs run into one another: the first one's lines shrink and move to the right half, and the next one's come up as
+        // small in the left, each as bright as its voice is loud. Once it is over the second one's grow to their usual size
+        let split: Bool = c.side != 0 && qp <= 0.5
+        let small: CGFloat = split ? Self.half : 1
+        let right: CGFloat = split && c.side == 1 ? UIScreen.main.bounds.width / 2 - 12 : 0
+        LyricsView(lines: c.lines, player: pm, song: c.song, unseen: qp > 1.98 || grabbed > 0.98, topInset: -12, bottomInset: UIScreen.main.bounds.height * 0.4,
+                   anchor: qp > 0.5 ? 0.25 : 0.4)
+            .modifier(MixFade(side: c.side, lines: c.lines, hidden: qp > 0.5 && c.song != song))
+            .scaleEffect(small, anchor: Self.lineStart)
+            .offset(x: right)
+            .animation(.timingCurve(0.5, 0, 0.2, 1, duration: 0.9), value: split)
+            .allowsHitTesting(c.song == song)
+            .environment(\.ink, c.ink ?? look.ink)
+            .transaction(value: showLyrics) { $0.animation = nil } // it fades in at its place, it doesn't scroll there
+            // (and a fresh one on coming back to the app) a new song gets a new column: it starts at its own first line, with no glide from the last song's place
+            // the last song's lines stay, still, and fade out as the new ones come up: taken away at once, the column
+            // was empty for the moment the new one needed to find its place
+            .transition(.asymmetric(insertion: pm.smoothChange ? .opacity.animation(.easeIn(duration: 0.22)) : .identity, removal: .opacity.animation(.easeOut(duration: 0.22))))
+    }
+    private func corner(_ it: Item, y: CGFloat, up: CGFloat) -> some View {
+        SongMenu(it: it, player: true) { Icon(name: "moreV", size: 22, color: look.ink.color()).frame(width: 44, height: 44).contentShape(Rectangle()) }
+            .padding(.top, y).padding(.trailing, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+            .offset(y: -up)
+            .opacity(Double(max(0, min(1, 2 - qp))))
+            .allowsHitTesting(qp < 1.2)
+            .zIndex(4)
+    }
+    /// the size of the lines when two songs' stand side by side, and the point they shrink to: the sung line's start
+    private static let half: CGFloat = (UIScreen.main.bounds.width / 2 - 24) / (UIScreen.main.bounds.width - 36)
+    private static let lineStart = UnitPoint(x: 18 / UIScreen.main.bounds.width, y: 0.4)
     private var columns: [Column] {
         if let d = duo, d.blend == pm.blend, showsLyrics {
-            return [(d.blend.a, d.a, 1), (d.blend.b, d.b, 2)].map { s, l, side in
-                Column(id: "\(s.id)|\(woke)", song: s.id, lines: l, side: side, ink: Pic.square(s, 160).flatMap { CoverInk.cached($0)?.ink })
+            let both = d.a != nil && d.b != nil
+            return [(d.blend.a, d.a, 1), (d.blend.b, d.b, 2)].compactMap { s, l, side in
+                guard let l, !both || together || side == 1 else { return nil } // (the first one stays as it is until the next one sings)
+                return Column(id: "\(s.id)|\(woke)", song: s.id, lines: l, side: both && together ? side : 0, ink: Pic.square(s, 160).flatMap { CoverInk.cached($0)?.ink })
             }
         }
         return lines.isEmpty ? [] : [Column(id: "\(lyricsFor ?? "")|\(woke)", song: lyricsFor, lines: lines, side: 0, ink: nil)]
     }
     private func pairUp() {
-        guard let b = pm.blend, b.a.id != b.b.id else { duo = nil; return }
+        guard let b = pm.blend, b.a.id != b.b.id, !b.join.quick else { duo = nil; return }
         func known(_ s: Item) -> [LyricLine]? {
             guard let l = LyricsMemo.map[s.id] ?? LyricsStore.savedLines(s), l.contains(where: { $0.t != nil }) else { return nil }
             LyricsMemo.map[s.id] = l; return l
         }
-        duo = known(b.a).flatMap { a in known(b.b).map { Duo(blend: b, a: a, b: $0) } }
+        // (both songs' lines only when both are sung while they run together; when one of them is, that one's alone; neither: as after any song)
+        guard let x = known(b.a), let y = known(b.b) else { duo = nil; return }
+        let one = b.join.sings(MixJoin.sung(x), second: false), two = b.join.sings(MixJoin.sung(y), second: true)
+        duo = one || two ? Duo(blend: b, a: one ? x : nil, b: two ? y : nil) : nil
+        together = false
+        guard one, two else { return }
+        let sung = MixJoin.sung(y)
+        Task {
+            while duo?.blend.key == b.key, pm.blend?.key == b.key {
+                if pm.blendGlow(sung, second: true) > 0 { together = true; return }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                await Front.wait()
+            }
+        }
     }
     /// the covers of the two songs, whose colours run into one another
     private var pair: CoverPair? { pm.blend.flatMap { x in Pic.square(x.a, 160).flatMap { a in Pic.square(x.b, 160).map { CoverPair(a: a, b: $0) } } } }
@@ -456,23 +505,7 @@ struct NowPlaying: View {
             // the lyrics column: 76 under the safe area, 222 above the bottom; the sung line rests in its middle
             ZStack { if showLyrics || lyricsUp || (grab != nil && canLyrics) {
                 ZStack {
-                    if early { ForEach(columns) { c in
-                        // two songs run into one another: the first one's lines go to the upper half and the next one's come up in the
-                        // lower, each as bright as it is loud. Once it is over the second one's take their usual place
-                        let split = c.side != 0 && qp <= 0.5
-                        LyricsView(lines: c.lines, player: pm, song: c.song, unseen: qp > 1.98 || v > 0.98, topInset: -12, bottomInset: UIScreen.main.bounds.height * 0.4,
-                                   anchor: qp > 0.5 ? 0.25 : (split ? (c.side == 1 ? 0.17 : 0.1) : 0.4), glide: qp > 0.5 ? 0.27 : 0.9, upper: split && c.side == 1, lower: split && c.side == 2)
-                            .modifier(MixFade(side: c.side, hidden: qp > 0.5 && c.song != it?.id))
-                            .offset(y: split && c.side == 2 ? (H - top - 76 - 222 - bottom) * 0.5 : 0)
-                            .animation(.timingCurve(0.5, 0, 0.2, 1, duration: 0.9), value: split)
-                            .allowsHitTesting(c.song == it?.id)
-                            .environment(\.ink, c.ink ?? ink)
-                            .transaction(value: showLyrics) { $0.animation = nil } // it fades in at its place, it doesn't scroll there
-                            // (and a fresh one on coming back to the app) a new song gets a new column: it starts at its own first line, with no glide from the last song's place
-                            // the last song's lines stay, still, and fade out as the new ones come up: taken away at once, the column
-                            // was empty for the moment the new one needed to find its place
-                            .transition(.asymmetric(insertion: pm.smoothChange ? .opacity.animation(.easeIn(duration: 0.22)) : .identity, removal: .opacity.animation(.easeOut(duration: 0.22))))
-                    } }
+                    if early { ForEach(columns) { column($0, song: it?.id, showLyrics: showLyrics, grabbed: v) } }
                     if loading && lines.isEmpty {
                         // centred in the lyrics column, in the lyrics' own type, with a light sweeping across it
                         ShimmerText(text: "Loading lyrics", font: .lato(30), color: ink.color())
@@ -632,12 +665,9 @@ struct NowPlaying: View {
                 .environment(\.still, qp < 0.1)
                 .allowsHitTesting(qp > 0.5)
 
-            // with no queue: a faint bar and its name at the very bottom, under the controls. A tap or a pull up opens the queue
+            // with no queue: a faint bar at the very bottom, under the controls. A tap or a pull up opens the queue
             Button { press { setQ(1) } } label: {
-                VStack(spacing: 5) {
-                    Capsule().fill(look.ink.color().opacity(0.35)).frame(width: 40, height: 4)
-                    Text("Queue").font(.q(12)).heavy(0.8).foregroundStyle(look.ink.color().opacity(0.6))
-                }
+                Capsule().fill(look.ink.color().opacity(0.35)).frame(width: 40, height: 4)
                 .frame(width: 140, height: 34).contentShape(Rectangle())
             }
             .buttonStyle(PressStyle())
@@ -649,15 +679,8 @@ struct NowPlaying: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             .zIndex(4)
 
-            // AirPlay: the top right corner, level with the small cover (Android's Chromecast button stands in the same place)
-            AirPlayButton(ink: look.ink)
-                .frame(width: 44, height: 44)
-                .padding(.top, top + 14).padding(.trailing, 12)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                .offset(y: -up)
-                .opacity(Double(max(0, min(1, 2 - qp))))
-                .allowsHitTesting(qp < 1.2)
-                .zIndex(4)
+            // the song's menu: the top right corner, level with the small cover (favourites are in it)
+            if let it { corner(it, y: top + 14, up: up) }
 
             // the full queue's close button: on top of everything, sliding in from the right once the queue is full
             let fullQ = qp > 1.5
@@ -1021,8 +1044,8 @@ struct NowPlaying: View {
                     }.buttonStyle(.plain).opacity(noLyrics ? 0.3 : 1).accessibilityLabel("Lyrics") }
                     // opens the small queue (a swipe up from there opens the full one); closes the queue when it is open
                     fs("queueAdd", qp > 0.5 ? "Close queue" : "Open queue") { qFromButton = false; setQ(qp > 0.5 ? 0 : 1) }
-                    // (favourites are in the menu)
-                    if let it { cell { SongMenu(it: it, player: true) { Icon(name: "moreV", size: 22, color: ink.color()).frame(width: 46, height: 46) } } }
+                    // where it plays (Android's Chromecast button stands in the same place)
+                    cell { AirPlayButton(ink: ink).frame(width: 46, height: 46) }
                 }
                 .frame(width: 288) // a little further apart than the three above
             }
@@ -1145,15 +1168,26 @@ struct EdgeFades: View {
     }
 }
 
-/// In a join: how bright a song's lyrics are, by how much of it is heard. (Its own small view: the lines aren't gone through again each time.)
+/// In a join: how bright a song's lyrics are, by how much its voice is heard; gone while nobody sings in it. (Its own small view: the
+/// lines aren't gone through again each time.)
 private struct MixFade: ViewModifier {
-    let side: Int, hidden: Bool
-    @Environment(PlayerModel.self) private var pm
-    @State private var k = 0.0
+    let side: Int, lines: [LyricLine], hidden: Bool
+    @State private var k: Double?
     func body(content: Content) -> some View {
-        content.opacity(side == 0 ? 1 : pow(side == 1 ? 1 - k : k, 0.6))
+        content.opacity(side == 0 ? 1 : k ?? (side == 1 ? 1 : 0)).animation(.easeInOut(duration: 0.5), value: side == 0)
             .opacity(hidden ? 0 : 1).animation(.easeInOut(duration: 0.4), value: hidden)
-            .followsMix(side != 0, words: true) { k = $0 }
+            .task(id: side) {
+                guard side != 0 else { k = nil; return }
+                let sung = MixJoin.sung(lines)
+                var at = k ?? (side == 1 ? 1 : 0)
+                while !Task.isCancelled {
+                    // (over half a second or so, however suddenly a voice comes or goes)
+                    at += (PlayerModel.shared.blendGlow(sung, second: side == 2) - at) * 0.4
+                    if abs(at - (k ?? -1)) > 0.002 { withAnimation(.linear(duration: 0.2)) { k = at } }
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                    await Front.wait()
+                }
+            }
     }
 }
 
@@ -1174,12 +1208,12 @@ private struct MixEdges: View {
 
 private extension View {
     /// five times a second while a join is under way: how much of the second song is heard, glided to
-    func followsMix(_ on: Bool, words: Bool = false, _ set: @escaping (Double) -> Void) -> some View {
+    func followsMix(_ on: Bool, _ set: @escaping (Double) -> Void) -> some View {
         task(id: on) {
             guard on else { return }
-            set(PlayerModel.shared.blendShare(words: words))
+            set(PlayerModel.shared.blendShare())
             while !Task.isCancelled {
-                withAnimation(.linear(duration: 0.2)) { set(PlayerModel.shared.blendShare(0.2, words: words)) }
+                withAnimation(.linear(duration: 0.2)) { set(PlayerModel.shared.blendShare(0.2)) }
                 try? await Task.sleep(nanoseconds: 200_000_000)
                 await Front.wait()
             }
@@ -1239,7 +1273,7 @@ private struct BarDot: View {
     @Environment(\.accessibilityReduceMotion) private var still
     @State private var dim = false
     var body: some View {
-        Circle().fill(ink.solid).frame(width: 14, height: 14).scaleEffect(dim ? 1.3 : 1).opacity(dim ? 0.75 : 1)
+        Circle().fill(ink.solid).frame(width: 14, height: 14).scaleEffect(dim ? 1.1 : 1).opacity(dim ? 0.75 : 1)
             .id(Away.shared.on).transition(.identity)
             .onChange(of: flashing && !still && !Away.shared.on, initial: true) { _, on in
                 if on { withAnimation(.easeInOut(duration: 0.5).repeatForever(autoreverses: true)) { dim = true } }
