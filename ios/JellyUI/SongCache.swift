@@ -324,6 +324,19 @@ final class SongCache {
         DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: w)
     }
 
+    private var renewed = Set<String>()
+    /// The saved copy isn't the file the server has now: fetched again (once a launch), and the old copy plays until it is in.
+    /// False: not now.
+    func renew(_ id: String) -> Bool {
+        let s = Settings.shared
+        lock.lock()
+        guard s.songCache, onWifi || !s.songCacheWifi, manifest[id] != nil, !busy.contains(id), !bad.contains(id), renewed.insert(id).inserted else { lock.unlock(); return false }
+        running += 1
+        lock.unlock()
+        download(id)
+        return true
+    }
+
     private func pump() {
         let s = Settings.shared
         lock.lock()

@@ -71,6 +71,7 @@ enum Tour {
                 case "pause": player.pause()
                 case "play": player.play()
                 case "next": player.nextSong()
+                case "full": player.showFull = true
                 case "drop": player.clearUpcoming()
                 default: if a.1.hasPrefix("seek=") { player.seek(to: Double(a.1.dropFirst(5)) ?? 0) }
                 }

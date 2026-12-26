@@ -55,6 +55,10 @@ final class PlayerModel {
     @ObservationIgnored private var mixOut: AVAudioMix?
     /// the end of a song left through a join: counts as heard once the next is shown
     @ObservationIgnored private var restHeard = 0.0
+    /// a song whose saved copy isn't the server's file: fetched again once it isn't the one playing
+    @ObservationIgnored private var staleSong: String?
+    /// two songs are running into one another right now (the full screen says so)
+    private(set) var mixing = false
     /// the AVPlayerItem of the song playing now, and the next song's, already queued behind it
     @ObservationIgnored private var currentAV: AVPlayerItem?
     @ObservationIgnored private var prepared: (id: String, item: AVPlayerItem)?
@@ -831,6 +835,7 @@ final class PlayerModel {
 
     private func findMix(_ a: Item, _ b: Item, _ pair: String) async {
         func alive() -> Bool { !Task.isCancelled && mixPair == pair && current?.id == a.id }
+        if let s = staleSong, s != a.id { staleSong = nil; _ = SongCache.shared.renew(s) }
         func wait(_ s: Double) async -> Bool { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)); return alive() }
         while now < 5 || !isPlaying { guard await wait(1) else { return } }
         var join: MixJoin?
@@ -847,8 +852,13 @@ final class PlayerModel {
         guard let j = join, j.outA - now > 6, let clip = await Mixes.file(j, wifiOnly: Settings.shared.songCacheWifi), alive() else { return }
         while SongCache.shared.cached(b.id) == nil { guard j.outA - now > 6, await wait(2) else { return } }
         // the join was made from these very files
-        guard let fb = SongCache.shared.cached(b.id), Mixes.size(fb) == j.sizeB else { DebugLog.log("mix", "the next song's saved copy is another file"); return }
-        if let fa = SongCache.shared.cached(a.id), Mixes.size(fa) != j.sizeA { DebugLog.log("mix", "this song's saved copy is another file"); return }
+        if let f = SongCache.shared.cached(b.id), Mixes.size(f) != j.sizeB {
+            DebugLog.log("mix", "the next song's saved copy is another file")
+            guard SongCache.shared.renew(b.id) else { return }
+            while SongCache.shared.cached(b.id).map(Mixes.size) != j.sizeB { guard j.outA - now > 6, await wait(1) else { return } }
+        }
+        guard let fb = SongCache.shared.cached(b.id) else { return }
+        if let fa = SongCache.shared.cached(a.id), Mixes.size(fa) != j.sizeA { DebugLog.log("mix", "this song's saved copy is another file"); staleSong = a.id; return }
         if let r = riding, j.outA < r.join.inB + 1 { return }
         // a stream that was skipped in no longer knows its place exactly
         guard realign == nil, let av = currentAV, let m = await Mix(a: a.id, b: b, join: j, clip: clip, file: fb), alive(), currentAV === av else { return }
@@ -861,11 +871,22 @@ final class PlayerModel {
         mix = m
         m.prerolled = await m.player.preroll(atRate: 1)
         DebugLog.log("mix", "ready: joins at \(Int(j.outA)) s")
+        // the server takes a while over a pair it hasn't joined before: the one after this is asked for already
+        guard queue.indices.contains(index + 2), alive() else { return }
+        let c = queue[index + 2]
+        guard !isOnline(c), c.id != b.id, !Self.albumOrder(b, c) else { return }
+        for _ in 0..<8 {
+            guard let p = await Mixes.ask(b.id, c.id), alive() else { return }
+            if p.status == "pending" { guard await wait(min(60, max(2, p.retryIn ?? 10))) else { return }; continue }
+            if let k = MixJoin(p) { _ = await Mixes.file(k, wifiOnly: Settings.shared.songCacheWifi) }
+            return
+        }
     }
 
     /// Looked at twice a second: the join's player is set to start at its moment, and the screen moves to the second song at its.
     private func mixTick() {
         if let r = riding, !r.shown, r.item.currentTime().seconds >= r.join.switchAt { showSecond(r) }
+        if mixing, (riding.map { $0.item.currentTime().seconds >= $0.join.joinB } ?? true) { mixing = false }
         guard let m = mix, let av = currentAV else { return }
         guard current?.id == m.a, next?.id == m.b.id else { dropMix(); return }
         let out = spot(m.join.outA), left = out - av.currentTime().seconds
@@ -909,6 +930,7 @@ final class PlayerModel {
         dropMix()
         if let r = riding { for x in r.marks { r.player.removeTimeObserver(x) }; r.marks = [] }
         riding = nil
+        if mixing { mixing = false }
     }
 
     /// The join's player is the one heard: it is the player from here on. The first song has been left, and counts as heard to its end.
@@ -923,6 +945,7 @@ final class PlayerModel {
         player.pause(); player.removeAllItems()
         player = m.player
         riding = m
+        mixing = true
         prepared = nil
         currentAV = m.item
         hook()
