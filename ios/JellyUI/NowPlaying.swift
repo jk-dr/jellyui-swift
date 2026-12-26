@@ -475,6 +475,7 @@ struct NowPlaying: View {
             LyricsMemo.map[s.id] = l; return l
         }
         guard let x = known(b.a), let y = known(b.b) else { duo = nil; return }
+        pm.course = (b.key, b.join.course(MixJoin.sung(x), MixJoin.sung(y)))
         duo = Duo(blend: b, a: x, b: y)
     }
     /// the covers of the two songs, whose colours run into one another
@@ -790,17 +791,6 @@ struct NowPlaying: View {
             cur = c
         }
         .onChange(of: pm.blend, initial: true) { _, _ in pairUp() }
-        .task(id: duo?.blend.key) {
-            guard let d = duo else { return }
-            let a = MixJoin.sung(d.a), b = MixJoin.sung(d.b), s = MixSweep.shared
-            // (over half a second or so, however suddenly a voice comes or goes)
-            while !Task.isCancelled, pm.blend == d.blend {
-                let w = s.words + (pm.blendWords(a, b) - s.words) * 0.35
-                if abs(w - s.words) > 0.002 { withAnimation(.linear(duration: 0.2)) { s.words = w } }
-                try? await Task.sleep(nanoseconds: 200_000_000)
-                await Front.wait()
-            }
-        }
         .task(id: "\(it?.id ?? "")|\(Net.shared.online)") { await loadSong(it) }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             var t = Transaction(); t.disablesAnimations = true
@@ -1191,8 +1181,8 @@ private struct LoopFade: ViewModifier {
     }
 }
 
-/// In a join: what is the first song's (`part` 1) goes and what is the second's (2) comes, by how much of each is heard. 0: always there, 3: never.
-/// `text`: one is nearly gone before the other comes, so they can be read.
+/// In a join: what is the first song's (`part` 1) goes and what is the second's (2) comes. 0: always there, 3: never.
+/// `text`: fades over the same time as the cover, the old one going a little ahead of the new one, so they can be read.
 private struct MixPart: ViewModifier {
     let part: Int
     var text = false
@@ -1203,7 +1193,7 @@ private struct MixPart: ViewModifier {
 private struct MixFade: ViewModifier {
     let side: Int, hidden: Bool
     func body(content: Content) -> some View {
-        let w = side == 0 ? 0 : MixSweep.shared.words
+        let w = side == 0 ? 0 : MixSweep.shared.k
         content.opacity(side == 0 ? 1 : side == 2 ? w : 1 - w).animation(.easeInOut(duration: 0.5), value: side == 0)
             .opacity(hidden ? 0 : 1).animation(.easeInOut(duration: 0.4), value: hidden)
     }
@@ -1220,12 +1210,12 @@ private struct MixEdges: View {
                 return AnyView(EdgeFades(look: CoverLook(ink: look.ink, top: mix(a.top, b.top, k), bottom: mix(a.bottom, b.bottom, k))))
             }
             return AnyView(EdgeFades(look: look))
-        }.followsMix(on) { MixSweep.shared.k = MixJoin.eased($0) }
+        }.followsMix(on) { MixSweep.shared.k = $0 }
     }
 }
 
 private extension View {
-    /// five times a second while a join is under way: how much of the second song is heard, glided to
+    /// five times a second while a join is under way: how much of the screen is the second song's, glided to
     func followsMix(_ on: Bool, _ set: @escaping (Double) -> Void) -> some View {
         task(id: on) {
             guard on else { return }

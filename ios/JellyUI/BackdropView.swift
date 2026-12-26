@@ -36,16 +36,14 @@ enum CoverColours {
 /// The covers of two songs that run into one another. `quick`: they change over at once, so the colours just turn into the other's.
 struct CoverPair: Equatable { let a: URL, b: URL; var quick = false }
 
-/// In a join the second song has a background of its own, which fades in over the first one's and its words: how far it has come, 0 to 1.
+/// In a join the lyrics, the name, the cover and the background go over to the second song's together: how far they have come, 0 to 1.
 @MainActor @Observable final class MixSweep {
     static let shared = MixSweep()
     var k = 0.0
     static func part(_ k: Double, new: Bool, text: Bool) -> Double {
         guard text else { return new ? k : 1 - k }
-        return MixJoin.eased(min(1, max(0, new ? (k - 0.46) / 0.3 : (0.54 - k) / 0.3)))
+        return min(1, max(0, new ? (k - 0.35) / 0.65 : (0.65 - k) / 0.65)) // (starts and ends with the cover)
     }
-    /// how much of the lyrics shown are the second song's (the rest are the first one's)
-    var words = 0.0
 }
 /// the second song's background
 struct SweepMask: View { var body: some View { Color.black.opacity(MixSweep.shared.k) } }

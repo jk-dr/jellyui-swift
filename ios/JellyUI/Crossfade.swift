@@ -61,13 +61,29 @@ struct MixJoin {
             return a...max(a, ws.map { $0.e ?? $0.t + 0.25 }.max() ?? l.e ?? min(next ?? .infinity, t + 4))
         }
     }
-    /// How much of the lyrics shown at `t` are the second song's, 0 to 1 (the rest are the first one's, so there is never a gap): by how
-    /// much is heard of each while both are sung, the one that is sung when only one is, and the second one's when neither is.
-    func words(_ a: [ClosedRange<Double>], _ b: [ClosedRange<Double>], _ t: Double) -> Double {
-        if let l = loop, t >= l.clip { return 1 } // (a bar goes round: the next song's are up already)
-        let one = glow(a, second: false, t), two = glow(b, second: true, t), k = Self.eased(slowShare(t))
-        let x = (1 - k) * one, y = k * two + 1 - max(one, two)
-        return x + y > 0 ? y / (x + y) : 1
+    /// How the screen goes over from the first song to the second, all of it together: lyrics, name, cover and background. By how much is
+    /// heard of each while both are sung; it stays with the first while only that one is sung (a pause of up to three seconds is part of
+    /// it), and goes to the second when the first is done, or a bar of it goes round. It never turns back, takes at least two and a half
+    /// seconds (a scratch is over sooner), and is complete when the join is. `a`, `b`: when each is sung (`a` empty: not known).
+    func course(_ a: [ClosedRange<Double>], _ b: [ClosedRange<Double>]) -> MixCourse {
+        let from = min(heard.from, loop?.clip ?? .infinity), to = max(heard.to, from + 0.1), step = 0.05, n = Int(((to - from) / step).rounded(.up))
+        let w = max(1, Int(min(quick && loop == nil ? 0.6 : 2.5, (to - from) / 2) / step)), ahead = Int(3 / step)
+        let ts = (0...n).map { from + Double($0) * step }
+        let ones = ts.map { glow(a, second: false, $0) }, twos = ts.map { glow(b, second: true, $0) }
+        var far = 0.0
+        let raw = ts.indices.map { i -> Double in
+            let k = Self.eased(slowShare(ts[i]))
+            if i >= n - w { far = 1 }
+            else if let l = loop, ts[i] >= l.clip { far = 1 }
+            else if a.isEmpty { far = max(far, k) }
+            else {
+                let one = ones[i...min(n, i + ahead)].max() ?? 0, two = twos[i], x = (1 - k) * one, y = k * two + 1 - max(one, two)
+                far = max(far, x + y > 0 ? y / (x + y) : 1)
+            }
+            return far
+        }
+        var sum = 0.0
+        return MixCourse(from: from, step: step, v: raw.indices.map { i in if i > 0 { sum += raw[i] - (i > w ? raw[i - w] : 0) }; return min(1, max(0, sum / Double(w))) })
     }
     /// the course of the fade: slowly at first and at the end
     static func eased(_ k: Double) -> Double { k * k * (3 - 2 * k) }
@@ -156,6 +172,17 @@ struct MixJoin {
     func words(second t: Double) -> Double { second(map.count > 1 ? max(t, map[0].clip) : t) }
     /// where the clip and what follows it is when the second song is at `s` (after the join)
     func item(_ s: Double) -> Double { s - inB + joinB }
+}
+
+/// How much of the screen is the second song's as the clip plays, 0 to 1.
+struct MixCourse {
+    let from: Double, step: Double, v: [Double]
+    func at(_ t: Double) -> Double {
+        let x = (t - from) / step
+        if x <= 0 { return 0 }
+        let i = Int(x)
+        return i + 1 < v.count ? v[i] + (v[i + 1] - v[i]) * (x - Double(i)) : 1
+    }
 }
 
 /// Asks for plans and keeps their clips.

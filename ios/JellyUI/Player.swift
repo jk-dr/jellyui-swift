@@ -74,17 +74,15 @@ final class PlayerModel {
     struct LoopFade: Equatable { let song: String, over: Double }
     private(set) var loopFade: LoopFade?
     @ObservationIgnored private var blends: Blend?
-    /// how much of what is heard (`d` seconds from now) is the second song's, 0 to 1
+    /// how the screen goes over in the join under way (nil: when its songs are sung isn't known)
+    @ObservationIgnored var course: (key: String, way: MixCourse)?
+    /// how much of the screen (`d` seconds from now) is the second song's, 0 to 1
     func blendShare(_ d: Double = 0) -> Double {
-        guard blend != nil, let r = riding else { return 1 }
+        guard let x = blend, let r = riding else { return 1 }
         let t = r.item.currentTime().seconds
-        return t.isFinite ? r.join.slowShare(t + d) : 0
-    }
-    /// how much of the lyrics shown are the second song's
-    func blendWords(_ a: [ClosedRange<Double>], _ b: [ClosedRange<Double>]) -> Double {
-        guard blend != nil, let r = riding else { return 1 }
-        let t = r.item.currentTime().seconds
-        return t.isFinite ? r.join.words(a, b, t) : 0
+        guard t.isFinite else { return 0 }
+        if let c = course, c.key == x.key { return c.way.at(t + d) }
+        return MixJoin.eased(r.join.slowShare(t + d))
     }
     /// the place in either song of the join under way, `d` seconds from now
     func blendPlace(_ song: String?, _ d: Double) -> Double? {
@@ -1091,7 +1089,7 @@ final class PlayerModel {
             if loopFade == nil, !r.shown, let a = current { loopFade = LoopFade(song: a.id, over: max(0.4, r.join.switchAt - t - 0.2)) }
         } else if loopFade != nil { loopFade = nil }
         if on, !mixing { mixing = true } else if !on, mixing { mixing = false }
-        if both, blend == nil { MixSweep.shared.k = MixJoin.eased(blends == nil ? 0 : riding?.join.slowShare(t) ?? 0); MixSweep.shared.words = 0; blend = blends } else if !both, blend != nil { blend = nil }
+        if both, blend == nil { MixSweep.shared.k = MixJoin.eased(blends == nil ? 0 : riding?.join.slowShare(t) ?? 0); blend = blends } else if !both, blend != nil { blend = nil }
         if !on, mixTail != nil { mixTail = nil }
     }
 
