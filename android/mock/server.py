@@ -1447,8 +1447,20 @@ def _(h, i):
 @on("/Monarth/PlaylistCover/{}", "POST")
 def _(h, i):
     i = the_list(i)
-    S.looks[i] = int((h.json({}) or {}).get("look", 0)) % 12
-    h.ok({"look": S.looks[i], "default": True})
+    if i not in S.uploads:
+        S.looks[i] = int((h.json({}) or {}).get("look", 0)) % 12
+    h.ok({"look": S.looks.get(i, 0), "default": i in S.looks})
+
+
+@on("/Monarth/PlaylistCover/{}/Image", "POST")
+def _(h, i):
+    i = the_list(i)
+    if h.body[:3] != b"\xff\xd8\xff":
+        raise Bad(415)
+    S.uploads[i] = h.body
+    S.looks.pop(i, None)
+    item(i)["ImageTags"] = dict(item(i)["ImageTags"], Primary="up%d" % int(time.time() * 1000))
+    h.ok({"look": 0, "default": False})
 
 
 @on("/Playlists/{}/Users/{}")

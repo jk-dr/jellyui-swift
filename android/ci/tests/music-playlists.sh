@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Playlists: a new one made with songs put in, taken off and dragged; then renamed, looked at and deleted.
 . "$(dirname "$0")/../lib.sh"
+. "$(dirname "$0")/../player.sh"
 fresh
 launch music
 wait_request /JellyUI/ShortScores
@@ -47,6 +48,15 @@ b = [e["body"] for e in json.load(sys.stdin) if e["body"] and "Ids" in e["body"]
 assert b and b[-1]["Name"] == "Road trip" and len(b[-1]["Ids"]) == 4, b
 print("made with", len(b[-1]["Ids"]), "songs")' || fail "the server was not given the playlist"
 for _ in $(seq 8); do [ -z "$(at_text "Road trip")" ] || break; swipe 200 850 900 850 200; sleep 2; done
+# held on the main page: its menu
+read -r x y < <(at_text "Road trip" | head -1)
+adb shell input swipe "$x" "$((y - 150))" "$x" "$((y - 150))" 900; sleep 1.5
+shot held
+for w in Play Shuffle "Add to queue" "Edit playlist" "Delete playlist"; do [ -n "$(at_text "$w")" ] || fail "no $w in the held playlist's menu"; done
+tap_text Shuffle
+wait_said Playing "." 20
+sleep 1
+shot shuffled
 tap_text "Road trip"
 sleep 3
 shot page

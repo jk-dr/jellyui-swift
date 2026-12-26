@@ -219,6 +219,12 @@ internal object EditApi {
     }
     suspend fun save(id: String, o: JsonObject) { send("/Items/$id", body = o.toString().toRequestBody("application/json".toMediaType())) }
     suspend fun upload(id: String, jpeg: ByteArray) { send("/Items/$id/Images/Primary", body = Base64.getEncoder().encode(jpeg).toRequestBody("image/jpeg".toMediaType())) }
+    /** A playlist's picture, by whoever may edit the playlist. (Jellyfin itself takes pictures from administrators only: Monarth's own way
+     *  first, Jellyfin's where the server doesn't have it) */
+    suspend fun uploadPlaylist(id: String, jpeg: ByteArray) {
+        try { send("/Monarth/PlaylistCover/$id/Image", body = jpeg.toRequestBody("image/jpeg".toMediaType())) }
+        catch (e: ApiError) { if (e.status == 404 || e.status == 405) upload(id, jpeg) else throw e }
+    }
     suspend fun use(id: String, picture: String) { send("/Items/$id/RemoteImages/Download", mapOf("type" to "Primary", "imageUrl" to picture), ByteArray(0).toRequestBody(null)) }
     suspend fun pictures(id: String): List<FoundPicture> = parseJson(send("/Items/$id/RemoteImages", mapOf("type" to "Primary", "limit" to 40)))["Images"].list.mapNotNull { i ->
         val u = i["Url"].str?.takeIf { it.startsWith("http") } ?: return@mapNotNull null

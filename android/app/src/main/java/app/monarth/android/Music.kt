@@ -30,6 +30,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -109,6 +110,17 @@ object PlaylistCache {
     fun reset() { at = 0; load() }
     /** those songs can be put on: all but the app's own Favourites, which follows the hearts */
     val addable: List<Item> get() = list.filter { !isFavouritesList(it) }
+}
+
+/** Which playlists this account may change, asked once each as their tiles come up, so a held one's menu has its items at once. */
+object PlaylistRights {
+    private val may = mutableStateMapOf<String, Boolean>()
+    private fun key(it: Item) = Api.uid + it.id
+    fun can(it: Item) = may[key(it)] == true
+    suspend fun ask(it: Item) {
+        if (it.id == "favourites" || it.id.startsWith("mix-") || isFavouritesList(it) || !Net.online || can(it)) return
+        val k = key(it); if (Playlists.canEdit(it.id)) may[k] = true
+    }
 }
 
 /** The items that put songs on a playlist, or on a new one. `back`: this list took the place of another menu. */
@@ -305,6 +317,38 @@ private fun MoreButton(it: Item, size: Dp, color: Color, open: Boolean, takeOff:
     SongMenu(it, open, { set(false) }, takeOff = takeOff)
 }
 
+/** What holding a playlist offers, wherever its tile is. Its songs are fetched when something is chosen, not when the menu opens. */
+@Composable
+private fun PlaylistMenu(it: Item, open: Boolean, close: () -> Unit) {
+    var lists by remember { mutableStateOf(false) }
+    LaunchedEffect(open) { if (open) { lists = false; PlaylistCache.load() } }
+    fun with(use: (List<Item>) -> Unit) {
+        close()
+        App.main {
+            val s = if (it.id == "favourites") Api.favouriteSongs() else if (Net.online) attempt { Api.playlistSongs(it.id) } else withContext(Dispatchers.IO) { KeptPlaylists.songs(it.id) }
+            if (s == null) Toast.say("Couldn't load ${it.title}") else if (s.isEmpty()) Toast.say("No songs in ${it.title}") else use(s)
+        }
+    }
+    Menu(open, close) {
+        if (lists) {
+            MenuItem("Back", Ic.back) { lists = false }
+            MenuItem("New playlist…", Ic.plus) { with { s -> PlaylistEditor.target = PlaylistTarget(songs = s) } }
+            for (p in PlaylistCache.addable) if (p.id != it.id) MenuItem(p.title, Ic.playlist) { with { s -> Playlists.put(p, s.map { it.id }) } }
+            return@Menu
+        }
+        MenuItem("Play", Ic.play) { with { s -> PlayerModel.play(s, 0) } }
+        MenuItem("Shuffle", Ic.shuffle) { with { s -> PlayerModel.shuffle(s) } }
+        MenuItem("Add to queue", Ic.queueAdd) { with { s -> PlayerModel.addToQueue(s); Toast.say("Added to queue") } }
+        if (Net.online) {
+            MenuItem("Add to playlist", Ic.playlist) { lists = true }
+            if (PlaylistRights.can(it)) {
+                MenuItem("Edit playlist", Ic.edit) { close(); PlaylistEditor.target = PlaylistTarget(it) }
+                MenuItem("Delete playlist", Ic.trash, danger = true) { close(); Confirm.ask(Playlists.delete(it)) }
+            }
+        }
+    }
+}
+
 /** The last tile of the playlists: makes a new one. */
 @Composable
 private fun CreateTile(size: Dp = 150.dp) = Column(Modifier.named("Create playlist").tap { PlaylistEditor.target = PlaylistTarget() }.width(size)) {
@@ -322,10 +366,14 @@ fun MusicTile(it: Item, size: Dp = 150.dp, modifier: Modifier = Modifier) {
     val box = remember(it.id) { ZoomBox(if (artist) size.value / 2 else 12f) }
     // with no connection a playlist opens when songs of it are on the phone (read off the main thread: it is in its saved copy)
     val kept = if (it.type != "Playlist") false else produceState(false, it.id, Net.online) { value = !Net.online && withContext(Dispatchers.IO) { Local.has(it.route) } }.value
-    Column(modifier.offline { kept || !fav && Local.has(it) }.tap { Nav.open(it.route, it.title, img, box) }.width(size), horizontalAlignment = if (artist) Alignment.CenterHorizontally else Alignment.Start) {
+    val list = it.type == "Playlist"
+    var menu by remember { mutableStateOf(false) }
+    if (list) LaunchedEffect(it.id, Net.online) { PlaylistRights.ask(it) }
+    Column(modifier.offline { kept || !fav && Local.has(it) }.tap(long = if (list) ({ menu = true }) else null) { Nav.open(it.route, it.title, img, box) }.width(size), horizontalAlignment = if (artist) Alignment.CenterHorizontally else Alignment.Start) {
         Box(Modifier.size(size).zoomBox(box).clip(RoundedCornerShape(if (artist) size / 2 else 12.dp)).background(if (fav) hex(0x5C2231) else Surface), Alignment.Center) {
             if (fav) Icon("heart", size.value * 0.42f, hex(0xFF8597)) else if (img != null) Pic_(img, Modifier.fillMaxSize(), 0.dp) else Icon("music", size.value * 0.34f, hex(0x2C2C30))
         }
+        if (list) PlaylistMenu(it, menu) { menu = false }
         TileWords(it.title, sub, artist)
     }
 }

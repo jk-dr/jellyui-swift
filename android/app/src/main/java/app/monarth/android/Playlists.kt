@@ -193,6 +193,8 @@ private class PlaylistModel(val target: PlaylistTarget) {
     /** the gradient of the cover it gets by itself; `byItself`: an old one that has that cover */
     var look by mutableStateOf((0 until 12).random())
     var byItself by mutableStateOf(false)
+    /** the server takes a picture from whoever may edit the playlist */
+    var ownPictures by mutableStateOf(false)
 
     private val clean get() = name.trim()
     private val moved get() = rows.map { it.key } != was.map { it.key }
@@ -204,7 +206,7 @@ private class PlaylistModel(val target: PlaylistTarget) {
         error = ""
         if (old == null) { rows += target.songs.map { PlaylistRow(it) }; ready = true; return }
         try {
-            MadeCover.ask(old.id)?.let { look = it.look; byItself = it.default }
+            MadeCover.ask(old.id)?.let { look = it.look; byItself = it.default; ownPictures = true }
             val s = Playlists.now(old.id); wasOpen = Playlists.isOpen(old.id); open = wasOpen ?: true
             rows.clear(); rows += s.map { PlaylistRow(it, it.playlistItemId) }; was = rows.toList(); ready = true
         } catch (e: Exception) { if (e is CancellationException) throw e; error = Playlists.why(e) }
@@ -224,7 +226,7 @@ private class PlaylistModel(val target: PlaylistTarget) {
                 if (b.isNotEmpty()) Api.request("/Playlists/$id", method = "POST", body = b)
                 if (old == null || moved) Playlists.apply(id, rows.toList(), was.mapNotNull { it.entry }.toSet())
             } else { pid = Playlists.make(clean, rows.map { it.song.id }, open); made = pid }
-            photo?.let { i -> EditApi.upload(pid, withContext(Dispatchers.Default) { ByteArrayOutputStream().also { i.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray() }) } ?: if (old == null) MadeCover.make(pid, look) else Unit
+            photo?.let { i -> EditApi.uploadPlaylist(pid, withContext(Dispatchers.Default) { ByteArrayOutputStream().also { i.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray() }) } ?: if (old == null || byItself && moved) MadeCover.make(pid, look) else Unit
             Playlists.changed(pid)
             Toast.say(if (old == null) "Playlist created" else "Playlist saved")
             return true
@@ -310,7 +312,7 @@ private fun PlaylistPage(m: PlaylistModel, c: SheetControl, namer: FocusRequeste
     LaunchedEffect(drag.key) { while (drag.key != null) { withFrameNanos { }; val by = drag.push(); if (by != 0f && list.scrollBy(by) != 0f) drag.settle() } }
     LazyColumn(Modifier.fillMaxSize().then(if (m.busy) Modifier.held() else Modifier).nestedScroll(c.scroll), list, PaddingValues(top = 6.dp, bottom = 40.dp + Insets.bottom)) {
         item("picture") {
-            // its own picture, or the cover made of its first songs. Only an administrator can put another picture on the server
+            // its own picture, or the cover made of its first songs. The + is for whoever may edit it, where the server allows that; else administrators
             val u = if (m.byItself) null else m.old?.let { Pic.poster(it, 540) }
             Box(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 16.dp), Alignment.Center) {
                 Box(Modifier.size(150.dp)) {
@@ -319,7 +321,7 @@ private fun PlaylistPage(m: PlaylistModel, c: SheetControl, namer: FocusRequeste
                         if (i != null) Image(remember(i) { i.asImageBitmap() }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                         else if (u != null) Pic_(u, Modifier.fillMaxSize(), 0.dp) else PlaylistCover(m.look, m.rows.map { it.song })
                     }
-                    if (admin) Box(Modifier.align(Alignment.TopEnd).offset(20.dp, (-20).dp).named(if (m.photo == null) "Choose picture" else "Don't use this picture").tap { if (m.photo == null) photos() else m.photo = null }.size(48.dp), Alignment.Center) {
+                    if (admin || m.old == null || m.ownPictures) Box(Modifier.align(Alignment.TopEnd).offset(20.dp, (-20).dp).named(if (m.photo == null) "Choose picture" else "Don't use this picture").tap { if (m.photo == null) photos() else m.photo = null }.size(48.dp), Alignment.Center) {
                         Box(Modifier.size(40.dp).background(Bg, CircleShape).padding(3.dp).background(Pink, CircleShape), Alignment.Center) { Sym(if (m.photo == null) Ic.plus else Ic.close, 16, Bg) }
                     }
                 }
