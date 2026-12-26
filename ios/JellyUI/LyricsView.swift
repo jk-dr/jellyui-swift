@@ -332,7 +332,7 @@ private struct LyricRow: View, Equatable {
         VStack(alignment: .leading, spacing: 0) {
             if line.brk {
                 if active {
-                    TimelineView(.animation(minimumInterval: Power.shared.low ? 1.0 / 30.0 : nil, paused: !playing)) { _ in
+                    TimelineView(.animation(minimumInterval: Power.shared.low ? 1.0 / 30.0 : nil, paused: Away.shared.on || !playing)) { _ in
                         Dots(ink: ink, line: line, t: player.ahead, size: size)
                     }
                     .modifier(FadeIn())
@@ -411,7 +411,7 @@ private struct Sung<Content: View>: View {
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: Power.shared.low ? 1.0 / 30.0 : nil, paused: !playing || !moving)) { _ in
+        TimelineView(.animation(minimumInterval: Power.shared.low ? 1.0 / 30.0 : nil, paused: Away.shared.on || !playing || !moving)) { _ in
             content(player.ahead)
         }
         .task(id: playing) {

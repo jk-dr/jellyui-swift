@@ -156,7 +156,7 @@ private struct PrepRing: View {
     let waiting: Bool
     var body: some View {
         ZStack {
-            TimelineView(.animation(paused: !waiting)) { t in
+            TimelineView(.animation(paused: Away.shared.on || !waiting)) { t in
                 let s = t.date.timeIntervalSinceReferenceDate
                 let pulse = waiting ? 0.75 + 0.25 * (0.5 + 0.5 * sin(s * 2 * .pi / 1.8)) : 1
                 ZStack {
@@ -191,7 +191,7 @@ private struct PrepRow: View {
                     if cur {
                         Circle().trim(from: 0, to: 0.25).stroke(PrepInk.blue, lineWidth: 2)
                             .rotationEffect(.degrees(spin ? 360 : 0))
-                            .onAppear { withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) { spin = true } }
+                            .endless(.linear(duration: 0.9).repeatForever(autoreverses: false)) { spin = $0 }
                     }
                 }
             }
@@ -874,7 +874,7 @@ struct Stage: View {
 
     @ViewBuilder private func subtitles(bottom: CGFloat) -> some View {
         if !cues.isEmpty {
-            TimelineView(.periodic(from: .now, by: 0.15)) { _ in
+            TimelineView(.animation(minimumInterval: 0.15, paused: Away.shared.on)) { _ in
                 let text = VTT.at(cues, now - settings.subOffset).map { $0.text }.joined(separator: "\n")
                 if !text.isEmpty {
                     Text(text).font(.system(size: CGFloat(settings.subSize), weight: settings.subBold ? .heavy : .semibold)).foregroundStyle(.white).multilineTextAlignment(.center)
@@ -1358,7 +1358,7 @@ struct VideoSeek: View {
         VStack(spacing: 0) {
             GeometryReader { g in
                 let w = g.size.width
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !active && live == nil)) { _ in
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: Away.shared.on || !active && live == nil)) { _ in
                     let cur = live.map { $0 * duration } ?? pos()
                     let thick: CGFloat = live == nil ? 5 : 9 // fattens under a finger
                     let f = duration > 0 ? max(0, min(1, cur / duration)) : 0
@@ -1399,7 +1399,7 @@ struct VideoSeek: View {
             // the stills around here are ready before a finger lands
             .onChange(of: held) { _, h in if let h { trick?.want(h) } }
             .onChange(of: active) { _, on in if on { trick?.want(pos()) } }
-            TimelineView(.animation(minimumInterval: 0.5, paused: !active && live == nil)) { _ in
+            TimelineView(.animation(minimumInterval: 0.5, paused: Away.shared.on || !active && live == nil)) { _ in
                 let cur = live.map { $0 * duration } ?? pos()
                 HStack {
                     Text(formatTime(min(cur, duration > 0 ? duration : cur))).font(.q(13)).foregroundStyle(Color(hex: 0xd4d4d4)).monospacedDigit()

@@ -30,6 +30,7 @@ struct JellyUIApp: App {
                 if p == .background { LiveSocket.shared.stop() }
             }
             .task { if session.isSignedIn { LiveSocket.shared.start() } }
+            .transaction { if Front.away { $0.animation = nil; $0.disablesAnimations = true } } // (out of sight nothing moves to its place)
             .preferredColorScheme(.dark)
             .tint(Color.pink)
             .background(Color.bg.ignoresSafeArea())
