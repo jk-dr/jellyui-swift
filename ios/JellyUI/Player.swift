@@ -59,8 +59,10 @@ final class PlayerModel {
     @ObservationIgnored private var staleSong: String?
     /// two songs are running into one another right now (the full screen says so)
     private(set) var mixing = false
-    /// where the song on the screen runs into the next one (or, just after, where it came out of the one before)
+    /// where the song on the screen runs into the next one
     private(set) var mixMark: MixMark?
+    /// and, while it still comes out of the one before, up to where
+    private(set) var mixTail: MixMark?
     /// the AVPlayerItem of the song playing now, and the next song's, already queued behind it
     @ObservationIgnored private var currentAV: AVPlayerItem?
     @ObservationIgnored private var prepared: (id: String, item: AVPlayerItem)?
@@ -899,7 +901,7 @@ final class PlayerModel {
     /// Looked at twice a second: the join's player is set to start at its moment, and the screen moves to the second song at its.
     private func mixTick() {
         if let r = riding, !r.shown, r.item.currentTime().seconds >= r.join.switchAt { showSecond(r) }
-        if mixing, (riding.map { $0.item.currentTime().seconds >= $0.join.joinB } ?? true) { mixing = false; if mixMark?.tail == true { mixMark = nil } }
+        if mixing, (riding.map { $0.item.currentTime().seconds >= $0.join.joinB } ?? true) { mixing = false; mixTail = nil }
         guard let m = mix, let av = currentAV else { return }
         guard current?.id == m.a, next?.id == m.b.id else { dropMix(); return }
         let out = spot(m.join.outA), left = out - av.currentTime().seconds
@@ -944,7 +946,7 @@ final class PlayerModel {
         dropMix()
         if let r = riding { for x in r.marks { r.player.removeTimeObserver(x) }; r.marks = [] }
         riding = nil
-        if mixing { mixing = false }
+        if mixing { mixing = false; mixTail = nil }
     }
 
     /// The join's player is the one heard: it is the player from here on. The first song has been left, and counts as heard to its end.
@@ -975,7 +977,7 @@ final class PlayerModel {
         sampleHeard()
         heard = min(heardDur, heard + restHeard); restHeard = 0
         takeOn(m.b, m.item, mixed: true)
-        mixMark = MixMark(id: m.b.id, from: m.join.second(m.join.switchAt), to: m.join.inB, tail: true)
+        mixTail = MixMark(id: m.b.id, from: m.join.second(0), to: m.join.inB, tail: true)
         position = now
         heard = max(0, now) // what sounded before it was shown isn't a part skipped
         updateNowPlayingPosition()
