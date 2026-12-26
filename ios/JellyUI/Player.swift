@@ -50,6 +50,7 @@ final class PlayerModel {
     @ObservationIgnored private var mix: Mix?
     @ObservationIgnored private var riding: Mix?
     @ObservationIgnored private var mixTask: Task<Void, Never>?
+    @ObservationIgnored private var aheadTask: Task<Void, Never>?
     @ObservationIgnored private var mixPair: String?
     /// joins already worked out, the last few: going back in a song, or to the one before, has its join again at once
     private struct FoundMix { let pair: String, join: MixJoin, clip: URL, a: Int64, b: Int64 }
@@ -853,6 +854,7 @@ final class PlayerModel {
             await self?.findMix(a, b, pair)
             if let self, !Task.isCancelled, self.mixPair == pair, self.mix == nil, self.mixMark != nil { self.mixMark = nil } // none after all
         }
+        aheadTask = Task { @MainActor [weak self] in await self?.mixAhead(a, b, pair) }
     }
 
     /// neighbouring tracks of an album, in its order: they stay as they were made
@@ -895,15 +897,22 @@ final class PlayerModel {
         m.prerolled = await m.player.preroll(atRate: 1)
         DebugLog.log("mix", "ready: joins at \(Int(j.outA)) s\(clip.pathExtension == "m4a" ? ", small clip" : "")")
         mixMark = MixMark(id: a.id, from: j.outA, to: j.lastA, tail: false)
-        // the server takes a while over a pair it hasn't joined before: the one after this is asked for already
-        guard queue.indices.contains(index + 2), alive() else { return }
+    }
+
+    /// The server takes a while over a pair it hasn't joined before: the pair after this one is asked for from the start, not once this
+    /// one is ready (a pair that took the whole song then made the next one late too, and so on for good).
+    private func mixAhead(_ a: Item, _ b: Item, _ pair: String) async {
+        func wait(_ s: Double) async -> Bool { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)); return !Task.isCancelled && mixPair == pair }
+        // (just before this pair is: the server takes the newest question first)
+        while now < 3.5 || !isPlaying { guard await wait(1) else { return } }
+        guard queue.indices.contains(index + 2) else { return }
         let c = queue[index + 2]
         guard !isOnline(c), c.id != b.id, !Self.albumOrder(b, c) else { return }
-        for _ in 0..<8 {
-            guard let p = await Mixes.ask(b.id, c.id), alive() else { return }
-            if p.status == "pending" { guard await wait(min(60, max(2, p.retryIn ?? 10))) else { return }; continue }
-            if let k = MixJoin(p) { _ = await Mixes.file(k, wifiOnly: Settings.shared.songCacheWifi) }
-            return
+        for _ in 0..<60 {
+            let p = await Mixes.ask(b.id, c.id)
+            guard !Task.isCancelled, mixPair == pair, Mixes.supported else { return }
+            if let p, p.status != "pending" { if let k = MixJoin(p) { _ = await Mixes.file(k, wifiOnly: Settings.shared.songCacheWifi) }; return }
+            guard await wait(min(60, max(9, p?.retryIn ?? 15))) else { return }
         }
     }
 
@@ -912,13 +921,14 @@ final class PlayerModel {
         while now < 5 || !isPlaying { guard await wait(1) else { return nil } }
         var join: MixJoin?
         while join == nil {
-            guard let p = await Mixes.ask(a.id, b.id), alive() else { return nil }
-            DebugLog.log("mix", "server: \(p.status)")
-            if p.status == "pending" {
-                guard duration - now > 30, await wait(min(60, max(2, p.retryIn ?? 10))) else { return nil }
+            let p = await Mixes.ask(a.id, b.id)
+            guard alive(), Mixes.supported else { return nil }
+            DebugLog.log("mix", "server: \(p?.status ?? "no answer")")
+            guard let p, p.status != "pending" else { // (no answer: asked again too, it used to be given up for this song)
+                guard duration - now > 30, await wait(min(20, max(2, p?.retryIn ?? 10))) else { return nil }
                 continue
             }
-            guard let j = MixJoin(p) else { return nil }
+            guard let j = MixJoin(p) else { if p.status == "ready" { DebugLog.log("mix", "a plan that can't be played: length \(p.clipLen ?? -1), out \(p.outA ?? -1), join \(p.joinB ?? -1), in \(p.inB ?? -1), switch \(p.switchAt ?? -1)") }; return nil }
             join = j
         }
         guard var j = join, j.outA - now > 6, let clip = await Mixes.file(j, wifiOnly: Settings.shared.songCacheWifi), alive() else { return nil }
@@ -988,7 +998,7 @@ final class PlayerModel {
     private func miss(_ m: Mix) { DebugLog.log("mix", "not in time: the song plays on"); let p = mixPair; dropMix(); mixPair = p }
 
     private func dropMix() {
-        mixTask?.cancel(); mixTask = nil
+        mixTask?.cancel(); mixTask = nil; aheadTask?.cancel(); aheadTask = nil
         mixPair = nil
         if mixMark != nil { mixMark = nil }
         if let m = mix { if m.faded { if let r = riding { r.fade(at: nil) } else { currentAV?.audioMix = nil } }; m.close() }
@@ -1008,7 +1018,7 @@ final class PlayerModel {
         sampleHeard()
         restHeard = max(0, heardDur - now)
         if let r = riding { for x in r.marks { r.player.removeTimeObserver(x) }; r.marks = [] }
-        mixTask?.cancel(); mixTask = nil; mix = nil; mixOut = nil; mixPair = nil
+        mixTask?.cancel(); mixTask = nil; aheadTask?.cancel(); aheadTask = nil; mix = nil; mixOut = nil; mixPair = nil
         if let o = timeObserver { player.removeTimeObserver(o) }
         rateObserver = nil
         player.pause(); player.removeAllItems()
