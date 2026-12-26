@@ -778,10 +778,12 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier) {
     val thumb = animateFloatAsState(if (drag != null) 1.25f else 1f, tween(120), label = "thumb")
     val digits = TextStyle(color = ink().color(), fontSize = 11.sp, fontFeatureSettings = "tnum")
     // the part of the bar where the songs run into one another is a little brighter, with a soft light running through it
-    val glow = animateFloatAsState(if (PlayerModel.mixMark?.id == PlayerModel.current?.id && PlayerModel.mixMark != null) 1f else 0f, tween(600), label = "glow")
+    fun marks() = listOfNotNull(PlayerModel.mixTail, PlayerModel.mixMark).filter { it.id == PlayerModel.current?.id }
+    val glow = animateFloatAsState(if (marks().isEmpty()) 0f else 1f, tween(600), label = "glow")
     val beam = remember { mutableStateOf(-1f) }
-    LaunchedEffect(PlayerModel.mixMark, playing) { // (twenty steps a second are plenty for so small a light, which is there for most of a song)
-        if (playing && PlayerModel.mixMark != null) while (true) { beam.value = (android.os.SystemClock.uptimeMillis() % 2200) / 2200f; delay(50) } else beam.value = -1f
+    val marked = marks().isNotEmpty()
+    LaunchedEffect(marked, playing) { // (twenty steps a second are plenty for so small a light, which is there for most of a song)
+        if (playing && marked) while (true) { beam.value = (android.os.SystemClock.uptimeMillis() % 2200) / 2200f; delay(50) } else beam.value = -1f
     }
     // while two songs run into one another: its name over the bar
     val mix = animateFloatAsState(if (PlayerModel.mixing) 1f else 0f, tween(600), label = "mix")
@@ -813,17 +815,19 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier) {
             }.drawBehind {
                 val h = 6.dp.toPx(); val y = (size.height - h) / 2; val r = CornerRadius(h / 2); val x = size.width * f(); val i = ink()
                 drawRoundRect(i.color(0.3), Offset(0f, y), Size(size.width, h), r)
-                val m = PlayerModel.mixMark?.takeIf { it.id == PlayerModel.current?.id && len.value > 0 }
                 fun fill(a: Float, from: Float, to: Float) { if (x > 0 && to > from) clipRect(from, 0f, to, size.height) { drawRoundRect(i.color(a.toDouble()), Offset(0f, y), Size(x, h), CornerRadius(min(h, x) / 2, h / 2)) } }
-                if (m == null) fill(1f, 0f, size.width) else {
+                // (at least wide enough to be seen, and a mix that is ending ends where it does)
+                val g = glow.value; var done = 0f
+                for (m in if (len.value > 0) marks() else emptyList()) {
                     val a = size.width * (m.from / len.value).coerceIn(0.0, 1.0).toFloat(); val b = size.width * (m.to / len.value).coerceIn(0.0, 1.0).toFloat()
-                    val l = max(12.dp.toPx(), b - a); val s = ((a + b - l) / 2).coerceIn(0f, max(0f, size.width - l)); val g = glow.value
+                    val l = min(size.width, max(12.dp.toPx(), b - a)); val s = (if (m.tail) b - l else (a + b - l) / 2).coerceIn(0f, size.width - l)
                     // (what has been played is lighter there, so the light shows on it too)
-                    fill(1f, 0f, s); fill(1f - 0.45f * g, s, s + l); fill(1f, s + l, size.width)
+                    fill(1f, done, s); fill(1f - 0.45f * g, max(s, done), s + l); done = max(done, s + l)
                     drawRoundRect(i.color(0.22 * g), Offset(s, y), Size(l, h), r)
                     if (beam.value >= 0) { val w = max(14.dp.toPx(), l * 0.6f); val at = s - w + (l + 1.8f * w) * beam.value
                         drawRoundRect(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(i.color(0.0), i.color(0.8 * g), i.color(0.0)), at, at + w), Offset(s, y), Size(l, h), r) }
                 }
+                fill(1f, done, size.width)
                 drawCircle(i.solid, kotlin.math.round(7.dp.toPx()) * thumb.value, Offset(kotlin.math.round(x), size.height / 2)) // (whole pixels, or its edges seem to pulse)
             })
         Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp).layout { m, c -> val p = m.measure(c); val up = 6.dp.roundToPx(); layout(p.width, p.height - up) { p.place(0, -up) } }) {
