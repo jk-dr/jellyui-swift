@@ -322,8 +322,9 @@ private struct LyricRow: View, Equatable {
     var dimmed = false // paused: every row at 7 %, faded in and out
     var soft = false // out of focus (the web's blur of the lines not being sung)
     var tick = 0 // changes on a seek while paused, so the sung row redraws at the new place
-    var snap = false // a seek: every row takes its new look at once (no fades, no grow, no blur easing)
+    var snap = false // a seek to somewhere else: every row takes its new look quickly, together (no slow fades one after another)
     var onTap: (CGFloat) -> Void = { _ in }
+    static let quick = Animation.easeOut(duration: 0.3)
     static let blurIn = Animation.easeInOut(duration: 0.7).delay(0.84)
 
     static func == (a: LyricRow, b: LyricRow) -> Bool {
@@ -355,14 +356,14 @@ private struct LyricRow: View, Equatable {
         // the line that becomes current takes its full colour at once (a fade made the words hard to follow); the others ease
         .opacity(line.brk ? (active ? (dimmed ? 0.07 : 1) : 0) : (dimmed ? 0.07 : level))
         // smooth, never sudden: the line coming in brightens quickly (so it can be followed), the others ease over 0.7 s
-        .animation(active || snap ? nil : .easeInOut(duration: 0.7), value: level)
+        .animation(snap ? Self.quick : (active ? nil : .easeInOut(duration: 0.7)), value: level)
         .animation(.easeInOut(duration: 0.4), value: dimmed)
         // out of focus: sharp at once when it comes into focus; going out, it first finishes shrinking (0.8 s), then blurs over 0.7 s
         .blur(radius: soft ? size * 0.1 : 0)
-        .animation(snap ? nil : (soft ? Self.blurIn : .easeOut(duration: 0.25)), value: soft)
+        .animation(snap ? Self.quick : (soft ? Self.blurIn : .easeOut(duration: 0.25)), value: soft)
         .scaleEffect(active && !line.brk ? 1.08 : 1, anchor: .leading)
         // growing: done in 0.5 s, so the line is at full size (it turns current 0.65 s ahead) before its first word is sung; shrinking keeps the slow 0.8 s
-        .animation(snap ? nil : (active ? .timingCurve(0.25, 0.1, 0.25, 1, duration: 0.5) : .timingCurve(0.45, 0.05, 0.15, 1, duration: 0.8)), value: active)
+        .animation(active ? .timingCurve(0.25, 0.1, 0.25, 1, duration: 0.5) : (snap ? Self.quick : .timingCurve(0.45, 0.05, 0.15, 1, duration: 0.8)), value: active)
         .contentShape(Rectangle())
         .onTapGesture { p in onTap(p.y) }
     }
@@ -553,8 +554,9 @@ struct LyricsView: View {
         let idx = clock.idx
         let synced = lines.contains { $0.t != nil }
         let playing = time.isPlaying
-        // a seek: rows ahead go dark and rows behind lit at once, as if the song had always been there
-        let snap = clock.jumped || Date().timeIntervalSince(seekedAt) < 1.0
+        // a seek to somewhere else: rows ahead go dark and rows behind lit together, quickly. (Only then: the song reaching its next
+        // line just after a seek, or a seek to the next line, changes as always)
+        let snap = clock.jumped
         // the soft top: off while the first line is in focus, so close under the title it is whole; it comes in as that line blurs
         let first = lines.firstIndex { !$0.brk } ?? 0
         let past = synced && idx > first && clock.fill != first
@@ -638,11 +640,11 @@ struct LyricsView: View {
                     return
                 }
                 guard new >= 0 else { return }
-                // just opened, just after a seek, or further on than the next lines (back from the background): straight there (no glide).
+                // just opened, or further on than the next lines (a seek, back from the background): straight there (no glide).
                 // Opened: only while the lines are being put at their place; the song then moving on to its next line glides as always
                 // (coming back to the app opens them afresh, and a line changing in that moment jumped)
                 let opening = Date().timeIntervalSince(openedAt) < 0.8 && (!placed || old < 0 || new > old + 1)
-                if Date().timeIntervalSince(seekedAt) < 1.0 || opening || new > old + 3 || atTop {
+                if opening || new > old + 3 || atTop {
                     var t = Transaction(); t.disablesAnimations = true
                     withTransaction(t) { proxy.scrollTo(new, anchor: UnitPoint(x: 0.5, y: anchor)) }
                     return
@@ -657,7 +659,7 @@ struct LyricsView: View {
             .mask {
                 LyricsFade(top: past || byHand)
                     // with the first line's own blur (LyricRow); by hand at once, so no line runs over the title
-                    .animation(byHand ? .easeOut(duration: 0.25) : (snap && clock.filled != first ? nil : (past ? LyricRow.blurIn : .easeOut(duration: 0.25))), value: past || byHand)
+                    .animation(byHand ? .easeOut(duration: 0.25) : (snap && clock.filled != first ? LyricRow.quick : (past ? LyricRow.blurIn : .easeOut(duration: 0.25))), value: past || byHand)
             }
             .opacity(placed ? 1 : 0)
             .onAppear {
