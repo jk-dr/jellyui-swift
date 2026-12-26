@@ -17,6 +17,11 @@ final class SongTime {
     init(_ song: String?, _ player: PlayerModel) { self.song = song; self.player = player; last = player.now }
     private var on: Bool { song == nil || player.current?.id == song }
     var now: Double { if on { last = player.now }; return last }
+    private var lastAhead: Double?
+    /// the place the words are shown for: a moment ahead of what is heard
+    var ahead: Double { if on { lastAhead = player.ahead(Lyr.ahead) }; return lastAhead ?? last + Lyr.ahead }
+    /// two songs run into one another: the time can jump back without anyone skipping
+    var mixing: Bool { on && player.mixing }
     var isPlaying: Bool { on && player.isPlaying }
     /// (lines left behind keep their brightness: they are not dimmed as paused ones are)
     var dimmed: Bool { on && !player.isPlaying }
@@ -58,7 +63,7 @@ final class LyricsClock {
     /// Updates the sung row and the scroll target; returns how long to sleep before the next boundary.
     @discardableResult
     private func step(_ starts: [Double], _ sstarts: [Double], _ player: SongTime) -> Double {
-        let t = player.now + Lyr.ahead
+        let t = player.ahead
         var i = Lyr.indexAt(starts, t)
         // (over once the song has reached the line, or was moved somewhere else)
         if let p = pin, i >= p.i || (t < p.from - 0.3 && Date().timeIntervalSince(p.at) > 0.6) { pin = nil }
@@ -81,7 +86,7 @@ final class LyricsClock {
         let nextA = i + 1 < starts.count ? starts[i + 1] : .infinity
         let nextS = s + 1 < sstarts.count ? sstarts[s + 1] : .infinity
         let nextF = f >= 0 ? ends[f] : .infinity
-        return player.isPlaying ? min(0.25, max(0.008, min(nextA, nextS, nextF) - t)) : 0.25
+        return player.isPlaying ? min(player.mixing ? 0.04 : 0.25, max(0.008, min(nextA, nextS, nextF) - t)) : 0.25
     }
 
     func stop() { task?.cancel(); task = nil }
@@ -310,7 +315,7 @@ private struct LyricRow: View, Equatable {
             if line.brk {
                 if active {
                     TimelineView(.animation(minimumInterval: Power.shared.low ? 1.0 / 30.0 : nil, paused: !playing)) { _ in
-                        Dots(ink: ink, line: line, t: player.now + Lyr.ahead, size: size)
+                        Dots(ink: ink, line: line, t: player.ahead, size: size)
                     }
                     .modifier(FadeIn())
                 } else {
@@ -389,12 +394,12 @@ private struct Sung<Content: View>: View {
 
     var body: some View {
         TimelineView(.animation(minimumInterval: Power.shared.low ? 1.0 / 30.0 : nil, paused: !playing || !moving)) { _ in
-            content(player.now + Lyr.ahead)
+            content(player.ahead)
         }
         .task(id: playing) {
             guard playing else { return }
             while !Task.isCancelled {
-                let (m, wait) = look(player.now + Lyr.ahead)
+                let (m, wait) = look(player.ahead)
                 if m != moving { moving = m }
                 // looked at again within 0.15 s whatever happens: a seek can land anywhere
                 try? await Task.sleep(for: .seconds(max(0.01, min(0.15, wait))))
@@ -585,6 +590,11 @@ struct LyricsView: View {
             .onChange(of: clock.sidx) { old, new in
                 guard synced, Date() > hold else { return }
                 if browsing { browsing = false }
+                // a bar that repeats in a join: a line or two back, by a short glide
+                if new < old, new >= 0, old - new <= 4, time.mixing, Date().timeIntervalSince(seekedAt) > 1 {
+                    withAnimation(.timingCurve(0.45, 0.05, 0.15, 1, duration: 0.4)) { proxy.scrollTo(new, anchor: UnitPoint(x: 0.5, y: anchor)) }
+                    return
+                }
                 if new < old {
                     var t = Transaction(); t.disablesAnimations = true
                     withTransaction(t) { proxy.scrollTo(max(0, new), anchor: UnitPoint(x: 0.5, y: anchor)) }

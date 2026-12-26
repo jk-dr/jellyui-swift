@@ -815,6 +815,13 @@ final class PlayerModel {
         guard let r = riding else { return t }
         return r.shown ? r.join.second(t) : r.join.first(t)
     }
+    /// the place in the song `d` seconds from now. In a join that isn't `now` + d: the first song may repeat its last bar
+    func ahead(_ d: Double) -> Double {
+        guard let r = riding, seekTarget == nil, pendingStart == nil else { return now + d }
+        let t = player.currentTime().seconds
+        guard t.isFinite else { return now + d }
+        return place(r.shown ? t + d : min(t + d, r.join.switchAt - 0.001))
+    }
     /// where a place in the current song is in what plays
     private func spot(_ s: Double) -> Double { riding.map { $0.join.item(s) } ?? s }
 
@@ -857,9 +864,12 @@ final class PlayerModel {
         while SongCache.shared.cached(b.id) == nil { guard j.outA - now > 6, await wait(2) else { return } }
         // the join was made from these very files
         // (or from the same sound in another file)
+        // (the sound is always looked for: the phone's decoder can begin the same file a little elsewhere than the server's, and
+        // the song then stuttered where it met the clip)
         var laterA = 0.0, laterB = 0.0
-        if let f = SongCache.shared.cached(b.id), Mixes.size(f) != j.sizeB {
+        if let f = SongCache.shared.cached(b.id) {
             if let s = await Mixes.shift(clip, at: j.joinB + 0.2, in: f, place: j.inB + 0.2) { laterB = s }
+            else if Mixes.size(f) == j.sizeB { DebugLog.log("mix", "the clip's end isn't in the next song"); return }
             else {
             DebugLog.log("mix", "the next song's saved copy is another file \(b.id)")
             guard alive(), SongCache.shared.renew(b.id) else { return }
@@ -867,8 +877,12 @@ final class PlayerModel {
             }
         }
         guard let fb = SongCache.shared.cached(b.id) else { return }
-        if let fa = SongCache.shared.cached(a.id), Mixes.size(fa) != j.sizeA {
-            guard let s = await Mixes.shift(clip, at: 0.4, in: fa, place: j.outA + 0.4) else { DebugLog.log("mix", "this song's saved copy is another file \(a.id)"); staleSong = a.id; return }
+        if let fa = SongCache.shared.cached(a.id) {
+            guard let s = await Mixes.shift(clip, at: 0.4, in: fa, place: j.outA + 0.4) else {
+                if Mixes.size(fa) == j.sizeA { DebugLog.log("mix", "the clip's start isn't in this song") }
+                else { DebugLog.log("mix", "this song's saved copy is another file \(a.id)"); staleSong = a.id }
+                return
+            }
             laterA = s
         }
         if laterA != 0 || laterB != 0 { DebugLog.log("mix", String(format: "the copies run %.1f and %.1f ms later", laterA * 1000, laterB * 1000)); j = MixJoin(j, a: laterA, b: laterB) }
@@ -883,9 +897,13 @@ final class PlayerModel {
         while m.item.status == .unknown { guard await wait(0.1) else { return } }
         guard m.item.status == .readyToPlay, realign == nil, j.outA - now > 1 else { m.close(); return }
         mix = m
+        // told now, not just before the join: the phone prepares sound ahead (further while it is locked), and a fade set too late
+        // left both players sounding at once
+        m.faded = true
+        if let r = riding { r.fade(at: j.outA) } else { av.audioMix = mixOut }
         m.prerolled = await m.player.preroll(atRate: 1)
-        DebugLog.log("mix", "ready: joins at \(Int(j.outA)) s")
-        mixMark = MixMark(id: a.id, from: j.outA, to: j.outA + j.switchAt, tail: false)
+        DebugLog.log("mix", "ready: joins at \(Int(j.outA)) s\(clip.pathExtension == "m4a" ? ", small clip" : "")")
+        mixMark = MixMark(id: a.id, from: j.outA, to: j.lastA, tail: false)
         // the server takes a while over a pair it hasn't joined before: the one after this is asked for already
         guard queue.indices.contains(index + 2), alive() else { return }
         let c = queue[index + 2]
@@ -909,11 +927,13 @@ final class PlayerModel {
             if left < 0, left > -Mix.swap, abs(m.off(av, out) ?? 1) > 0.004 { miss(m) }
             return
         }
-        guard player.timeControlStatus == .playing, player.rate == 1, seekTarget == nil, pendingStart == nil, realign == nil else { return }
+        guard seekTarget == nil, pendingStart == nil else { return }
         if left < 0.3 { DebugLog.log("mix", "too late"); dropMix(); return }
+        guard player.timeControlStatus == .playing, player.rate == 1, realign == nil else { return }
         guard left < 3, m.prerolled, let clock = av.timebase else { return }
         m.armed = true
-        if let r = riding { r.fade(at: m.join.outA) } else { av.audioMix = mixOut }
+        let s = AVAudioSession.sharedInstance()
+        DebugLog.log("mix", "sound goes to \(s.currentRoute.outputs.first?.portType.rawValue ?? "?") at \(Int(s.sampleRate)), \(Int(s.outputLatency * 1000)) ms\(UIApplication.shared.applicationState == .background ? ", in the background" : "")")
         m.marks.append(m.player.addBoundaryTimeObserver(forTimes: [NSValue(time: Mix.t(0.2)), NSValue(time: Mix.t(Mix.swap + Mix.blend + 0.05))], queue: .main) { [weak self, weak m] in
             MainActor.assumeIsolated {
                 guard let self, let m, self.mix === m, m.armed else { return }
@@ -938,7 +958,7 @@ final class PlayerModel {
         mixTask?.cancel(); mixTask = nil
         mixPair = nil
         if mixMark != nil { mixMark = nil }
-        if let m = mix { if m.armed || m.wasArmed { if let r = riding { r.fade(at: nil) } else { currentAV?.audioMix = nil } }; m.close() }
+        if let m = mix { if m.faded { if let r = riding { r.fade(at: nil) } else { currentAV?.audioMix = nil } }; m.close() }
         mix = nil; mixOut = nil
     }
     /// what plays is an ordinary song again (or nothing)

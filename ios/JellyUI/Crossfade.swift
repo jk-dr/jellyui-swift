@@ -13,6 +13,11 @@ struct MixPlan: Decodable {
     var key: String?, clip: String?
     var clipLen: Double?, outA: Double?, joinB: Double?, inB: Double?, switchAt: Double?
     var map: [Point]?
+    /// where the first song is while the clip plays: [clip second, song second]
+    var mapA: [[Double]]?
+    /// a small copy of the clip for mobile data
+    var low: Low?
+    struct Low: Decodable { var clipBytes: Int64? }
     var sizeA: Int64?, sizeB: Int64?
 }
 
@@ -24,6 +29,9 @@ struct MixJoin {
     let key: String, clip: String
     let clipLen: Double, outA: Double, joinB: Double, inB: Double, switchAt: Double
     let map: [MixPlan.Point]
+    /// (the first song may run faster or slower, or repeat its last bar: its place then jumps back)
+    let mapA: [(clip: Double, at: Double)]
+    let small: Bool
     let sizeA: Int64, sizeB: Int64
 
     init?(_ p: MixPlan) {
@@ -32,6 +40,8 @@ struct MixJoin {
               outA > 1, inB >= 0, sw >= 1, sw <= joinB, joinB >= 1.5, len >= joinB + 0.5, len < 120 else { return nil }
         self.key = key; self.clip = clip; clipLen = len; self.outA = outA; self.joinB = joinB; self.inB = inB; switchAt = sw; sizeA = a; sizeB = b
         map = (p.map ?? []).filter { $0.second && $0.clip < joinB }.sorted { $0.clip < $1.clip } + [.init(clip: joinB, second: true, at: inB)]
+        mapA = (p.mapA ?? []).filter { $0.count == 2 && $0[0] >= 0 }.map { (clip: $0[0], at: $0[1]) }.sorted { $0.clip < $1.clip }
+        small = p.low != nil
     }
 
     /// the same join for copies of the songs that run `a` and `b` seconds later than the server's
@@ -39,10 +49,19 @@ struct MixJoin {
         key = j.key; clip = j.clip; clipLen = j.clipLen; joinB = j.joinB; switchAt = j.switchAt; sizeA = j.sizeA; sizeB = j.sizeB
         outA = j.outA + a; inB = j.inB + b
         map = j.map.map { .init(clip: $0.clip, second: true, at: $0.at + b) }
+        mapA = j.mapA.map { (clip: $0.clip, at: $0.at + a) }; small = j.small
     }
 
     /// the first song's place when the clip is at `t`
-    func first(_ t: Double) -> Double { outA + t }
+    func first(_ t: Double) -> Double {
+        guard let f = mapA.first, let l = mapA.last else { return outA + t }
+        if t <= f.clip { return f.at + t - f.clip }
+        if t >= l.clip { return l.at + t - l.clip }
+        let i = mapA.firstIndex { $0.clip > t } ?? mapA.count - 1, a = mapA[i - 1], b = mapA[i]
+        return a.at + (b.at - a.at) * (t - a.clip) / max(0.0001, b.clip - a.clip)
+    }
+    /// the furthest place of the first song that is heard
+    var lastA: Double { max(first(switchAt), mapA.filter { $0.clip <= switchAt }.map(\.at).max() ?? 0) }
     /// the second song's place then: straight lines between the points, normal speed outside them
     func second(_ t: Double) -> Double {
         guard let f = map.first, let l = map.last else { return inB + t - joinB }
@@ -69,12 +88,15 @@ enum Mixes {
 
     /// The clip on the phone. A key never changes what it stands for, so a clip is fetched once.
     static func file(_ j: MixJoin, wifiOnly: Bool) async -> URL? {
-        let fm = FileManager.default, f = dir.appendingPathComponent(j.key + ".flac")
-        if fm.fileExists(atPath: f.path) { try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: f.path); return f }
-        guard let u = Api.url(j.clip) else { return nil }
+        let fm = FileManager.default, full = dir.appendingPathComponent(j.key + ".flac"), little = dir.appendingPathComponent(j.key + ".m4a")
+        // on mobile data the small copy (a tenth of the size), unless the full one is here already
+        let small = j.small && !SongCache.shared.wifiNow
+        for f in small ? [full, little] : [full] where fm.fileExists(atPath: f.path) { try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: f.path); return f }
+        let f = small ? little : full
+        guard let u = Api.url(j.clip, small ? ["q": "low"] : [:]) else { return nil }
         var r = URLRequest(url: u)
         r.setValue(await Session.shared.authHeader(), forHTTPHeaderField: "Authorization")
-        if wifiOnly { r.allowsCellularAccess = false; r.allowsExpensiveNetworkAccess = false }
+        if wifiOnly, !small { r.allowsCellularAccess = false; r.allowsExpensiveNetworkAccess = false }
         guard let (tmp, resp) = try? await Api.session.download(for: r), (resp as? HTTPURLResponse)?.statusCode == 200, !Task.isCancelled else { return nil }
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         try? fm.moveItem(at: tmp, to: f)
@@ -105,7 +127,8 @@ enum Mixes {
             while i < n { let d = s[k + i] - c[i]; e += d * d; i += 2; if e >= best { break } }
             if e < best { best = e; off = k }
         }
-        return best * 2 < power * 0.02 ? Double(off - reach) / rate : nil
+        // (the small copy is a little further from the song than the full one)
+        return best * 2 < power * (clip.pathExtension == "m4a" ? 0.12 : 0.02) ? Double(off - reach) / rate : nil
     }
 
     /// `count` samples (left and right mixed) from a second on
@@ -143,7 +166,8 @@ enum Mixes {
     let item: AVPlayerItem
     let player = AVQueuePlayer()
     private let song: AVMutableCompositionTrack, clipTrack: AVMutableCompositionTrack
-    var prerolled = false, armed = false, wasArmed = false
+    /// `faded`: the first song is already told to fade out at the hand-over
+    var prerolled = false, armed = false, faded = false
     /// the second song is the one on the screen
     var shown = false
     var marks: [Any] = []
@@ -204,7 +228,7 @@ enum Mixes {
         for m in marks { player.removeTimeObserver(m) }; marks = []
         player.pause()
         if item.currentTime().seconds > 0 { player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) }
-        armed = false; wasArmed = true; prerolled = false
+        armed = false; prerolled = false
     }
 
     func close() { for m in marks { player.removeTimeObserver(m) }; marks = []; player.pause(); player.removeAllItems() }
