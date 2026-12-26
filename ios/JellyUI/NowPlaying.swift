@@ -602,7 +602,7 @@ struct NowPlaying: View {
             Button { press { setQ(1) } } label: {
                 VStack(spacing: 5) {
                     Capsule().fill(look.ink.color().opacity(0.35)).frame(width: 40, height: 4)
-                    Text("Queue").font(.q(12)).foregroundStyle(look.ink.color().opacity(0.6))
+                    Text("Queue").font(.q(12)).heavy(0.5).foregroundStyle(look.ink.color().opacity(0.6))
                 }
                 .frame(width: 140, height: 34).contentShape(Rectangle())
             }
@@ -1110,6 +1110,28 @@ struct EdgeFades: View {
     }
 }
 
+/// A light that runs from left to right through what is drawn, which is dimmed meanwhile.
+private struct Shimmer: ViewModifier {
+    let on: Bool
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    func body(content: Content) -> some View {
+        content.mask {
+            ZStack {
+                if on {
+                    TimelineView(.animation(minimumInterval: 1 / 30, paused: still)) { c in
+                        let p = still ? 0.5 : c.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.9) / 1.9 * 1.8 - 0.4
+                        LinearGradient(colors: [.white.opacity(0.4), .white, .white.opacity(0.4)], startPoint: UnitPoint(x: p - 0.28, y: 0.5), endPoint: UnitPoint(x: p + 0.28, y: 0.5))
+                    }
+                }
+                Color.white.opacity(on ? 0 : 1).animation(.easeInOut(duration: 0.6), value: on)
+            }
+            .padding(-12) // (the dot stands out at the bar's two ends)
+        }
+    }
+}
+private extension View { func shimmer(_ on: Bool) -> some View { modifier(Shimmer(on: on)) } }
+
 /// The web's bar: the time so far, the bar, the length of the song. It fills a frame at a time; dragging scrubs and the song seeks on release.
 struct PlayBar: View {
     let duration: Double
@@ -1127,6 +1149,13 @@ struct PlayBar: View {
             // the full screen: the bar across the whole width, the times under its two ends
             VStack(spacing: -6) {
                 bar
+                    .shimmer(pm.mixing)
+                    // while two songs run into one another: its name over the bar, a light running through both
+                    .overlay(alignment: .top) {
+                        Text("Crossfade").font(.q(13)).heavy(0.5).foregroundStyle(ink.color()).shimmer(pm.mixing)
+                            .opacity(pm.mixing ? 1 : 0).animation(.easeInOut(duration: 0.6), value: pm.mixing)
+                            .offset(y: -9).allowsHitTesting(false).accessibilityHidden(!pm.mixing)
+                    }
                 HStack { now; Spacer(minLength: 0); total }.padding(.horizontal, 6)
             }
         }
@@ -1153,7 +1182,9 @@ struct PlayBar: View {
                     ZStack(alignment: .leading) {
                         Capsule().fill(ink.color(0.3)).frame(height: 6)
                         Capsule().fill(ink.color()).frame(width: g.size.width * f, height: 6)
-                        Circle().fill(ink.solid).frame(width: 14.4, height: 14.4).scaleEffect(drag != nil ? 1.25 : 1).offset(x: g.size.width * f - 7.2)
+                        Circle().fill(ink.solid).frame(width: 14, height: 14).scaleEffect(drag != nil ? 1.25 : 1)
+                            // (whole pixels: between two, its edges are drawn softer and it seems to pulse)
+                            .offset(x: ((g.size.width * f - 7) * UIScreen.main.scale).rounded() / UIScreen.main.scale)
                     }.frame(height: compact ? 20 : 40)
                 }
                 .contentShape(Rectangle())
