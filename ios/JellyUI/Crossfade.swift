@@ -17,6 +17,8 @@ struct MixPlan: Decodable {
     var mapA: [[Double]]?
     /// a small copy of the clip for mobile data
     var low: Low?
+    /// the first song's bar that goes round: [clip from, clip to, song from, song to]
+    var loop: [Double]?
     struct Low: Decodable { var clipBytes: Int64? }
     var sizeA: Int64?, sizeB: Int64?
 }
@@ -32,6 +34,8 @@ struct MixJoin {
     /// (the first song may run faster or slower, or repeat its last bar: its place then jumps back)
     let mapA: [(clip: Double, at: Double)]
     let small: Bool
+    /// a bar of the first song goes round from this second of the clip on, until `switchAt`
+    let loop: (clip: Double, from: Double, to: Double)?
     let sizeA: Int64, sizeB: Int64
 
     init?(_ p: MixPlan) {
@@ -42,6 +46,7 @@ struct MixJoin {
         map = (p.map ?? []).filter { $0.second && $0.clip < joinB }.sorted { $0.clip < $1.clip } + [.init(clip: joinB, second: true, at: inB)]
         mapA = (p.mapA ?? []).filter { $0.count == 2 && $0[0] >= 0 }.map { (clip: $0[0], at: $0[1]) }.sorted { $0.clip < $1.clip }
         small = p.low != nil
+        if let l = p.loop, l.count == 4, l[1] > l[0], l[3] > l[2] { loop = (l[0], l[2], l[3]) } else { loop = nil }
     }
 
     /// the same join for copies of the songs that run `a` and `b` seconds later than the server's
@@ -50,6 +55,7 @@ struct MixJoin {
         outA = j.outA + a; inB = j.inB + b
         map = j.map.map { .init(clip: $0.clip, second: true, at: $0.at + b) }
         mapA = j.mapA.map { (clip: $0.clip, at: $0.at + a) }; small = j.small
+        loop = j.loop.map { ($0.clip, $0.from + a, $0.to + a) }
     }
 
     /// the first song's place when the clip is at `t`
