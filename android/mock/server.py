@@ -52,6 +52,7 @@ SWITCHES = {
     "libSec": 40,          # and is in the library after this many
     "saveSec": 6,          # an online song is filed this long after it starts playing
     "lateLyricsSec": 10,   # "Late Words" gets its lyrics this long after it starts playing
+    "wordless": [],        # these songs (by number) lose their lyrics, until a reset
     "building": False,     # Discover music says it is still being put together
     "seed": None,          # a number makes "random" lists the same each time
 }
@@ -645,6 +646,8 @@ class H(BaseHTTPRequestHandler):
             if bad:
                 raise Bad(400, "no such switch: " + ", ".join(bad))
             S.sw.update(o)
+            for n in o.get("wordless") or []:
+                S.lib.items[mk(KIND["song"], int(n))].update(_lyrics="none", HasLyrics=False)
             if o.get("down") or o.get("live") is False:
                 for s in list(S.sockets):
                     try:

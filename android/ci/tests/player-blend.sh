@@ -29,3 +29,20 @@ key MEDIA_PLAY; sleep 3
 [ "$(said Playing | grep -c "^$(song 2) ")" -gt "$n" ] || { said Playing; fail "play did not start the song again"; }
 shot from-the-start
 assert_no_crash
+# the next song has no lyrics: the cover glides to its large place as the songs go over; then the other way round
+for n in 9 4; do
+  adb shell am force-stop "$PKG"; kill "$LOGGER" 2>/dev/null || true
+  fresh
+  server_set "{\"wordless\":[$n]}"
+  launch play -e songs "$(songs 4 9 3)" -e seek 8
+  wait_said Playing "^$(song 4) "
+  sleep 1
+  tap 300 2010
+  for _ in $(seq 100); do [ "$(joins)" -ge 1 ] && break; sleep 0.25; done
+  [ "$(joins)" -ge 1 ] || { grep "mix. " "$LOG" | tail; fail "the join did not come"; }
+  for i in 1 2 3 4 5 6; do shot "glide-$n-$i"; sleep 0.4; done
+  wait_said Playing "^$(song 9) " 20
+  sleep 5
+  shot "glide-$n-after"
+done
+assert_no_crash

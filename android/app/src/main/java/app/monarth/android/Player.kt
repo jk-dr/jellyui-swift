@@ -924,10 +924,14 @@ object PlayerModel {
         if (blend == null || seekTarget != null || !opened) return null
         return j to clock.read(p.currentPosition / 1000.0, System.nanoTime(), p.isPlaying) + JoinedSound.START + d
     }
-    /** how much of what is heard is the second song's, 0 to 1 */
-    fun blendShare(): Double { if (cur?.join == null || blend == null) return 1.0; val (j, t) = clipAt(0.0) ?: return if (cur?.shown == true) 1.0 else 0.0; return j.slowShare(t) }
-    /** how much of the lyrics shown are the second song's */
-    fun blendWords(a: List<ClosedFloatingPointRange<Double>>, b: List<ClosedFloatingPointRange<Double>>): Double { if (blend == null) return 1.0; val (j, t) = clipAt(0.0) ?: return if (cur?.shown == true) 1.0 else 0.0; return j.words(a, b, t) }
+    /** how the screen goes over in the join under way (null: when its songs are sung isn't known) */
+    var course: Pair<Blend, MixCourse>? = null
+    /** how much of the screen is the second song's, 0 to 1 */
+    fun blendShare(): Double {
+        val x = blend; if (cur?.join == null || x == null) return 1.0
+        val (j, t) = clipAt(0.0) ?: return if (cur?.shown == true) 1.0 else 0.0
+        return course?.takeIf { it.first === x }?.second?.at(t) ?: MixJoin.eased(j.slowShare(t))
+    }
     /** the place in either song of the join under way, `d` seconds from now */
     fun blendPlace(song: String?, d: Double): Double? {
         val x = blend ?: return null

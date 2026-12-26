@@ -115,14 +115,31 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
         val a = shares[n - 1]; val b = shares[n]; val u = (t - a.clip) / max(0.0001, b.clip - a.clip)
         return a.first + (b.first - a.first) * u to a.second + (b.second - a.second) * u
     }
-    /** How much of the lyrics shown at `t` are the second song's, 0 to 1 (the rest are the first one's, so there is never a gap): by how
-     *  much is heard of each while both are sung, the one that is sung when only one is, and the second one's when neither is. */
-    fun words(a: List<ClosedFloatingPointRange<Double>>, b: List<ClosedFloatingPointRange<Double>>, t: Double): Double {
-        loop?.let { if (t >= it.clip) return 1.0 } // (a bar goes round: the next song's are up already)
-        val one = glow(a, false, t); val two = glow(b, true, t); val k = eased(slowShare(t))
-        val x = (1 - k) * one; val y = k * two + 1 - max(one, two)
-        return if (x + y > 0) y / (x + y) else 1.0
+    /** How the screen goes over from the first song to the second, all of it together: lyrics, name, cover and background. By how much is
+     *  heard of each while both are sung; it stays with the first while only that one is sung (a pause of up to three seconds is part of it),
+     *  and goes to the second when the first is done, or a bar of it goes round. It never turns back, takes at least two and a half seconds
+     *  (a scratch is over sooner), and is complete when the join is. `a`, `b`: when each is sung (`a` empty: not known). */
+    fun course(a: List<ClosedFloatingPointRange<Double>>, b: List<ClosedFloatingPointRange<Double>>): MixCourse {
+        val from = min(heardFrom, loop?.clip ?: Double.MAX_VALUE); val to = max(heardTo, from + 0.1); val step = 0.05; val n = kotlin.math.ceil((to - from) / step).toInt()
+        val w = max(1, (min(if (quick && loop == null) 0.6 else 2.5, (to - from) / 2) / step).toInt()); val ahead = (3 / step).toInt()
+        fun t(i: Int) = from + i * step
+        val ones = DoubleArray(n + 1) { glow(a, false, t(it)) }; val twos = DoubleArray(n + 1) { glow(b, true, t(it)) }
+        var far = 0.0
+        val raw = DoubleArray(n + 1) { i ->
+            val k = eased(slowShare(t(i)))
+            if (i >= n - w || loop != null && t(i) >= loop.clip) far = 1.0
+            else if (a.isEmpty()) far = max(far, k)
+            else {
+                val one = (i..min(n, i + ahead)).maxOf { ones[it] }; val two = twos[i]; val x = (1 - k) * one; val y = k * two + 1 - max(one, two)
+                far = max(far, if (x + y > 0) y / (x + y) else 1.0)
+            }
+            far
+        }
+        var sum = 0.0
+        return MixCourse(from, step, DoubleArray(n + 1) { i -> if (i > 0) sum += raw[i] - (if (i > w) raw[i - w] else 0.0); (sum / w).coerceIn(0.0, 1.0) })
     }
+    /** The same, around the moment the second song becomes the current one. */
+    val atSwitch: MixCourse get() { val half = max(0.05, min(if (quick) 0.3 else 1.0, min(switchAt - heardFrom, heardTo - switchAt))); return MixCourse(switchAt - half, half, doubleArrayOf(0.0, 0.5, 1.0)) }
     /** how bright a song's words are at `t`: by how loud its voice is, and not at all while it is too quiet or nobody sings in it */
     fun glow(sung: List<ClosedFloatingPointRange<Double>>, second: Boolean, t: Double): Double {
         val v = voices(t); val mine = if (second) v.second else v.first; val at = if (second) wordsSecond(t) else wordsFirst(t)
@@ -492,4 +509,9 @@ class Joiner : BaseAudioProcessor() {
 /** The player's sound path with a Joiner in it. */
 class JoinerChain(private val joiner: Joiner) : androidx.media3.exoplayer.audio.DefaultAudioSink.DefaultAudioProcessorChain(joiner) {
     override fun getSkippedOutputFrameCount(): Long = super.getSkippedOutputFrameCount() + joiner.skipped
+}
+
+/** How much of the screen is the second song's as the clip plays, 0 to 1. */
+class MixCourse(private val from: Double, private val step: Double, private val v: DoubleArray) {
+    fun at(t: Double): Double { val x = (t - from) / step; if (x <= 0) return 0.0; val i = x.toInt(); return if (i + 1 < v.size) v[i] + (v[i + 1] - v[i]) * (x - i) else 1.0 }
 }

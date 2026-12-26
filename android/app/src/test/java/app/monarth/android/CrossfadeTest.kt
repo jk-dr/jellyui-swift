@@ -84,16 +84,20 @@ class CrossfadeTest {
         assertEquals(0.0, j.glow(listOf(0.0..60.0), true, 3.0), 1e-9) // sung, but not heard yet
         assertEquals(1.0, j.glow(listOf(0.0..60.0), true, 7.0), 1e-9)
     }
-    @Test fun `there are always words, the next songs when nobody sings`() {
-        val j = levelled(blend); val on = listOf(0.0..60.0); val off = emptyList<ClosedFloatingPointRange<Double>>()
-        for (i in 0..40) {
-            val t = i / 4.0; val both = j.words(on, on, t)
-            assert(both in 0.0..1.0); assertEquals(1.0, j.words(off, off, t), 1e-9)
-            if (i > 0) assert(both >= j.words(on, on, t - 0.25) - 1e-9) { "back at $t" }
+    @Test fun `the screen goes over once, as a whole`() {
+        val on = listOf(0.0..60.0); val off = listOf(500.0..501.0)
+        for (levels in listOf(blend, "", ""","levels":[[0,1,0,1,0],[4.5,1,0,1,0],[5.5,0,1,0,1],[10,0,1,0,1]]""")) {
+            val j = levelled(levels)
+            for (a in listOf(on, off, emptyList(), listOf(20.0..27.0, 29.0..29.5))) for (b in listOf(on, off, emptyList())) {
+                val c = j.course(a, b); var was = 0.0
+                assertEquals(0.0, c.at(j.heardFrom), 1e-9); assertEquals(1.0, c.at(j.heardTo), 1e-9)
+                var t = 0.0; while (t < 11) { val k = c.at(t); assert(k >= was - 1e-9) { "back at $t" }; assert(k - was < if (j.quick) 0.25 else 0.06) { "a jump at $t" }; was = k; t += 0.1 }
+            }
         }
-        assertEquals(0.0, j.words(on, off, 1.0), 1e-9)   // only the first is sung
-        assertEquals(1.0, j.words(off, on, 9.0), 1e-9)   // only the second
-        assertEquals(1.0, j.words(on, off, 9.5), 0.05)   // the first is no longer heard
+        for (l in listOf(blend, "")) { val j = levelled(l); assertEquals(0.5, j.atSwitch.at(j.switchAt), 1e-9); assertEquals(0.0, j.atSwitch.at(j.heardFrom), 1e-9); assertEquals(1.0, j.atSwitch.at(j.heardTo), 1e-9) }
+        val j = levelled(blend)
+        assert(j.course(on, off).at(4.0) < 0.3)   // only the first is sung: it stays
+        assert(j.course(off, on).at(4.0) > 0.99)  // the first is done: over in two and a half seconds
     }
     @Test fun `each songs words stand still where its sound does`() {
         val j = levelled("")
