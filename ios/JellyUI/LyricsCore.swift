@@ -167,6 +167,16 @@ enum Lyr {
         return idx
     }
 
+    /// A bar that goes round in a join: the lines it is sung over, first and last. The two are lit and nothing moves until it ends.
+    /// `starts`: when each line is sung (not when it is lit, which is earlier).
+    static func held(_ starts: [Double], _ ends: [Double], from: Double, to: Double) -> (first: Int, last: Int)? {
+        let last = indexAt(starts, to - 0.05)
+        guard last >= 0 else { return nil }
+        var first = max(0, min(last, indexAt(starts, from + 0.05)))
+        if first > 0, ends.indices.contains(first - 1), ends[first - 1] > from + 0.1 { first -= 1 } // (its last words are in the bar)
+        return (max(first, last - 2), last)
+    }
+
     static func progress(_ w: LyricWord, _ t: Double) -> Double {
         let e = (w.e ?? 0) > w.t ? w.e! : w.t + 0.25
         if t <= w.t { return 0 }

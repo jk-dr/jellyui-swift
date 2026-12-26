@@ -822,6 +822,11 @@ final class PlayerModel {
         guard t.isFinite else { return now + d }
         return place(r.shown ? t + d : min(t + d, r.join.switchAt - 0.001))
     }
+    /// the bar of this song that repeats in the join under way, and whether it is going round (`d` seconds from now)
+    func loop(_ d: Double) -> (from: Double, to: Double, on: Bool)? {
+        guard let r = riding, !r.shown, let l = r.join.loop, seekTarget == nil else { return nil }
+        return (l.from, l.to, player.currentTime().seconds + d >= l.clip)
+    }
     /// where a place in the current song is in what plays
     private func spot(_ s: Double) -> Double { riding.map { $0.join.item(s) } ?? s }
 

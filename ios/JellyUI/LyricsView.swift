@@ -22,6 +22,7 @@ final class SongTime {
     var ahead: Double { if on { lastAhead = player.ahead(Lyr.ahead) }; return lastAhead ?? last + Lyr.ahead }
     /// two songs run into one another: the time can jump back without anyone skipping
     var mixing: Bool { on && player.mixing }
+    var loop: (from: Double, to: Double, on: Bool)? { on ? player.loop(Lyr.ahead) : nil }
     var isPlaying: Bool { on && player.isPlaying }
     /// (lines left behind keep their brightness: they are not dimmed as paused ones are)
     var dimmed: Bool { on && !player.isPlaying }
@@ -42,14 +43,16 @@ final class LyricsClock {
     private(set) var filled = -1
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var ends: [Double] = []
+    /// when each line is sung
+    @ObservationIgnored private var sung: [Double] = []
     /// the line that was tapped, and the time the song was sent to (a second before it): it is the sung line from the tap on, so the
     /// line above doesn't light up and the column doesn't move up for that second
     @ObservationIgnored private var pin: (i: Int, from: Double, at: Date)?
     func hold(_ i: Int, from: Double) { pin = (i, from, Date()); filled = -1 }
 
-    func run(starts: [Double], sstarts: [Double], ends: [Double], player: SongTime) {
+    func run(starts: [Double], sstarts: [Double], ends: [Double], sung: [Double], player: SongTime) {
         task?.cancel()
-        self.ends = ends
+        self.ends = ends; self.sung = sung
         step(starts, sstarts, player) // the current row now, before the first frame, so an opening screen can scroll to it
         task = Task { @MainActor [weak self] in
             while !Task.isCancelled {
@@ -68,7 +71,22 @@ final class LyricsClock {
         // (over once the song has reached the line, or was moved somewhere else)
         if let p = pin, i >= p.i || (t < p.from - 0.3 && Date().timeIntervalSince(p.at) > 0.6) { pin = nil }
         if let p = pin { i = p.i }
-        let s = max(i, pin == nil ? Lyr.indexAt(sstarts, t) : i)
+        var s = max(i, pin == nil ? Lyr.indexAt(sstarts, t) : i)
+        // a bar goes round in a join: its lines stay lit where they are (their words fill again with each repeat), and the line after
+        // it, which is never sung, doesn't come. Sung over two lines, the column stays at the first of them from before the first repeat
+        // on: both are in view
+        if pin == nil, let l = player.loop, let h = Lyr.held(sung, ends, from: l.from, to: l.to) {
+            s = min(s, h.first)
+            if l.on || (i >= h.last && h.first < h.last) {
+                s = h.first
+                if idx != h.last { if jumped { jumped = false }; idx = h.last }
+                if sidx != s { sidx = s }
+                let f = h.first < h.last ? h.first : -1
+                if fill != f { fill = f }
+                return player.isPlaying ? 0.04 : 0.25
+            }
+            i = min(i, h.last)
+        }
         let moved = i != idx
         if i != idx { let j = i < idx || i > idx + 1; if j != jumped { jumped = j }; idx = i }
         if s != sidx { sidx = s }
@@ -402,7 +420,7 @@ private struct Sung<Content: View>: View {
                 let (m, wait) = look(player.ahead)
                 if m != moving { moving = m }
                 // looked at again within 0.15 s whatever happens: a seek can land anywhere
-                try? await Task.sleep(for: .seconds(max(0.01, min(0.15, wait))))
+                try? await Task.sleep(for: .seconds(max(0.01, min(player.mixing ? 0.04 : 0.15, wait))))
             }
         }
     }
@@ -681,6 +699,6 @@ struct LyricsView: View {
             let ws = (l.words ?? []) + (l.back ?? [])
             return ws.map { ($0.e ?? 0) > $0.t ? $0.e! : $0.t + 0.25 }.max() ?? -.infinity
         }
-        clock.run(starts: Lyr.activeStarts(lines), sstarts: Lyr.scrollStarts(lines), ends: ends, player: time)
+        clock.run(starts: Lyr.activeStarts(lines), sstarts: Lyr.scrollStarts(lines), ends: ends, sung: Lyr.monotone(lines.map { $0.t ?? 1e9 }), player: time)
     }
 }
