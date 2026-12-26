@@ -114,6 +114,7 @@ enum Tour {
                 switch a.1 {
                 case "pause": player.pause()
                 case "play": player.play()
+                case "tap": player.toggle()
                 case "next": player.nextSong()
                 case "back": player.previous()
                 case "full": player.showFull = true
@@ -121,7 +122,7 @@ enum Tour {
                 default: if a.1.hasPrefix("seek=") { player.seek(to: Double(a.1.dropFirst(5)) ?? 0) }
                 }
             }
-            DebugLog.log("at", String(format: "%d %.2f of %.1f %@", player.index, player.now, player.duration, player.isPlaying ? "" : "still"))
+            DebugLog.log("at", String(format: "%d %.2f of %.1f %@", player.index, player.now, player.duration, (player.isPlaying ? "" : "still ") + player.sounding))
             try? await Task.sleep(for: .milliseconds(250))
         }
     }

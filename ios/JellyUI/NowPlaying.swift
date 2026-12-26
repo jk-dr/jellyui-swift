@@ -408,6 +408,11 @@ struct NowPlaying: View {
     /// both songs' lyrics while one runs into the other
     private struct Duo { let blend: PlayerModel.Blend, a: [LyricLine], b: [LyricLine] }
     @State private var duo: Duo?
+    /// a join between a song with lyrics and one without (`comes`: the second one has them): the cover and the name go from the one
+    /// place to the other as the songs go over, and the lyrics with them
+    private struct Cross { let blend: PlayerModel.Blend, song: Item, lines: [LyricLine], comes: Bool }
+    @State private var crossing: Cross?
+    private var cross: Cross? { crossing.flatMap { $0.blend == pm.blend && !coverOnly && !settings.lyricsHidden ? $0 : nil } }
     /// the columns of lyrics up: one, or in a join both songs' (`side` 1 the one ending, 2 the one coming in)
     private struct Column: Identifiable { let id: String, song: String?, lines: [LyricLine], side: Int, ink: Ink? }
     @ViewBuilder private func column(_ c: Column, song: String?, showLyrics: Bool, grabbed: CGFloat) -> some View {
@@ -429,10 +434,13 @@ struct NowPlaying: View {
     /// the song's name and artist, large under the cover or small beside it; in a join both songs', one going as the other comes
     @ViewBuilder private func names(_ it: Item?, center: Bool, hidden: Bool) -> some View {
         let b = pm.blend.flatMap { b in b.a.id != b.b.id && (it?.id == b.a.id || it?.id == b.b.id) ? b : nil }
-        let second = b != nil && it?.id == b?.b.id, other = b.map { second ? $0.a : $0.b }
         ZStack(alignment: center ? .top : .leading) {
-            name(it, other, part: b == nil ? 0 : second ? 2 : 1, center: center, hidden: hidden)
-            if let other { name(other, it, part: second ? 1 : 2, center: center, hidden: hidden, over: true).transition(.identity).accessibilityHidden(true) }
+            // (each song's name stays its own view as the second song becomes the current one: changed over, the old name flashed up)
+            ForEach(b.map { [$0.a, $0.b] } ?? [it].compactMap { $0 }) { s in
+                let mine = s.id == it?.id
+                name(s, b.map { s.id == $0.a.id ? $0.b : $0.a }, part: b == nil ? 0 : s.id == b?.b.id ? 2 : 1, center: center, hidden: hidden, over: b != nil && s.id == b?.b.id)
+                    .transition(.identity).accessibilityHidden(!mine)
+            }
         }
     }
     /// `over`: the second copy, which leaves out what both songs share (that line stays as it is)
@@ -466,16 +474,25 @@ struct NowPlaying: View {
                 Column(id: "\(s.id)|\(woke)", song: s.id, lines: l, side: side, ink: Pic.square(s, 160).flatMap { CoverInk.cached($0)?.ink })
             }
         }
+        if let c = cross { return [Column(id: "\(c.song.id)|\(woke)", song: c.song.id, lines: c.lines, side: 0, ink: Pic.square(c.song, 160).flatMap { CoverInk.cached($0)?.ink })] }
         return lines.isEmpty ? [] : [Column(id: "\(lyricsFor ?? "")|\(woke)", song: lyricsFor, lines: lines, side: 0, ink: nil)]
     }
     private func pairUp() {
-        guard let b = pm.blend, b.a.id != b.b.id, !b.join.quick || b.join.loop != nil else { duo = nil; return }
+        guard let b = pm.blend, b.a.id != b.b.id else { duo = nil; crossing = nil; return }
+        /// its lines, none if it is known to have none; nil: not known
+        func all(_ s: Item) -> [LyricLine]? {
+            if let l = LyricsMemo.map[s.id] ?? LyricsStore.savedLines(s), !l.isEmpty || !pm.isNewToServer(s.id) { return l }
+            return LyricsKnown.none(s) ? [] : nil
+        }
+        let p = all(b.a), q = all(b.b)
+        pm.course = (b.key, b.join.course(MixJoin.sung(p ?? []), MixJoin.sung(q ?? [])))
+        crossing = p.flatMap { p in q.flatMap { q in p.isEmpty == q.isEmpty ? nil : Cross(blend: b, song: p.isEmpty ? b.b : b.a, lines: p.isEmpty ? q : p, comes: p.isEmpty) } }
+        guard !b.join.quick || b.join.loop != nil else { duo = nil; return }
         func known(_ s: Item) -> [LyricLine]? {
             guard let l = LyricsMemo.map[s.id] ?? LyricsStore.savedLines(s), l.contains(where: { $0.t != nil }) else { return nil }
             LyricsMemo.map[s.id] = l; return l
         }
         guard let x = known(b.a), let y = known(b.b) else { duo = nil; return }
-        pm.course = (b.key, b.join.course(MixJoin.sung(x), MixJoin.sung(y)))
         duo = Duo(blend: b, a: x, b: y)
     }
     /// the covers of the two songs, whose colours run into one another
@@ -493,7 +510,8 @@ struct NowPlaying: View {
         let largeName = showsLyrics ? old ?? named : named
         let showLyrics = showsLyrics
         // the cover's place, 0 small to 1 large: everything that rides or fades with it goes by this
-        let v = grab ?? (showLyrics ? 0 : 1)
+        let cross = cross
+        let v = grab ?? cross.map { c in let k = MixJoin.eased(MixSweep.shared.k); return c.comes ? 1 - k : k } ?? (showLyrics ? 0 : 1)
         let spots = places
         let noLyrics = !loading && lines.isEmpty
         let cover = it.flatMap { Pic.square($0, 160) }
@@ -506,7 +524,7 @@ struct NowPlaying: View {
             if late, let g = Grain.image { Image(uiImage: g).resizable(resizingMode: .tile).allowsHitTesting(false) }
 
             // the lyrics column: 76 under the safe area, 222 above the bottom; the sung line rests in its middle
-            ZStack { if showLyrics || lyricsUp || (grab != nil && canLyrics) {
+            ZStack { if showLyrics || lyricsUp || cross != nil || (grab != nil && canLyrics) {
                 ZStack {
                     if early { ForEach(columns) { column($0, song: it?.id, showLyrics: showLyrics, grabbed: v) } }
                     if loading && lines.isEmpty {
@@ -724,6 +742,7 @@ struct NowPlaying: View {
         }
         // lyrics on or off, by the button or because the next song has none: the cover glides between its places, the rest fades
         .animation(Self.swap, value: showLyrics)
+        .animation(Self.swap, value: cross == nil) // (a join cut short: on to where they belong)
         .onChange(of: armed || grab != nil) { _, on in withAnimation(.spring(response: on ? 0.25 : 0.42, dampingFraction: on ? 0.7 : 0.8)) { lift = on ? 1 : 0 } }
         .sensoryFeedback(trigger: armed || grab != nil) { _, on in on ? .impact(weight: .light) : nil }
         // (a drag the system cut short never says it ended: the cover goes back)
@@ -787,7 +806,7 @@ struct NowPlaying: View {
             lyricsFor = c.id
             // a cover held while its song ends is let go of
             if grab != nil { mode = 4; withAnimation(Self.swap) { grab = nil; drift = .zero } }
-            if before != after { turn += 1; old = cur }
+            if before != after, cross == nil { turn += 1; old = cur }
             cur = c
         }
         .onChange(of: pm.blend, initial: true) { _, _ in pairUp() }

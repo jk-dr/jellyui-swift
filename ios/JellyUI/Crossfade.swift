@@ -296,7 +296,7 @@ enum Mixes {
     let player = AVQueuePlayer()
     private let song: AVMutableCompositionTrack, clipTrack: AVMutableCompositionTrack
     /// `faded`: the first song is already told to fade out at the hand-over
-    var prerolled = false, armed = false, faded = false
+    var prerolled = false, readying = false, armed = false, faded = false
     /// the second song is the one on the screen
     var shown = false
     var marks: [Any] = []
@@ -356,7 +356,6 @@ enum Mixes {
     func unset() {
         for m in marks { player.removeTimeObserver(m) }; marks = []
         player.pause()
-        if item.currentTime().seconds > 0 { player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) }
         armed = false; prerolled = false
     }
 
