@@ -104,13 +104,18 @@ private class HomeModel {
     suspend fun load(force: Boolean): Unit = coroutineScope {
         at = System.currentTimeMillis()
         if (force) Mem.clear()
-        val v = async { attempt { Api.views() } }; val hm = async { Plugin.home() }; val rs = async { attempt { Api.resume() } }
+        val v = async { attempt { Api.views() } }; val hm = async { Plugin.home() }; val rs = async {
+            attempt { Api.resume() }?.let { Nav.settled(); val l = it.distinctBy { x -> x.id }; resume = l; Mem.set("resume", l) }
+        }
         val got = v.await()
+        // the very first time, with nothing on screen yet: what is left to watch stands over the libraries, so they wait for it a
+        // moment (3 s at most) instead of being pushed down by it
+        if (views.isEmpty()) withTimeoutOrNull(3000) { rs.join() }
         Nav.settled()
         if (got != null) { views = got; Mem.set("views", got) }
         libsFailed = got == null
         hm.await()?.let { Nav.settled(); home = it; Mem.set("home", it) }
-        rs.await()?.let { Nav.settled(); val l = it.distinctBy { x -> x.id }; resume = l; Mem.set("resume", l) }
+        rs.join()
         loaded = true
         // each library: a clean cover (its newest title's artwork), and for films, shows and music the changing mix of pictures
         // (kept 10 minutes, then picked again)
@@ -164,7 +169,7 @@ private class HomeModel {
     }
 }
 
-/** The home page: the streaming services, libraries, continue watching (seen without scrolling), then genres. */
+/** The home page: the streaming services, continue watching (seen without scrolling), libraries, then genres. */
 @Composable
 fun HomeScreen() {
     val m = rememberPage("home") { HomeModel() }
@@ -184,9 +189,14 @@ fun HomeScreen() {
             HomeRow(72.dp, Modifier.padding(top = 10.dp).offline { false }) { items(streaming, { it.id }) { ServiceLogo(it) } }
         } else if (h == null && !m.loaded) item("services-wait") { Box(Modifier.padding(top = 10.dp, bottom = 6.dp)) { HRowSkeleton(72.dp, 72.dp, 28.dp) } }
 
+        if (Settings.homeContinue && m.resume.isNotEmpty()) {
+            item("continue-head") { HomeHeader("Continue Watching", 26.dp) }
+            item("continue") { HomeRow(cw * 0.5625f, snap = true) { items(m.resume, { it.id }) { c -> Box(Modifier.animateItem().offline { Local.has(c) }) { ContinueCard(c, cw) } } } }
+        }
+
         // requests waiting for approval are in the notifications (the bell), not here
         if (Settings.homeLibraries) {
-            item("libs-head") { HomeHeader("Libraries", 26.dp) }
+            item("libs-head") { HomeHeader("Libraries", if (Settings.homeContinue && m.resume.isNotEmpty()) 36.dp else 26.dp) }
             item("libs") {
                 val libs = m.libs
                 if (libs.isEmpty() && (!m.loaded || m.libsFailed)) LoadGate(m.libsFailed, { m.load(true) }) {
@@ -196,11 +206,6 @@ fun HomeScreen() {
                 } else if (libs.isEmpty()) Txt("No libraries yet.", q(16, DimText, TextAlign.Center), Modifier.fillMaxWidth().padding(top = 30.dp))
                 else LibraryGrid(libs, m.covers, w - 56.dp, Modifier.padding(horizontal = 28.dp).padding(top = 12.dp))
             }
-        }
-
-        if (Settings.homeContinue && m.resume.isNotEmpty()) {
-            item("continue-head") { HomeHeader("Continue Watching") }
-            item("continue") { HomeRow(cw * 0.5625f, snap = true) { items(m.resume, { it.id }) { c -> Box(Modifier.animateItem().offline { Local.has(c) }) { ContinueCard(c, cw) } } } }
         }
 
         if (Settings.homeGenres) {

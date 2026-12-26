@@ -11,8 +11,8 @@ sleep 0.3
 shot refreshing
 sleep 5
 [ "$(requests /UserItems/Resume)" -gt 1 ] || fail "the pull did not refresh"
-see "^Continue Watching$"             # under the libraries, seen without scrolling
-[ "$(at "^Continue Watching$" | cut -d' ' -f2)" -lt 1700 ] || fail "Continue Watching is too far down"
+see "^Continue Watching$"             # over the libraries, seen without scrolling
+[ "$(at "^Continue Watching$" | cut -d' ' -f2)" -lt 1000 ] || fail "Continue Watching is too far down"
 shot continue
 tap_text Music                       # its library, in the Libraries tab
 sleep 5
