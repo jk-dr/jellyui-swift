@@ -48,8 +48,46 @@ enum Tour {
             if r != "mini" { try? await Task.sleep(for: .seconds(1)); player.showFull = true }
             if r == "queue" { try? await Task.sleep(for: .seconds(2)); NotificationCenter.default.post(name: .tourQueue, object: nil) }
         case "songs": await songs(player)
+        case "playlist-new": nav.root(.music); PlaylistEditor.shared.open(PlaylistTarget(songs: Array(((try? await Api.songs(["Limit": 2]))?.items) ?? [])))
+        case "playlist-edit", "playlist-add":
+            for p in await Api.playlists() where !isFavouritesList(p) {
+                nav.go(.playlist(p.id)); try? await Task.sleep(for: .seconds(2))
+                if r != "playlist-edit" || env["JUI_ACT"] == "sheet" { PlaylistEditor.shared.open(PlaylistTarget(playlist: p, adding: r == "playlist-add")) }
+                break
+            }
+        case "playlist-check": await playlistCheck()
         default: break
         }
+    }
+
+    /// Makes a playlist and changes it in many ways, each time comparing what the server then has with what was asked for (pretend server only).
+    @MainActor private static func playlistCheck() async {
+        func log(_ s: String) { DebugLog.log("list", s) }
+        for (now, want) in [("abcdef", "fabcde"), ("abcdef", "fedcba"), ("abcdef", "abcdef"), ("a", "a"), ("", ""), ("abcdef", "bcdefa"), ("abcdef", "acebdf")] {
+            var c = now.map(String.init); let m = Playlists.moves(c, want.map(String.init))
+            for x in m { c.remove(at: c.firstIndex(of: x.id)!); c.insert(x.id, at: x.to) }
+            log("moves \(now)>\(want) \(m.count) \(c.joined() == want ? "ok" : "WRONG \(c.joined())")")
+        }
+        do {
+            let all = try await Api.songs(["Limit": 90, "SortBy": "SortName"]).items
+            struct Made: Decodable { var id: String }
+            let id = try jellyDecoder.decode(Made.self, from: try await Api.request("/Playlists", method: "POST", body: ["Name": "Check", "Ids": all.prefix(10).map(\.id), "UserId": Api.uid, "MediaType": "Audio", "IsPublic": false])).id
+            log("open \(String(describing: await Playlists.isOpen(id))) mine \(await Playlists.canEdit(id))")
+            for n in 1...12 {
+                let had = try await Playlists.now(id)
+                var rows = had.map { PlaylistRow(song: $0, entry: $0.playlistItemId) }
+                rows.removeAll { _ in Int.random(in: 0..<4) == 0 }
+                let on = Set(rows.map(\.song.id))
+                for s in all.shuffled().prefix(n == 5 ? 80 : 4) where !on.contains(s.id) { rows.insert(PlaylistRow(song: s), at: Int.random(in: 0...rows.count)) }
+                if n % 2 == 0 { rows.shuffle() } else if rows.count > 3 { rows.move(fromOffsets: [0], toOffset: 3) }
+                if n == 12 { rows = [] }
+                let want = rows.map(\.song.id)
+                try await Playlists.apply(id, rows, had: Set(had.compactMap(\.playlistItemId)))
+                let got = try await Playlists.now(id).map(\.id)
+                log("change \(n): \(had.count) -> \(want.count) \(got == want ? "ok" : "WRONG, \(got.count)")")
+            }
+            _ = try await Api.request("/Items/\(id)", method: "DELETE"); log("done")
+        } catch { log("FAILED \(error)") }
     }
 
     /// Plays chosen songs (JUI_SONGS: ids) from a place (JUI_SEEK) and says where it is; JUI_ACT "second:what" does things on the way

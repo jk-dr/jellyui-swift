@@ -76,7 +76,7 @@ struct HomeScreen: View {
 
     var body: some View {
         let w = UIScreen.main.bounds.width
-        let cw = w - 56
+        let cw = min(240, (w - 76) / 2) // two whole ones and the edge of the next
         let h = home
 
         Page(refresh: { await load(force: true) }) {
@@ -91,12 +91,12 @@ struct HomeScreen: View {
 
                 if settings.homeContinue, !resume.isEmpty {
                     HomeHeader("Continue Watching", top: 26)
-                    HomeRow(height: cw * 0.5625, snap: cw) { ForEach(resume) { c in ContinueCard(it: c, width: cw).offline(Local.has(c)) } }
+                    HomeRow(height: ContinueCard.height(cw), snap: cw) { ForEach(resume) { c in ContinueCard(it: c, width: cw).offline(Local.has(c)) } }
                 }
 
                 // requests waiting for approval are in the notifications (the bell), not here
                 if settings.homeLibraries {
-                    HomeHeader("Libraries", top: settings.homeContinue && !resume.isEmpty ? 36 : 26)
+                    HomeHeader("Libraries", top: settings.homeContinue && !resume.isEmpty ? 28 : 26)
                     if libs.isEmpty && (!loaded || libsFailed) {
                         LoadGate(failed: libsFailed, retry: { await load(force: true) }) {
                             VStack(spacing: 10) {
@@ -660,55 +660,50 @@ struct ContinueCard: View {
         let sub = episode ? "S\(it.parentIndexNumber.map(String.init) ?? "?") · E\(it.indexNumber.map(String.init) ?? "?")" + (it.title.isEmpty ? "" : " · " + it.title) : ""
         // an episode shows its own still (the series' picture only when the episode has none)
         let art = episode ? (Pic.episodeThumb(it, h: 540) ?? Pic.backdrop(it, h: 540)) : Pic.backdrop(it, h: 540)
-        Button { nav.play = PlayRequest(itemId: it.id) } label: {
-            ZStack(alignment: .topLeading) {
-                Color(hex: 0x181818)
-                if let u = art { Pic_(u, radius: 0) }
-                LinearGradient(stops: [
-                    .init(color: Color(hex: 0x0c0c0e, alpha: 0.85), location: 0), .init(color: Color(hex: 0x0c0c0e, alpha: 0.15), location: 0.5),
-                    .init(color: Color(hex: 0x0c0c0e, alpha: 0.55), location: 1),
-                ], startPoint: .top, endPoint: .bottom)
-                // play, in the middle
-                Sym("play.fill", 22).foregroundStyle(.white)
-                    .frame(width: 54, height: 54).background(.black.opacity(0.45), in: Circle())
-                    .overlay(Circle().stroke(Color.white.opacity(0.25), lineWidth: 1))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                // how far: a thick bar, the watched part white and the rest faint, with a clear gap between them
-                GeometryReader { g in
-                    let w = g.size.width, f = CGFloat(min(1, max(0, pct / 100)))
-                    HStack(spacing: 3) {
-                        if f > 0 { Capsule().fill(Color.white).frame(width: max(6, (w - 3) * f)) }
-                        if f < 1 { Capsule().fill(Color.white.opacity(0.28)) }
+        VStack(alignment: .leading, spacing: 0) {
+            Button { nav.play = PlayRequest(itemId: it.id) } label: {
+                ZStack {
+                    Color(hex: 0x181818)
+                    if let u = art { Pic_(u, radius: 0) }
+                    LinearGradient(colors: [.clear, Color(hex: 0x0c0c0e, alpha: 0.55)], startPoint: .center, endPoint: .bottom)
+                    // play, in the middle
+                    Sym("play.fill", 15).foregroundStyle(.white)
+                        .frame(width: 38, height: 38).background(.black.opacity(0.45), in: Circle())
+                        .overlay(Circle().stroke(Color.white.opacity(0.25), lineWidth: 1))
+                    // how far: a thick bar, the watched part white and the rest faint, with a clear gap between them
+                    GeometryReader { g in
+                        let w = g.size.width, f = CGFloat(min(1, max(0, pct / 100)))
+                        HStack(spacing: 3) {
+                            if f > 0 { Capsule().fill(Color.white).frame(width: max(4, (w - 3) * f)) }
+                            if f < 1 { Capsule().fill(Color.white.opacity(0.28)) }
+                        }
                     }
+                    .frame(height: 4).padding(.horizontal, 10)
+                    .frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, 10)
                 }
-                .frame(height: 5).padding(.horizontal, 14)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom).padding(.bottom, 14)
+                .frame(width: width, height: width * 0.5625)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
-            .frame(width: width, height: width * 0.5625)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        }
-        .buttonStyle(PressStyle())
-        .accessibilityLabel("Play \(title)")
-        .zoomSource(page) // the series' or film's page grows out of this card
-        // the series' or film's page: the i and the whole title (and episode line) are one button
-        .overlay(alignment: .topLeading) {
+            .buttonStyle(PressStyle())
+            .accessibilityLabel("Play \(title)")
+            .zoomSource(page) // the series' or film's page grows out of this card
+            // the name under it (and the episode's line) opens the series' or film's page
             Button { nav.open(page, title: title, img: episode ? nil : Pic.poster(it, h: 600), row: zoomRow) } label: {
-                HStack(alignment: .top, spacing: 8) {
-                    Sym("info.circle", 20).foregroundStyle(.white)
-                        .shadow(color: .black.opacity(0.6), radius: 4).padding(.top, 2)
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(title).font(.q(20)).foregroundStyle(Color(hex: 0xf2f2f2)).lineLimit(1).shadow(color: .black, radius: 4)
-                        if !sub.isEmpty { Text(sub).font(.q(13)).foregroundStyle(Color.midText).lineLimit(1).shadow(color: .black, radius: 4) }
-                    }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.q(14)).foregroundStyle(Color(hex: 0xe6e6e6)).lineLimit(1)
+                    Text(sub.isEmpty ? it.productionYear.map(String.init) ?? "" : sub).font(.q(12)).foregroundStyle(Color(hex: 0x9a9aa0)).lineLimit(1)
                 }
-                .padding(.leading, 16).padding(.top, 12).padding(.trailing, 10).padding(.bottom, 10)
+                .padding(.horizontal, 2).padding(.top, 8)
+                .frame(width: width, height: Self.words, alignment: .topLeading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressStyle())
-            .frame(maxWidth: width - 8, alignment: .leading)
-            .accessibilityLabel(episode ? "Open \(title)" : "Open \(title)")
+            .accessibilityLabel("Open \(title)")
         }
     }
+
+    private static let words: CGFloat = 46
+    static func height(_ w: CGFloat) -> CGFloat { w * 0.5625 + words }
 }
 
 struct PendingRequestsView: View {

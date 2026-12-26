@@ -222,6 +222,8 @@ struct RootView: View {
         .animation(.easeInOut(duration: 0.25), value: n.play?.id)
         .environment(nav)
         .modifier(ConfirmHost())
+        .overlay { ToastLayer() }
+        .sheet(item: Binding(get: { PlaylistEditor.shared.target }, set: { PlaylistEditor.shared.target = $0 })) { PlaylistSheet(target: $0) }
         .sheet(item: Binding(get: { Editor.shared.target }, set: { Editor.shared.target = $0 })) { EditScreen(id: $0.id) }
         .task { PlayerModel.shared.restore() } // the player bar as it was left
         .task(id: net.online) { if net.online { await SongCache.shared.repairMissing() } }

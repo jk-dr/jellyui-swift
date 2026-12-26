@@ -428,6 +428,13 @@ private struct Sung<Content: View>: View {
     }
 }
 
+/// The lyrics' fade, and in a join only what the second song's background has not covered yet (or, for the second song, has).
+private struct SweptFade: View {
+    let top: Bool
+    @Environment(\.sweep) private var sweep
+    var body: some View { if let sweep { LyricsFade(top: top).mask { SweepMask(new: sweep) } } else { LyricsFade(top: top) } }
+}
+
 /// The lyrics column's soft top and bottom: eased curves (no visible band where a straight ramp would end). `top`: the soft top is on.
 private struct LyricsFade: View {
     let top: Bool
@@ -638,7 +645,7 @@ struct LyricsView: View {
                 // Opened: only while the lines are being put at their place; the song then moving on to its next line glides as always
                 // (coming back to the app opens them afresh, and a line changing in that moment jumped)
                 let opening = Date().timeIntervalSince(openedAt) < 0.8 && (!placed || old < 0 || new > old + 1)
-                if Date().timeIntervalSince(seekedAt) < 1.0 || opening || new > old + 3 {
+                if Date().timeIntervalSince(seekedAt) < 1.0 || opening || new > old + 3 || atTop {
                     var t = Transaction(); t.disablesAnimations = true
                     withTransaction(t) { proxy.scrollTo(new, anchor: UnitPoint(x: 0.5, y: anchor)) }
                     return
@@ -650,7 +657,7 @@ struct LyricsView: View {
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in slide.at(y, own: browsing) }
             .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > 24 } action: { _, on in scrolled = on }
             .mask {
-                LyricsFade(top: past || byHand)
+                SweptFade(top: past || byHand)
                     // with the first line's own blur (LyricRow); by hand at once, so no line runs over the title
                     .animation(byHand ? .easeOut(duration: 0.25) : (snap && clock.filled != first ? nil : (past ? LyricRow.blurIn : .easeOut(duration: 0.25))), value: past || byHand)
             }
@@ -672,7 +679,10 @@ struct LyricsView: View {
                     // shown at once (a fade let a slow first open slide the sheet up with the lyrics still hidden)
                     withAnimation(.easeOut(duration: 0.06)) { placed = true }
                 }
+                rescue(proxy)
             }
+            // back in the app: were the lines not ready when they were put at their place, they lay at the top
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in rescue(proxy) }
             .onChange(of: lines.first?.id) { _, _ in start() }
             .onChange(of: playing) { _, _ in start() } // a resume or a seek wakes the clock at once
             .onChange(of: player.seeks) { _, _ in seekedAt = Date(); hold = .distantPast; start() }
@@ -689,6 +699,21 @@ struct LyricsView: View {
             // nobody sees them in the background: the lines rest (NowPlaying puts them up afresh on the way back)
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in clock.stop() }
             .onDisappear { clock.stop() }
+        }
+    }
+
+    /// the lines lie at the top though a line well down is sung (and nobody moved them)
+    private var atTop: Bool { !browsing && !scrolled && clock.sidx >= 5 && lines.contains { $0.t != nil } }
+    /// For the first moments on the screen: lines found at the top are put at the sung one, until they stay there.
+    private func rescue(_ proxy: ScrollViewProxy) {
+        Task { @MainActor in
+            for _ in 0..<12 {
+                try? await Task.sleep(for: .milliseconds(150))
+                guard atTop, Date() > hold else { continue }
+                DebugLog.log("lyrics", "at the top, line \(clock.sidx) is sung: put there again")
+                var t = Transaction(); t.disablesAnimations = true
+                withTransaction(t) { proxy.scrollTo(clock.sidx, anchor: UnitPoint(x: 0.5, y: anchor)) }
+            }
         }
     }
 

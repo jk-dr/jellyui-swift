@@ -136,6 +136,7 @@ struct Item: Codable, Identifiable, Hashable {
     var parentBackdropImageTags: [String]?
     var primaryImageTag: String?
     var itemId: String?
+    var playlistItemId: String? // its place in the playlist it was read from
     var people: [Person]?
     var chapters: [ChapterInfo]?
     var trickplay: [String: [String: TrickInfo]]? // by file, then by width
@@ -428,16 +429,9 @@ enum Api {
 
     @discardableResult
     static func addToPlaylist(_ pid: String, _ ids: [String]) async -> Bool {
-        await saved("Couldn’t add to the playlist") {
-            _ = try await request("/Playlists/\(pid)/Items", query: ["ids": ids.joined(separator: ","), "userId": uid], method: "POST")
-        }
-    }
-
-    @discardableResult
-    static func createPlaylist(_ name: String, _ ids: [String]) async -> Bool {
-        await saved("Couldn’t make the playlist") {
-            _ = try await request("/Playlists", method: "POST", body: ["Name": name, "Ids": ids, "UserId": uid, "MediaType": "Audio"])
-        }
+        let ok = await saved("Couldn’t add to the playlist") { try await Playlists.add(pid, ids) }
+        if ok { await MainActor.run { Playlists.changed(pid); Toast.shared.say("Added to \(PlaylistCache.shared.list.first { $0.id == pid }?.title ?? "the playlist")") } }
+        return ok
     }
 
     /// Runs a change the person made; if it fails they are told, instead of it looking saved.

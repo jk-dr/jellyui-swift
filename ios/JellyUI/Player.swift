@@ -70,6 +70,9 @@ final class PlayerModel {
         static func == (x: Blend, y: Blend) -> Bool { x.key == y.key && x.a.id == y.a.id }
     }
     private(set) var blend: Blend?
+    /// a bar of this song goes round in the join: its words fade away meanwhile, over this long, and the next song's come up on their own
+    struct LoopFade: Equatable { let song: String, over: Double }
+    private(set) var loopFade: LoopFade?
     @ObservationIgnored private var blends: Blend?
     /// how much of what is heard (`d` seconds from now) is the second song's, 0 to 1
     func blendShare(_ d: Double = 0) -> Double {
@@ -928,7 +931,7 @@ final class PlayerModel {
         if let r = riding { r.fade(at: j.outA) } else { av.audioMix = mixOut }
         m.prerolled = await m.player.preroll(atRate: 1)
         DebugLog.log("mix", "ready: joins at \(Int(j.outA)) s\(clip.pathExtension == "m4a" ? ", small clip" : "")")
-        mixMark = MixMark(id: a.id, from: min(j.first(j.heard.from), j.lastA), to: j.lastA, tail: false)
+        mixMark = MixMark(id: a.id, from: min(j.first(j.span.from), j.lastA), to: j.lastA, tail: false)
     }
 
     /// The server takes a while over a pair it hasn't joined before: the pair after this one is asked for from the start, not once this
@@ -971,7 +974,7 @@ final class PlayerModel {
         // the song then stuttered where it met the clip)
         var laterA = 0.0, laterB = 0.0
         if let f = SongCache.shared.cached(b.id) {
-            if let s = await Mixes.shift(clip, at: j.joinB + 0.2, in: f, place: j.inB + 0.2) { laterB = s }
+            if let s = await Mixes.shift(clip, at: [0.2, 0.5].map { j.joinB + $0 }, in: f, place: j.inB - j.joinB, log: "end \(pair)") { laterB = s }
             else if Mixes.size(f) == j.sizeB { DebugLog.log("mix", "the clip's end isn't in the next song"); return nil }
             else {
             DebugLog.log("mix", "the next song's saved copy is another file \(b.id)")
@@ -980,7 +983,7 @@ final class PlayerModel {
             }
         }
         if let fa = SongCache.shared.cached(a.id) {
-            guard let s = await Mixes.shift(clip, at: 0.4, in: fa, place: j.outA + 0.4) else {
+            guard let s = await Mixes.shift(clip, at: [0.4, 0.2], in: fa, place: j.outA, log: "start \(pair)") else {
                 if Mixes.size(fa) == j.sizeA { DebugLog.log("mix", "the clip's start isn't in this song") }
                 else { DebugLog.log("mix", "this song's saved copy is another file \(a.id)"); staleSong = a.id }
                 return nil
@@ -999,7 +1002,15 @@ final class PlayerModel {
         guard current?.id == m.a, next?.id == m.b.id else { dropMix(); return }
         let out = spot(m.join.outA), left = out - av.currentTime().seconds
         if m.armed {
-            if left < 0, left > -Mix.swap, abs(m.off(av, out) ?? 1) > 0.004 { miss(m) }
+            // (one odd reading isn't enough: the clock can jump for a moment as the app goes out of sight)
+            if left < 0, left > -Mix.swap, let d = m.off(av, out), abs(d) > 0.004 {
+                DebugLog.log("mix", String(format: "%.1f ms off, looked at again", d * 1000))
+                Task { [weak self, weak m] in
+                    try? await Task.sleep(for: .milliseconds(40))
+                    guard let self, let m, self.mix === m, m.armed, m.item.currentTime().seconds < Mix.swap - 0.03, let d = m.off(av, out), abs(d) > 0.004 else { return }
+                    self.miss(m)
+                }
+            }
             return
         }
         guard seekTarget == nil, pendingStart == nil else { return }
@@ -1041,6 +1052,7 @@ final class PlayerModel {
         dropMix()
         if let r = riding { for x in r.marks { r.player.removeTimeObserver(x) }; r.marks = [] }
         riding = nil
+        if loopFade != nil { loopFade = nil }
         if mixing { mixing = false; mixTail = nil }
     }
 
@@ -1057,7 +1069,7 @@ final class PlayerModel {
         player = m.player
         riding = m
         blends = Blend(key: m.join.key, a: a, b: m.b, join: m.join)
-        for t in [m.join.heard.from, m.join.heard.to] where t > m.item.currentTime().seconds {
+        for t in [m.join.heard.from, m.join.heard.to, m.join.span.from, m.join.span.to] + (m.join.loop.map { [$0.clip] } ?? []) where t > m.item.currentTime().seconds {
             m.marks.append(m.player.addBoundaryTimeObserver(forTimes: [NSValue(time: Mix.t(t + 0.01))], queue: .main) { [weak self] in MainActor.assumeIsolated { self?.mixSpan() } })
         }
         mixSpan()
@@ -1072,8 +1084,13 @@ final class PlayerModel {
     /// Two songs are heard at once from here on, or no longer.
     private func mixSpan() {
         let t = riding?.item.currentTime().seconds ?? -1
-        let on = riding.map { t >= $0.join.heard.from && t < $0.join.heard.to } ?? false
-        if on, !mixing { mixing = true; blend = blends } else if !on, mixing { mixing = false }
+        let on = riding.map { t >= $0.join.span.from && t < $0.join.span.to } ?? false
+        let both = riding.map { t >= $0.join.heard.from && t < $0.join.heard.to } ?? false
+        if let r = riding, let l = r.join.loop, t >= l.clip {
+            if loopFade == nil, !r.shown, let a = current { loopFade = LoopFade(song: a.id, over: max(0.4, r.join.switchAt - t - 0.2)) }
+        } else if loopFade != nil { loopFade = nil }
+        if on, !mixing { mixing = true } else if !on, mixing { mixing = false }
+        if both, blend == nil { MixSweep.shared.k = riding.map { $0.join.slowShare(t) } ?? 0; blend = blends } else if !both, blend != nil { blend = nil }
         if !on, mixTail != nil { mixTail = nil }
     }
 
@@ -1084,7 +1101,7 @@ final class PlayerModel {
         sampleHeard()
         heard = min(heardDur, heard + restHeard); restHeard = 0
         takeOn(m.b, m.item, mixed: true)
-        if m.item.currentTime().seconds < m.join.heard.to { mixTail = MixMark(id: m.b.id, from: m.join.second(m.join.heard.from), to: m.join.second(m.join.heard.to), tail: true) }
+        if m.item.currentTime().seconds < m.join.span.to { mixTail = MixMark(id: m.b.id, from: m.join.second(m.join.span.from), to: m.join.second(m.join.span.to), tail: true) }
         position = now
         heard = max(0, now) // what sounded before it was shown isn't a part skipped
         updateNowPlayingPosition()
