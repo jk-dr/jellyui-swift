@@ -107,47 +107,26 @@ object PlaylistCache {
         App.main { list = Api.playlists() }
     }
     fun reset() { at = 0; load() }
-}
-
-/** Asks for a new playlist's name, then makes it with these songs. Over everything, as the menu it was chosen from has closed. */
-object NewPlaylist { var songs by mutableStateOf<List<String>?>(null) }
-@Composable
-fun NewPlaylistHost() {
-    val ids = NewPlaylist.songs ?: return
-    var name by remember { mutableStateOf("") }
-    val focus = remember { FocusRequester() }
-    fun make() {
-        val n = name.trim(); if (n.isEmpty()) return
-        NewPlaylist.songs = null
-        App.main { Api.createPlaylist(n, ids); PlaylistCache.reset() }
-    }
-    AlertDialog(onDismissRequest = { NewPlaylist.songs = null }, containerColor = hex(0x1D1D20), shape = RoundedCornerShape(28.dp), title = { Txt("New playlist", q(20, Pink)) },
-        text = {
-            BasicTextField(name, { name = it }, Modifier.fillMaxWidth().focusRequester(focus).named("Name for the playlist").background(hex(0x2A2A2E), RoundedCornerShape(14.dp)).padding(horizontal = 14.dp, vertical = 12.dp), singleLine = true,
-                textStyle = q(16), cursorBrush = SolidColor(Pink), keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = ImeAction.Done), keyboardActions = KeyboardActions { make() },
-                decorationBox = { inner -> Box { if (name.isEmpty()) Txt("Name for the playlist", q(16, DimText)); inner() } })
-            LaunchedEffect(Unit) { focus.requestFocus() }
-        },
-        dismissButton = { TextButton({ NewPlaylist.songs = null }) { Txt("Cancel", q(16, MidText)) } },
-        confirmButton = { TextButton({ make() }) { Txt("Create", q(16, if (name.isBlank()) DimText else Pink)) } })
+    /** those songs can be put on: all but the app's own Favourites, which follows the hearts */
+    val addable: List<Item> get() = list.filter { !isFavouritesList(it) }
 }
 
 /** The items that put songs on a playlist, or on a new one. `back`: this list took the place of another menu. */
 @Composable
-fun AddToPlaylistItems(ids: List<String>, close: () -> Unit, back: (() -> Unit)? = null) {
+fun AddToPlaylistItems(songs: List<Item>, close: () -> Unit, back: (() -> Unit)? = null) {
     LaunchedEffect(Unit) { PlaylistCache.load() }
     if (back != null) MenuItem("Back", Ic.back, action = back)
-    MenuItem("New playlist…", Ic.plus) { close(); NewPlaylist.songs = ids }
-    for (p in PlaylistCache.list) MenuItem(p.title, Ic.playlist) { close(); App.main { Api.addToPlaylist(p.id, ids) } }
+    MenuItem("New playlist…", Ic.plus) { close(); PlaylistEditor.target = PlaylistTarget(songs = songs) }
+    for (p in PlaylistCache.addable) MenuItem(p.title, Ic.playlist) { close(); Playlists.put(p, songs.map { it.id }) }
 }
 
 /** A round button that opens the playlists to add these songs to. */
 @Composable
-fun AddToPlaylist(ids: List<String>, modifier: Modifier = Modifier) {
+fun AddToPlaylist(songs: List<Item>, modifier: Modifier = Modifier) {
     var open by remember { mutableStateOf(false) }
     Box(modifier) {
-        RoundBtn("Add all to playlist", ids.isNotEmpty(), { open = true }) { Icon("playlist", 20, Pink) }
-        Menu(open, { open = false }) { AddToPlaylistItems(ids, { open = false }) }
+        RoundBtn("Add all to playlist", songs.isNotEmpty(), { open = true }) { Icon("playlist", 20, Pink) }
+        Menu(open, { open = false }) { AddToPlaylistItems(songs, { open = false }) }
     }
 }
 
@@ -156,20 +135,26 @@ private fun RoundBtn(label: String, enabled: Boolean, action: () -> Unit, icon: 
     Box(Modifier.named(label).alpha(if (enabled) 1f else 0.55f).tap(enabled, action = action).size(44.dp).background(SurfaceHi, CircleShape), Alignment.Center) { icon() }
 
 /** An album's or playlist's menu: Add all to queue, Add all to playlist (or a new one), and Favourite when `favOn` is given.
- *  `editId`: an album, for administrators. */
+ *  `editId`: an album, for administrators. `playlist`: one this account may change. */
 @Composable
-fun ListMenu(songs: List<Item>, favOn: Boolean? = null, editId: String? = null, onFav: () -> Unit = {}) {
+fun ListMenu(songs: List<Item>, favOn: Boolean? = null, editId: String? = null, playlist: Item? = null, onFav: () -> Unit = {}) {
     var open by remember { mutableStateOf(false) }
     var lists by remember { mutableStateOf(false) }
     val close = { open = false }
     Box {
-        RoundBtn("More", songs.isNotEmpty(), { lists = false; open = true }) { Icon("moreV", 20, Pink) }
+        RoundBtn("More", songs.isNotEmpty() || playlist != null, { lists = false; open = true }) { Icon("moreV", 20, Pink) }
         Menu(open, close) {
-            if (lists) { AddToPlaylistItems(songs.map { it.id }, close) { lists = false }; return@Menu }
-            MenuItem("Add all to queue", Ic.queueAdd) { close(); PlayerModel.addToQueue(songs) }
-            MenuItem("Add all to playlist", Ic.playlist) { lists = true }
+            if (lists) { AddToPlaylistItems(songs, close) { lists = false }; return@Menu }
+            if (songs.isNotEmpty()) {
+                MenuItem("Add all to queue", Ic.queueAdd) { close(); PlayerModel.addToQueue(songs) }
+                MenuItem("Add all to playlist", Ic.playlist) { lists = true }
+            }
             if (favOn != null) MenuItem(if (favOn) "Remove from favourites" else "Add to favourites", if (favOn) Ic.heartOff else Ic.heart) { close(); onFav() }
             if (editId != null && admin && Net.online) MenuItem("Edit album", Ic.edit) { close(); Editor.target = editId }
+            if (playlist != null) {
+                MenuItem("Edit playlist", Ic.edit) { close(); PlaylistEditor.target = PlaylistTarget(playlist) }
+                MenuItem("Delete playlist", Ic.trash, danger = true) { close(); Confirm.ask(Playlists.delete(playlist)) }
+            }
         }
     }
 }
@@ -177,10 +162,10 @@ fun ListMenu(songs: List<Item>, favOn: Boolean? = null, editId: String? = null, 
 /** The items of a song's menu: Play next, Add to queue, Add to playlist, Favourite, Go to album and artist, Edit, the deletes. In the
  *  player without the first two, nor the two places (there the name itself opens them: SongPlaces). */
 @Composable
-fun SongMenuItems(it: Item, close: () -> Unit, player: Boolean = false, more: @Composable () -> Unit = {}) {
+fun SongMenuItems(it: Item, close: () -> Unit, player: Boolean = false, /** the playlist it is shown in, if it can be taken off */ takeOff: (() -> Unit)? = null, more: @Composable () -> Unit = {}) {
     var lists by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { PlaylistCache.load() }
-    if (lists) return AddToPlaylistItems(listOf(it.id), close) { lists = false }
+    if (lists) return AddToPlaylistItems(listOf(it), close) { lists = false }
     // the artist's page; a song by several lists them to choose from
     var artists by remember { mutableStateOf(false) }
     val who = remember(it) { (it.artistItems ?: emptyList()).filter { a -> a.id != null } }
@@ -196,6 +181,7 @@ fun SongMenuItems(it: Item, close: () -> Unit, player: Boolean = false, more: @C
     }
     MenuItem("Start radio", Ic.radio) { close(); App.main { Plugin.startRadio(it.id) } }
     MenuItem("Add to playlist", Ic.playlist) { lists = true }
+    if (takeOff != null) MenuItem("Remove from this playlist", Ic.minusCircle) { close(); takeOff() }
     val fav = Favs.isFav(it)
     MenuItem(if (fav) "Remove from favourites" else "Add to favourites", if (fav) Ic.heartOff else Ic.heart) { close(); Favs.toggle(it) }
     if (!player) it.albumId?.let { a -> MenuItem("Go to album", Ic.album) { close(); Nav.go(Route.Album(a)) } }
@@ -241,7 +227,7 @@ fun SongPlaces(it: Item, open: Boolean, modifier: Modifier = Modifier, close: ()
 
 /** A song's menu, opening where it is put (inside a Box). */
 @Composable
-fun SongMenu(it: Item, open: Boolean, close: () -> Unit, player: Boolean = false) = Menu(open, close) { SongMenuItems(it, close, player) }
+fun SongMenu(it: Item, open: Boolean, close: () -> Unit, player: Boolean = false, takeOff: (() -> Unit)? = null) = Menu(open, close) { SongMenuItems(it, close, player, takeOff) }
 
 /** Deleting a song's file from the server (asked first: it cannot be undone). */
 fun DeleteSong(it: Item) = ConfirmRequest("Delete “${it.title}”?", "This deletes the song's file from the server's storage for everyone. It can't be undone.", "Delete") {
@@ -289,7 +275,7 @@ private fun MixStrip(songs: List<Item>, onPlay: (Int) -> Unit) {
 
 /** A song row: cover, title over "artist • length", a heart when it is a favourite, and a menu button. Hold it for the menu too. */
 @Composable
-fun SongRow(it: Item, index: Int, modifier: Modifier = Modifier, showArt: Boolean = true, showIndex: Boolean = true, /** the Favourites page's red rows */ rowBg: Color? = null, onPlay: (Int) -> Unit) {
+fun SongRow(it: Item, index: Int, modifier: Modifier = Modifier, showArt: Boolean = true, showIndex: Boolean = true, /** the Favourites page's red rows */ rowBg: Color? = null, takeOff: (() -> Unit)? = null, onPlay: (Int) -> Unit) {
     val now = PlayerModel.current?.id == it.id
     val n = remember(it.title) { songName(it.title) }
     val len = mmss(it.runTimeTicks)
@@ -309,14 +295,21 @@ fun SongRow(it: Item, index: Int, modifier: Modifier = Modifier, showArt: Boolea
             }
             if (Favs.isFav(it)) Icon("heart", 16, Pink, Modifier.named("Favourite"))
         }
-        MoreButton(it, 38.dp, hex(0xCFCFCF), menu) { m -> menu = m }
+        MoreButton(it, 38.dp, hex(0xCFCFCF), menu, takeOff) { m -> menu = m }
     }
 }
 
 @Composable
-private fun MoreButton(it: Item, size: Dp, color: Color, open: Boolean, set: (Boolean) -> Unit) = Box {
+private fun MoreButton(it: Item, size: Dp, color: Color, open: Boolean, takeOff: (() -> Unit)? = null, set: (Boolean) -> Unit) = Box {
     Box(Modifier.named("More for ${it.title}").tap { set(true) }.size(size), Alignment.Center) { Icon("moreV", 20, color) }
-    SongMenu(it, open, { set(false) })
+    SongMenu(it, open, { set(false) }, takeOff = takeOff)
+}
+
+/** The last tile of the playlists: makes a new one. */
+@Composable
+private fun CreateTile(size: Dp = 150.dp) = Column(Modifier.named("Create playlist").tap { PlaylistEditor.target = PlaylistTarget() }.width(size)) {
+    Box(Modifier.size(size).background(hex(0x18181B), RoundedCornerShape(12.dp)).border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(12.dp)), Alignment.Center) { Sym(Ic.plus, 45, Pink) }
+    TileWords("Create playlist", "")
 }
 
 /** An album, playlist or artist tile: a square cover (round for an artist) with its name and line under it. */
@@ -508,6 +501,7 @@ fun MusicScreen() {
     OnShown { m.refreshOld() }
     var online by remember { mutableStateOf(Net.online) }
     LaunchedEffect(Net.online) { if (Net.online != online) { online = Net.online; m.reload() } }
+    OnPlaylists { m.loadTop() }
     OnDeleted { id -> m.change { l -> l.filter { it.id != id } }; m.reload() } // and the rows asked again (an album left empty goes from Recent Albums)
     OnItemEdited { e -> m.change { it.replacing(e) }; if (e.type == "MusicAlbum") m.reload() }
     val pls = remember(m.playlists, m.favCount) { listOf(Item(id = "favourites", name = "Favourites", type = "Playlist", childCount = m.favCount)) + m.playlists.filter { it.id != "favourites" } }
@@ -528,9 +522,9 @@ fun MusicScreen() {
             if (m.said.text.isNotEmpty()) item("said") { Txt(m.said.text, q(13, DimText), Modifier.padding(horizontal = 28.dp).padding(top = 8.dp)) }
             if (!m.ready) return@Page
 
-            fun tiles(key: String, title: String, top: Dp, l: List<Item>) {
+            fun tiles(key: String, title: String, top: Dp, l: List<Item>, last: (@Composable () -> Unit)? = null) {
                 item("$key-head") { HomeHeader(title, top) }
-                item(key) { Box(Modifier.padding(top = 19.dp)) { HRow(musicTileHeight(), pad = 28.dp) { items(l, { it.id }) { MusicTile(it, modifier = Modifier.animateItem()) } } } }
+                item(key) { Box(Modifier.padding(top = 19.dp)) { HRow(musicTileHeight(), pad = 28.dp) { items(l, { it.id }) { MusicTile(it, modifier = Modifier.animateItem()) }; if (last != null) item("last") { last() } } } }
             }
             // the same room under the title as the tiles, whose row has its own inner padding
             fun songs(key: String, title: String, l: List<Item>, play: (Int) -> Unit) {
@@ -545,7 +539,7 @@ fun MusicScreen() {
             if (m.playlists.isEmpty() && (!m.loadedOnce || m.topFailed) && Net.online) {
                 item("pl-head") { HomeHeader("Playlists", 22.dp) }
                 item("pl") { LoadGate(m.topFailed, { m.loadTop() }) { TileRowSkeleton(Modifier.padding(top = 19.dp)) } }
-            } else tiles("pl", "Playlists", 22.dp, pls)
+            } else tiles("pl", "Playlists", 22.dp, pls) { if (Net.online) CreateTile() }
             if (m.favAlbums.isNotEmpty()) tiles("fa", "Favourite Albums", 30.dp, m.favAlbums)
             if (m.quick.isEmpty()) waiting("quick", "Quick Play", "No songs yet.", true) else songs("quick", "Quick Play", m.quick) { PlayerModel.play(shuffledFrom(m.quick, it), 0, QueueMore.randomly(50)) }
             if (m.recent.isEmpty()) waiting("recent", "Recent Albums", "Nothing here yet.", false) else tiles("recent", "Recent Albums", 30.dp, m.recent)
@@ -683,6 +677,12 @@ fun ListScreen(id: String, kind: ListKind) {
     val favPage = id == "favourites" || head != null && isFavouritesList(head)
     val songs = m.songs
     val keys = remember(songs) { rowKeys(songs) }
+    // a playlist this account may change
+    val real = kind == ListKind.playlist && !m.mix && !favPage && head != null
+    var mine by remember { mutableStateOf(false) }
+    LaunchedEffect(real, Net.online) { if (real) mine = Net.online && Playlists.canEdit(id) }
+    val editable = if (real && mine) head else null
+    OnPlaylists { c -> if (c.id == id) { if (c.gone) Nav.back() else m.load() } }
 
     // the cover, the name and the buttons: over the songs, or in a wide window beside them
     val two = LocalWide.current == Wide.expanded
@@ -701,11 +701,12 @@ fun ListScreen(id: String, kind: ListKind) {
                 PlayWide(songs.isNotEmpty(), Modifier.weight(1f)) { PlayerModel.play(songs, 0) }
                 if (kind == ListKind.artist) {
                     RoundBtn("Add all to queue", songs.isNotEmpty(), { PlayerModel.addToQueue(songs) }) { Icon("queueAdd", 20, Pink) }
-                    AddToPlaylist(songs.map { it.id })
+                    AddToPlaylist(songs)
                     RoundBtn("Start radio", true, { App.main { Plugin.startRadio(id) } }) { Sym(Ic.refresh, 22, Pink) }
                 } else {
                     val fav = m.fav ?: head.isFavourite
-                    ListMenu(songs, if (kind == ListKind.album) fav else null, if (kind == ListKind.album && head.type == "MusicAlbum") head.id else null) { m.toggleFav(head, fav) }
+                    if (editable != null) RoundBtn("Edit playlist", true, { PlaylistEditor.target = PlaylistTarget(editable) }) { Sym(Ic.edit, 19, Pink) }
+                    ListMenu(songs, if (kind == ListKind.album) fav else null, if (kind == ListKind.album && head.type == "MusicAlbum") head.id else null, editable) { m.toggleFav(head, fav) }
                 }
             }
         }
@@ -739,9 +740,12 @@ fun ListScreen(id: String, kind: ListKind) {
         }
         item("gap") { Gap(16.dp) }
         if (songs.isEmpty()) { if (head != null) item("none") {
-            if (m.loading || m.error) LoadGate(m.error, { m.load() }) { SongColumnSkeleton(Modifier.padding(top = 8.dp)) } else Note("Nothing here yet")
+            if (m.loading || m.error) LoadGate(m.error, { m.load() }) { SongColumnSkeleton(Modifier.padding(top = 8.dp)) } else Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Note("Nothing here yet")
+                if (editable != null) Row(Modifier.padding(top = 16.dp).named("Add songs").tap { PlaylistEditor.target = PlaylistTarget(editable, adding = true) }.height(40.dp).background(SurfaceHi, CircleShape).padding(horizontal = 18.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) { Sym(Ic.plus, 14, Pink); Txt("Add songs", q(15, Pink)) }
+            }
         } } else itemsIndexed(songs, { i, _ -> keys[i] }, { _, _ -> "song" }) { i, s ->
-            SongRow(s, i, Modifier.animateItem(), showIndex = false, rowBg = if (favPage) hex(0x2A1218) else null) { PlayerModel.play(songs, it) }
+            SongRow(s, i, Modifier.animateItem(), showIndex = false, rowBg = if (favPage) hex(0x2A1218) else null, takeOff = editable?.let { p -> { Playlists.drop(s, p) { m.songs = m.songs.filter { it !== s } } } }) { PlayerModel.play(songs, it) }
         }
         // two placeholder rows under the library's songs while the rest are looked for online
         if (m.lookingMore && songs.isNotEmpty()) item("looking") {

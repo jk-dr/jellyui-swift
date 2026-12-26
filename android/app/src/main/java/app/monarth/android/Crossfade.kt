@@ -83,6 +83,15 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
         heardFrom = if (shares.size > 1) max(0.0, min(from, switchAt - 0.3)) else 0.0
         heardTo = if (shares.size > 1) min(joinB, max(to, switchAt + 0.3)) else joinB
     }
+    /** the seconds of the clip in which anything is done to either song: from where the first one's speed or pitch changes or a bar of it
+     *  goes round, until the second one plays as it always does (never shorter than what is heard of both) */
+    val spanFrom: Double
+    val spanTo: Double
+    init {
+        fun changed(m: List<Pair<Double, Double>>) = m.zipWithNext().filter { (a, b) -> b.first > a.first && kotlin.math.abs((b.second - a.second) / (b.first - a.first) - 1) > 0.01 }
+        spanFrom = max(0.0, minOf(heardFrom, changed(mapA).firstOrNull()?.first?.first ?: heardFrom, loop?.clip ?: heardFrom))
+        spanTo = min(joinB, max(heardTo, changed(map).lastOrNull()?.second?.first ?: heardTo))
+    }
     /** the songs change over at once: nothing is shown of both */
     val quick: Boolean get() = heardTo - heardFrom < 3
     /** how much of the second song is heard when the clip is at `t`, 0 to 1. Not said by the server: slowly at first, half at `switchAt`,
@@ -112,11 +121,11 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
             val v = voices(t); val at = if (second) wordsSecond(t) else wordsFirst(t)
             (if (second) v.second else v.first) > 0.25 && sung.any { at in it }
         } >= 4
-    /** how bright a song's words are at `t`: by how much of the voices is its own, and not at all while it is too quiet or nobody sings in it */
+    /** how bright a song's words are at `t`: by how loud its voice is, and not at all while it is too quiet or nobody sings in it */
     fun glow(sung: List<ClosedFloatingPointRange<Double>>, second: Boolean, t: Double): Double {
         val v = voices(t); val mine = if (second) v.second else v.first; val at = if (second) wordsSecond(t) else wordsFirst(t)
         if (mine <= 0.1 || sung.none { it.start - 1.3 <= at && at <= it.endInclusive + 0.5 }) return 0.0
-        return min(1.0, (mine - 0.1) / 0.25) * Math.pow(mine / (v.first + v.second), 0.6)
+        return min(1.0, (mine - 0.1) / 0.25)
     }
     /** where each song's words are at `t`: the second is silent before its first point, the first stops or is gone after its last */
     fun wordsFirst(t: Double) = first(if (mapA.size > 1) min(t, mapA.last().first) else t)
@@ -207,7 +216,9 @@ fun align(ref: ShortArray, hay: ShortArray, most: Int, guess: Int): Int? {
         while (i < n) { e += abs(ref[2 * i] - hay[2 * (p + i)]) + abs(ref[2 * i + 1] - hay[2 * (p + i) + 1]); if (e >= best) break; i++ }
         if (e < best) { best = e; at = p }
     }
-    return at.takeIf { best < loud / 4 }
+    // (as measured over all the server's clips: the small copy, coded more coarsely, is up to half as far off as its own loudness at the
+    // right place; a wrong place is over four fifths)
+    return at.takeIf { best < loud * 3 / 5 }
 }
 
 /** Whether the clip's sound from `at` on is in a song about where it should be (within 0.1 s). A saved copy can be another file than

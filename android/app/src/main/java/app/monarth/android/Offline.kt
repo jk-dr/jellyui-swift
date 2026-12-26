@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonElement
 object KeptPlaylists {
     val ids: List<String> get() = Prefs.strings("keptPlaylists")
     fun add(id: String) = Prefs.set("keptPlaylists", (listOf(id) + ids.filter { it != id }).take(60))
+    fun drop(id: String) = Prefs.set("keptPlaylists", ids.filter { it != id })
     /** the playlist's songs that are on the phone, from its last copy */
     fun songs(id: String): List<Item> = (Api.saved<ItemsResult>("/Playlists/$id/Items", Api.playlistQuery())?.items ?: emptyList()).filter { SongCache.isSaved(it.id) }
     /** kept playlists with something to play, with their details */

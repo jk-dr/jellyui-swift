@@ -174,7 +174,7 @@ private class HomeModel {
 fun HomeScreen() {
     val m = rememberPage("home") { HomeModel() }
     val w = pageWidth()
-    val cw = minOf(w - 56.dp, 460.dp)
+    val cw = minOf((w - 76.dp) / 2, 240.dp) // two whole ones and the edge of the next
     val h = m.home
     OnShown { m.refreshOld() }
     // back from a film: what is left to watch has changed
@@ -191,12 +191,12 @@ fun HomeScreen() {
 
         if (Settings.homeContinue && m.resume.isNotEmpty()) {
             item("continue-head") { HomeHeader("Continue Watching", 26.dp) }
-            item("continue") { HomeRow(cw * 0.5625f, snap = true) { items(m.resume, { it.id }) { c -> Box(Modifier.animateItem().offline { Local.has(c) }) { ContinueCard(c, cw) } } } }
+            item("continue") { HomeRow(cw * 0.5625f + 46.dp, snap = true) { items(m.resume, { it.id }) { c -> Box(Modifier.animateItem().offline { Local.has(c) }) { ContinueCard(c, cw) } } } }
         }
 
         // requests waiting for approval are in the notifications (the bell), not here
         if (Settings.homeLibraries) {
-            item("libs-head") { HomeHeader("Libraries", if (Settings.homeContinue && m.resume.isNotEmpty()) 36.dp else 26.dp) }
+            item("libs-head") { HomeHeader("Libraries", if (Settings.homeContinue && m.resume.isNotEmpty()) 28.dp else 26.dp) }
             item("libs") {
                 val libs = m.libs
                 if (libs.isEmpty() && (!m.loaded || m.libsFailed)) LoadGate(m.libsFailed, { m.load(true) }) {
@@ -400,24 +400,21 @@ private fun ContinueCard(it: Item, width: Dp) {
     // an episode shows its own still (the series' picture only when the episode has none)
     val still = if (episode) it.imageTag("Primary")?.let { t -> Api.url("/Items/${it.id}/Images/Primary", mapOf("maxHeight" to 540, "quality" to 85, "tag" to t)) } else null
     val box = remember(it.id) { ZoomBox(16f) } // the series' or film's page grows out of this card
-    Box(Modifier.size(width, width * 0.5625f).zoomBox(box)) {
-        Box(Modifier.fillMaxSize().named("Play $title").tap { Nav.play = PlayRequest(it.id) }.clip(RoundedCornerShape(16.dp)).background(Surface)) {
+    Column(Modifier.width(width)) {
+        Box(Modifier.size(width, width * 0.5625f).zoomBox(box).named("Play $title").tap { Nav.play = PlayRequest(it.id) }.clip(RoundedCornerShape(12.dp)).background(Surface)) {
             (still ?: Pic.backdrop(it, 540))?.let { u -> Pic_(u, Modifier.fillMaxSize(), 0.dp) }
-            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Bg.copy(alpha = 0.85f), 0.5f to Bg.copy(alpha = 0.15f), 1f to Bg.copy(alpha = 0.55f))))
-            Box(Modifier.align(Alignment.Center).size(54.dp).background(Color.Black.copy(alpha = 0.45f), CircleShape).border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape), Alignment.Center) { Sym(Ic.play, 34) }
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.5f to Color.Transparent, 1f to Bg.copy(alpha = 0.55f))))
+            Box(Modifier.align(Alignment.Center).size(38.dp).background(Color.Black.copy(alpha = 0.45f), CircleShape).border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape), Alignment.Center) { Sym(Ic.play, 24) }
             // how far: a thick bar, the watched part white and the rest faint, with a clear gap between them
-            Row(Modifier.align(Alignment.BottomCenter).padding(horizontal = 14.dp).padding(bottom = 14.dp).fillMaxWidth().height(5.dp), Arrangement.spacedBy(3.dp)) {
+            Row(Modifier.align(Alignment.BottomCenter).padding(horizontal = 10.dp).padding(bottom = 10.dp).fillMaxWidth().height(4.dp), Arrangement.spacedBy(3.dp)) {
                 if (done > 0f) Box(Modifier.weight(done.coerceAtLeast(0.02f)).fillMaxSize().background(Color.White, CircleShape))
                 if (done < 1f) Box(Modifier.weight(1f - done).fillMaxSize().background(Color.White.copy(alpha = 0.28f), CircleShape))
             }
         }
-        // the series' or film's page: the i and the whole title (and episode line) are one button
-        Row(Modifier.widthIn(max = width - 8.dp).named("Open $title").tap { Nav.open(page, title, if (episode) null else Pic.poster(it, 600), box) }.padding(start = 16.dp, top = 12.dp, end = 10.dp, bottom = 10.dp), Arrangement.spacedBy(8.dp)) {
-            Sym(Ic.info, 24, modifier = Modifier.padding(top = 1.dp))
-            Column {
-                Txt(title, q(20, hex(0xF2F2F2), shadow = WordShadow), lines = 1)
-                if (sub.isNotEmpty()) Txt(sub, q(13, MidText, shadow = WordShadow), lines = 1)
-            }
+        // the name under it (and the episode's line) opens the series' or film's page
+        Column(Modifier.fillMaxWidth().height(46.dp).named("Open $title").tap { Nav.open(page, title, if (episode) null else Pic.poster(it, 600), box) }.padding(horizontal = 2.dp).padding(top = 8.dp), Arrangement.spacedBy(2.dp)) {
+            Txt(title, q(14, hex(0xE6E6E6)), lines = 1)
+            Txt(sub.ifEmpty { it.productionYear?.toString() ?: "" }, q(12, hex(0x9A9AA0)), lines = 1)
         }
     }
 }

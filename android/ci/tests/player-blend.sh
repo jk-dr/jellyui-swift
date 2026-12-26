@@ -21,7 +21,7 @@ adb shell am force-stop "$PKG"
 launch play -e songs "$(songs 2)" -e seek 54
 wait_said Playing "^$(song 2) "
 tap 300 2010
-wait_said Stopped "^$(song 2) \(59\|60\) " 40
+wait_said Stopped "^$(song 2) (59|60) " 40
 sleep 2
 shot at-the-end
 n=$(said Playing | grep -c "^$(song 2) ")

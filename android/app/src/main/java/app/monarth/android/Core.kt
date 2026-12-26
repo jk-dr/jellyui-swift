@@ -86,6 +86,8 @@ data class Item(
     val backdropImageTags: List<String>? = null, val albumId: String? = null, val album: String? = null, val albumArtist: String? = null,
     val albumPrimaryImageTag: String? = null, val artists: List<String>? = null, val seriesId: String? = null, val seriesName: String? = null,
     val seriesPrimaryImageTag: String? = null, val seasonId: String? = null, val parentIndexNumber: Int? = null, val indexNumber: Int? = null,
+    /** its place in the playlist it was listed for */
+    val playlistItemId: String? = null,
     val childCount: Int? = null, val userData: UserData? = null, val parentBackdropItemId: String? = null,
     val parentBackdropImageTags: List<String>? = null, val primaryImageTag: String? = null, val itemId: String? = null,
     val people: List<Person>? = null, val chapters: List<ChapterInfo>? = null, val trickplay: Map<String, Map<String, TrickInfo>>? = null,
@@ -292,8 +294,6 @@ object Api {
 
     /** False when it didn't reach the server (the person is told; the caller puts the heart back). */
     suspend fun setFavourite(id: String, on: Boolean): Boolean = change(if (on) "Couldn’t add the favourite" else "Couldn’t remove the favourite") { request("/Users/$uid/FavoriteItems/$id", method = if (on) "POST" else "DELETE") }
-    suspend fun addToPlaylist(pid: String, ids: List<String>): Boolean = change("Couldn’t add to the playlist") { request("/Playlists/$pid/Items", mapOf("ids" to ids.joinToString(","), "userId" to uid), "POST") }
-    suspend fun createPlaylist(name: String, ids: List<String>): Boolean = change("Couldn’t make the playlist") { request("/Playlists", method = "POST", body = mapOf("Name" to name, "Ids" to ids, "UserId" to uid, "MediaType" to "Audio")) }
 
     /** Runs a change the person made; if it fails they are told, instead of it looking saved. */
     suspend fun change(title: String, f: suspend () -> Unit): Boolean = try { f(); true } catch (e: Exception) {

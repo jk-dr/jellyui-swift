@@ -238,9 +238,9 @@ internal object EditApi {
     }
 }
 
-private val INK = hex(0xECECEC)
-private val HINT = hex(0x5A5A60)
-private fun Modifier.card() = RoundedCornerShape(20.dp).let { fillMaxWidth().clip(it).background(hex(0x161618)).border(0.5.dp, Color.White.copy(alpha = 0.08f), it) }
+internal val INK = hex(0xECECEC)
+internal val HINT = hex(0x5A5A60)
+internal fun Modifier.card() = RoundedCornerShape(20.dp).let { fillMaxWidth().clip(it).background(hex(0x161618)).border(0.5.dp, Color.White.copy(alpha = 0.08f), it) }
 
 /** What is typed in the editor, and what of it is new. */
 private class EditModel(val id: String) {
@@ -322,7 +322,7 @@ private class EditModel(val id: String) {
 }
 
 /** at most 2000 points on its longer side: a photo straight from the camera is far larger than any screen shows */
-private suspend fun shrink(u: Uri): Bitmap? = withContext(Dispatchers.IO) { runCatching {
+internal suspend fun shrink(u: Uri): Bitmap? = withContext(Dispatchers.IO) { runCatching {
     ImageDecoder.decodeBitmap(ImageDecoder.createSource(App.ctx.contentResolver, u)) { d, info, _ ->
         d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         val k = minOf(1f, 2000f / maxOf(info.size.width, info.size.height, 1))
@@ -377,7 +377,7 @@ fun EditScreen(id: String) {
 }
 
 /** nothing in it can be touched (while saving) */
-private fun Modifier.held() = pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() } } }
+internal fun Modifier.held() = pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() } } }
 
 @Composable
 private fun Picture(m: EditModel, photos: () -> Unit, online: () -> Unit) = Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
@@ -404,7 +404,7 @@ private fun Picture(m: EditModel, photos: () -> Unit, online: () -> Unit) = Colu
 @Composable private fun Label(t: String, modifier: Modifier = Modifier) = Txt(t, q(16, INK), modifier, 1)
 
 @Composable
-private fun Input(value: String, set: (String) -> Unit, name: String, style: TextStyle, modifier: Modifier = Modifier, hint: String = "None", lines: IntRange = 1..1, keys: KeyboardOptions = KeyboardOptions.Default, done: (() -> Unit)? = null) {
+internal fun Input(value: String, set: (String) -> Unit, name: String, style: TextStyle, modifier: Modifier = Modifier, hint: String = "None", lines: IntRange = 1..1, keys: KeyboardOptions = KeyboardOptions.Default, done: (() -> Unit)? = null) {
     val focus = LocalFocusManager.current
     // the keyboard leaves the whole box to be seen, with a little room under it (by itself only the cursor's line is kept clear)
     val clear = remember { BringIntoViewRequester() }
@@ -422,7 +422,7 @@ private fun Input(value: String, set: (String) -> Unit, name: String, style: Tex
 private val STATUS = listOf("" to "Not set", "Continuing" to "Continuing", "Ended" to "Ended", "Unreleased" to "Unreleased")
 
 /** a tap anywhere on a row with a text box goes to the box (which is what has the row's name for a screen reader) */
-private fun Modifier.tapTo(f: FocusRequester) = pointerInput(f) { detectTapGestures { f.requestFocus() } }
+internal fun Modifier.tapTo(f: FocusRequester) = pointerInput(f) { detectTapGestures { f.requestFocus() } }
 
 @Composable
 private fun FieldRow(m: EditModel, f: EditField) {

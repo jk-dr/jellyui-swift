@@ -913,7 +913,11 @@ object PlayerModel {
     /** the two songs of the join under way, for the screen: both songs' lyrics and colours are shown, by how much is heard of each */
     class Blend(val a: Item, val b: Item, val join: MixJoin)
     private var blended by mutableStateOf<Blend?>(null)
-    val blend: Blend? get() = if (mixing) blended else null
+    /** a bar of this song goes round in the join: its words fade away meanwhile, over this long, and the next song's come up on their own */
+    class LoopFade(val song: String, val over: Int)
+    var loopFade by mutableStateOf<LoopFade?>(null); private set
+    private var both by mutableStateOf(false) // (the label stays up longer than both are heard)
+    val blend: Blend? get() = if (mixing && both) blended else null
     /** the join's clip `d` seconds from now */
     private fun clipAt(d: Double): Pair<MixJoin, Double>? {
         val p = made ?: return null; val c = cur ?: return null; val j = c.join ?: return null
@@ -988,7 +992,7 @@ object PlayerModel {
         }
         cutKey = c.key; prepared = t; joiner.armed = true
         DebugLog.log("mix", "ready: joins at ${join.outA.toInt()} s${if (clip.extension == "m4a") ", small clip" else ""}")
-        mixMark = MixMark(a.id, minOf(join.first(join.heardFrom), join.lastA), join.lastA, false)
+        mixMark = MixMark(a.id, minOf(join.first(join.spanFrom), join.lastA), join.lastA, false)
     }
 
     /** The server takes a while over a pair it hasn't joined before: the pair after this one is asked for from the start, not once this
@@ -1057,12 +1061,23 @@ object PlayerModel {
         // the screen shows a mix for as long as two songs are heard at once
         App.main {
             val j = p.join!!; fun at() = exo.currentPosition / 1000.0 + JoinedSound.START
-            while (cur === p && at() < j.heardFrom) delay(((j.heardFrom - at()) * 1000).toLong().coerceIn(10, 250))
+            suspend fun until(t: Double) { while (cur === p && at() < t) delay(((t - at()) * 1000).toLong().coerceIn(10, 250)) }
+            both = false
+            until(j.spanFrom)
             if (cur !== p) return@main
             mixing = true
-            while (cur === p && at() < j.heardTo) delay(((j.heardTo - at()) * 1000).toLong().coerceIn(10, 250))
+            until(j.heardFrom); if (cur === p) both = true
+            until(j.heardTo); if (cur === p) both = false
+            until(j.spanTo)
             if (cur === p || cur?.join == null) { mixing = false; mixTail = null }
         }
+        val old = current?.id
+        loopFade = null
+        p.join?.loop?.let { l -> App.main {
+            fun at() = exo.currentPosition / 1000.0 + JoinedSound.START
+            while (cur === p && !p.shown && at() < l.clip) delay(((l.clip - at()) * 1000).toLong().coerceIn(10, 250))
+            if (cur === p && !p.shown && old != null) { loopFade = LoopFade(old, ((p.join!!.switchAt - at() - 0.2) * 1000).toInt().coerceAtLeast(400)); while (cur === p) delay(500); loopFade = null }
+        } }
         App.main {
             while (cur === p && !p.shown) {
                 val left = p.join!!.switchAt - JoinedSound.START - exo.currentPosition / 1000.0
@@ -1079,7 +1094,7 @@ object PlayerModel {
         heard = minOf(heardDur, heard + restHeard); restHeard = 0.0 // left through a join: its end counts as heard
         if (next?.id != p.it.id) queue = queue.take(index + 1) + p.it + queue.drop(index + 1) // (the queue was changed during the join: it plays on)
         takeOn(p, p.it)
-        p.join?.let { if (exo.currentPosition / 1000.0 + JoinedSound.START < it.heardTo) mixTail = MixMark(p.it.id, it.second(it.heardFrom), it.second(it.heardTo), true) }
+        p.join?.let { if (exo.currentPosition / 1000.0 + JoinedSound.START < it.spanTo) mixTail = MixMark(p.it.id, it.second(it.spanFrom), it.second(it.spanTo), true) }
     }
 
     /** The song ended and the next one, waiting behind it, is already playing with no gap: it is taken on as the current song.

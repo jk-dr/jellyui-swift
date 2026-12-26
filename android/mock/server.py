@@ -76,6 +76,7 @@ class State:
         self.sw = json.loads(json.dumps(SWITCHES))
         self.lib = data.Library()
         self.uploads = {}
+        self.shut = {}  # playlists only their owner sees
         self.pictures = OrderedDict()
         self.mixes = set()  # pairs of songs asked about once already
         self.pictureBytes = 0
@@ -1410,6 +1411,7 @@ def _(h):
         raise Bad(400)
     i = mk(KIND["playlist"], 1000 + len(S.lib.playlists) + int(time.time()) % 100000 * 100)
     S.lib.playlist(i, n, [norm(x) for x in b.get("Ids") or split(h.q.get("ids"))])
+    S.shut[i] = not b.get("IsPublic", True)
     h.ok({"Id": i})
 
 
@@ -1418,6 +1420,27 @@ def the_list(i):
     if i not in S.lib.playlists:
         raise Bad(404)
     return i
+
+
+@on("/Playlists/{}")
+def _(h, i):
+    i = the_list(i)
+    h.ok({"OpenAccess": not S.shut.get(i), "Shares": [], "ItemIds": [s for _, s in S.lib.playlists[i]]})
+
+
+@on("/Playlists/{}", "POST")
+def _(h, i):
+    i, b = the_list(i), h.json({}) or {}
+    if b.get("Name"):
+        S.lib.items[i].update(Name=b["Name"], SortName=b["Name"].lower())
+    if b.get("IsPublic") is not None:
+        S.shut[i] = not b["IsPublic"]
+
+
+@on("/Playlists/{}/Users/{}")
+def _(h, i, u):
+    the_list(i)
+    h.ok({"UserId": u, "CanEdit": bool(USERS[h.me][1])})  # everyone else only looks
 
 
 @on("/Playlists/{}/Items")
@@ -1432,7 +1455,9 @@ def _(h, i):
 
 @on("/Playlists/{}/Items", "POST")
 def _(h, i):
-    S.lib.put(the_list(i), [norm(x) for x in split(h.q.get("ids")) if S.find(x)])
+    i = the_list(i)
+    have = {s for _, s in S.lib.playlists[i]}  # (as the real one: a song already there isn't put on twice)
+    S.lib.put(i, [norm(x) for x in split(h.q.get("ids")) if S.find(x) and norm(x) not in have])
 
 
 @on("/Playlists/{}/Items", "DELETE")

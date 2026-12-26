@@ -150,7 +150,6 @@ internal class SettingHit(val label: String, val page: SettingsPage, val words: 
 // MARK: - Controls
 
 private val CARD = hex(0x161618)
-private val INK = hex(0xECECEC)
 /** the switches' colour when on: the app's pink is too pale for a white knob to show on it */
 private val SWITCH = hex(0xE07F8B)
 

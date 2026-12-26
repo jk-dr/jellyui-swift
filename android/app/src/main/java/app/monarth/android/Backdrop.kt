@@ -56,6 +56,9 @@ object LowPower {
     }
 }
 
+/** A join: the first song's lamp as it stood at `t`, and the second one's colours, coming up over it. */
+private class LampSweep(val a: FloatArray, val b: FloatArray, val cover: String, val t: Double)
+
 /** The lamp's colours: those shown and those fading in, and its clock. */
 private class Lamp(cover: String?) {
     val known = cover?.let { CoverColours.cached(it) }
@@ -72,9 +75,18 @@ private class Lamp(cover: String?) {
     /** a join: the two covers' colours, and those last drawn in it */
     var both: Pair<FloatArray, FloatArray>? = null
     private var drawn: FloatArray? = null
-    fun colours(now: Long): FloatArray { val p = both ?: return Lava.mix(a, b, amount(now)); return Lava.mix(p.first, p.second, PlayerModel.blendShare().toFloat()).also { drawn = it } }
+    var sweep by mutableStateOf<LampSweep?>(null)
+    fun colours(now: Long): FloatArray { sweep?.let { return it.b }; val p = both ?: return Lava.mix(a, b, amount(now)); return Lava.mix(p.first, p.second, PlayerModel.blendShare().toFloat()).also { drawn = it } }
     /** the join is over, or cut short by a skip: on from the colours it had come to */
-    suspend fun land() {
+    suspend fun land(cover: String?) {
+        sweep?.let { s ->
+            // the second song's lamp is the one shown from here on (cut short before it was half way: the first one's)
+            val done = cover == s.cover
+            a = if (done || MixSweep.k > 0.5f) s.b else s.a; b = a; fadeFrom = null
+            if (done) shown = cover else if (shown == s.cover) shown = null
+            sweep = null
+            return
+        }
         val c = drawn; both = null; drawn = null
         if (c == null || c.contentEquals(b)) return
         val now = System.nanoTime(); a = c; fadeLen = 0.35; fadeFrom = now
@@ -98,13 +110,13 @@ private class Lamp(cover: String?) {
  *  the picture is smooth and cheap. `covered`: hidden behind something opaque: nothing is drawn until it shows again. `smooth`
  *  false: a skip; only a very short fade to the new colours. */
 @Composable
-fun BackdropView(cover: String?, playing: Boolean, modifier: Modifier = Modifier, smooth: Boolean = true, covered: Boolean = false, /** a join: the colours go from the first cover's to the second's by how much of each song is heard */ pair: Pair<String, String>? = null) {
+fun BackdropView(cover: String?, playing: Boolean, modifier: Modifier = Modifier, smooth: Boolean = true, covered: Boolean = false, /** a join: the colours go from the first cover's to the second's by how much of each song is heard */ pair: Pair<String, String>? = null, /** the songs change over at once: the colours just turn into the other's */ quick: Boolean = false) {
     // the cover's colours are usually known already (the player bar loaded them): the first frame has them, no fade from grey
     val lamp = remember { Lamp(cover) }
     LaunchedEffect(pair) {
-        if (pair == null) { lamp.land(); return@LaunchedEffect }
+        if (pair == null) { lamp.land(cover); return@LaunchedEffect }
         val x = CoverColours.load(pair.first); val y = CoverColours.load(pair.second)
-        if (x != null && y != null) lamp.both = Lava.palette(x) to Lava.palette(y)
+        if (x != null && y != null) { if (quick) lamp.both = Lava.palette(x) to Lava.palette(y) else lamp.sweep = LampSweep(Lava.palette(x), Lava.palette(y), pair.second, lamp.t) }
     }
     LaunchedEffect(cover) {
         if (cover == null) { lamp.show(Lava.monarth, null, smooth); return@LaunchedEffect }
@@ -137,28 +149,41 @@ fun BackdropView(cover: String?, playing: Boolean, modifier: Modifier = Modifier
         val p = m.measure(c.copy(minWidth = c.maxWidth / 4 + 1, maxWidth = c.maxWidth / 4 + 1, minHeight = c.maxHeight / 4 + 1, maxHeight = c.maxHeight / 4 + 1))
         layout(c.maxWidth, c.maxHeight) { p.placeWithLayer(0, 0) { transformOrigin = TransformOrigin(0f, 0f); scaleX = 4f; scaleY = 4f; alpha = seen; compositingStrategy = CompositingStrategy.Offscreen } }
     }
-    Box(modifier.then(small)) {
+    val sweep = lamp.sweep
+    @Composable fun draw(still: LampSweep?, m: Modifier) = Box(m.then(small)) {
         val sh = remember { if (Build.VERSION.SDK_INT >= 33) runCatching { RuntimeShader(Lava.AGSL) }.onFailure { DebugLog.log("lava", "no shader: ${it.message}") }.getOrNull() else null }
-        if (Build.VERSION.SDK_INT >= 33 && sh != null) Shaded(sh, lamp) { tick.intValue } else Painted(lamp) { tick.intValue }
+        // (the first song's lamp stands still under the second one's: one lamp is drawn, as always)
+        if (Build.VERSION.SDK_INT >= 33 && sh != null) Shaded(sh, lamp, still) { if (still == null) tick.intValue else 0 } else Painted(lamp, still) { if (still == null) tick.intValue else 0 }
     }
+    Box(modifier) {
+        if (sweep != null) draw(sweep, Modifier)
+        draw(null, Modifier.graphicsLayer { alpha = if (sweep != null) MixSweep.k else 1f })
+    }
+}
+
+/** In a join the second song has a background of its own, which fades in over the first one's and its words: how far, 0 to 1. */
+object MixSweep {
+    var k by androidx.compose.runtime.mutableFloatStateOf(0f)
+    /** the words of the two songs: the first one's go early and the second one's come late, so they are never both strong */
+    fun words(new: Boolean): Float { val u = (if (new) (k - 0.35f) / 0.65f else 1 - k / 0.65f).coerceIn(0f, 1f); return u * u * (3 - 2 * u) }
 }
 
 @RequiresApi(33)
 @Composable
-private fun Shaded(sh: RuntimeShader, lamp: Lamp, tick: () -> Int) {
+private fun Shaded(sh: RuntimeShader, lamp: Lamp, still: LampSweep?, tick: () -> Int) {
     val blobs = remember { FloatArray(Lava.count * 7) }
     Box(Modifier.fillMaxSize().drawBehind {
         tick()
         sh.setFloatUniform("size", size.width, size.height)
-        sh.setFloatUniform("b", Lava.blobs(lamp.t, (size.width / size.height).toDouble(), blobs))
-        sh.setFloatUniform("c", lamp.colours(System.nanoTime()))
+        sh.setFloatUniform("b", Lava.blobs(still?.t ?: lamp.t, (size.width / size.height).toDouble(), blobs))
+        sh.setFloatUniform("c", still?.a ?: lamp.colours(System.nanoTime()))
         drawRect(ShaderBrush(sh))
     })
 }
 
 /** Android 12: the picture worked out by the processor, very small, then stretched and blurred. Shapes this soft lose nothing by it. */
 @Composable
-private fun Painted(lamp: Lamp, tick: () -> Int) {
+private fun Painted(lamp: Lamp, still: LampSweep?, tick: () -> Int) {
     var image by remember { mutableStateOf<Bitmap?>(null) }
     var size by remember { mutableStateOf(Size.Zero) }
     LaunchedEffect(size) {
@@ -169,7 +194,7 @@ private fun Painted(lamp: Lamp, tick: () -> Int) {
         while (true) {
             // (paused, nothing changes and nothing is worked out)
             last = snapshotFlow { tick() }.first { it != last }
-            val b = Lava.blobs(lamp.t, w.toDouble() / h); val c = lamp.colours(System.nanoTime())
+            val b = Lava.blobs(still?.t ?: lamp.t, w.toDouble() / h); val c = still?.a ?: lamp.colours(System.nanoTime())
             val at = two[n++ % 2]
             withContext(Dispatchers.Default) { Lava.paint(b, c, w, h, px); at.setPixels(px, 0, w, 0, 0, w, h) }
             image = at

@@ -137,7 +137,7 @@ private class Columns { var last = emptyList<LyricColumn>(); val leaving = andro
 @Composable
 private fun mixShare(on: Boolean): androidx.compose.runtime.State<Float> {
     val k = remember { androidx.compose.runtime.mutableFloatStateOf(PlayerModel.blendShare().toFloat()) }
-    LaunchedEffect(on) { if (on) while (true) { k.floatValue = PlayerModel.blendShare().toFloat(); delay(60); Front.wait() } }
+    LaunchedEffect(on) { if (on) while (true) { k.floatValue = PlayerModel.blendShare().toFloat(); MixSweep.k = k.floatValue; delay(60); Front.wait() } }
     return k
 }
 /** How bright a column's words are in a join: by how much its voice is heard; gone while nobody sings in it. */
@@ -490,7 +490,7 @@ fun NowPlaying() = BoxWithConstraints(Modifier.fillMaxSize()) {
             // the phone's layout, in the middle of a wider window; the other layouts place their parts in the whole of it
             val col = if (plan.kind == FullKind.column) Modifier.offset(x = plan.x.dp).width(plan.W.dp).fillMaxHeight() else Modifier.fillMaxSize()
             Box(Modifier.fillMaxSize().then(behind)) {
-                BackdropView(cover, PlayerModel.isPlaying, Modifier.fillMaxSize(), smooth = PlayerModel.smoothChange, pair = blend?.let { x -> Pic.square(x.a, 160)?.let { a -> Pic.square(x.b, 160)?.let { a to it } } })
+                BackdropView(cover, PlayerModel.isPlaying, Modifier.fillMaxSize(), smooth = PlayerModel.smoothChange, pair = blend?.let { x -> Pic.square(x.a, 160)?.let { a -> Pic.square(x.b, 160)?.let { a to it } } }, quick = blend?.join?.quick == true)
                 if (late) GrainView()
             }
             if (showLyrics || lyricsUp || (st.isCarried && st.canLyrics)) Box(col) { LyricsLayer(st, early, woke, showLyrics, queued) }
@@ -592,11 +592,16 @@ private fun LyricsLayer(st: FullState, early: Boolean, woke: Int, showLyrics: Bo
             val gone = c in up.leaving
             val there = remember { Animatable(if (c.id in up.quiet) 1f else 0f) }
             LaunchedEffect(gone) { there.animateTo(if (gone) 0f else 1f, tween(if (PlayerModel.mixing) 600 else 220, easing = if (gone) EaseOut else EaseIn)); if (gone) up.leaving.remove(c) }
-            // two songs run into one another: their lines lie over each other in the same place, each as bright as its voice is loud
+            // two songs run into one another: their lines lie in the same place, and the second song's background and words fade in over the first's
             val k = mixGlow(c)
             val hidden = animateFloatAsState(if (risen && c.side != 0 && c.song != PlayerModel.current?.id) 0f else 1f, tween(400, easing = EaseInOut), label = "hidden")
+            // while the join plays a bar of a song round and round, its words fade away
+            val f = PlayerModel.loopFade?.takeIf { it.song == c.song }
+            val round = animateFloatAsState(if (f != null) 0f else 1f, tween(f?.over ?: 400, easing = EaseInOut), label = "round")
             Box(Modifier.fillMaxSize().graphicsLayer {
-                alpha = there.value * hidden.value * k.value
+                PlayerModel.blend?.let { b -> if (!b.join.quick && b.a.id != b.b.id && (c.song == b.a.id || c.song == b.b.id)) alpha = MixSweep.words(c.song == b.b.id) }
+            }.graphicsLayer {
+                alpha = there.value * hidden.value * k.value * round.value
             }) {
                 CompositionLocalProvider(LocalInk provides (c.ink ?: st.look.ink)) {
                     LyricsView(c.lines, c.song, area, unseen = unseen, tappable = !gone && showLyrics && !queued && c.song == st.lyricsFor, topInset = if (phone) (-12).dp else 32.dp, bottomInset = ((if (phone) g.H else p.height) * 0.4f).dp,
@@ -721,7 +726,7 @@ private fun EdgeFades(st: FullState) {
     val pair = remember(blend) { blend?.let { x -> Pic.square(x.a, 160)?.let(CoverInk::cached)?.let { a -> Pic.square(x.b, 160)?.let(CoverInk::cached)?.let { a to it } } } }
     Box(Modifier.fillMaxSize().drawBehind {
         val was = st.look; val x = pair
-        val l = if (x == null) was else { val m = x.first.to(x.second, mix.value.toDouble()); CoverLook(was.ink, m.top, m.bottom) }; val k = a.value
+        val l = if (x == null) was else x.first.to(x.second, mix.value.toDouble()).let { v -> CoverLook(was.ink, v.top, v.bottom) }; val k = a.value
         fun stops(c: Rgb, up: Boolean) = Array(9) { n -> val i = if (up) 8 - n else n; (if (up) 1 - CoverInk.fadeAt[i] else CoverInk.fadeAt[i]) to c.color(alpha = CoverInk.fadeAlpha[i] * k) }
         drawRect(Brush.verticalGradient(*stops(l.top, false), startY = 0f, endY = size.height * 0.22f), size = Size(size.width, size.height * 0.22f))
         drawRect(Brush.verticalGradient(*stops(l.bottom, true), startY = size.height * 0.62f, endY = size.height), Offset(0f, size.height * 0.62f), Size(size.width, size.height * 0.38f))
