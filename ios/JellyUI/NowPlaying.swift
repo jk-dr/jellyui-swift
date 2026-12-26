@@ -1175,7 +1175,7 @@ struct PlayBar: View {
                 bar
                     // while two songs run into one another: its name over the bar
                     .overlay(alignment: .top) {
-                        Text("Mixing").font(.q(13)).heavy(0.9).foregroundStyle(ink.color()).shimmer(pm.mixing)
+                        Text("Mixing").font(.q(13)).tracking(1.6).padding(.trailing, -1.6).heavy(0.9).foregroundStyle(ink.color()).shimmer(pm.mixing)
                             .padding(.horizontal, 12).padding(.vertical, 5).background(ink.color(0.16), in: Capsule())
                             .opacity(pm.mixing ? 1 : 0).animation(.easeInOut(duration: 0.6), value: pm.mixing)
                             .offset(y: -18).allowsHitTesting(false).accessibilityHidden(!pm.mixing)
