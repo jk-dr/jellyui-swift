@@ -85,7 +85,7 @@ object Mixes {
         MixJoin.read(String(Api.request("/Monarth/Mix/$a/$b", quiet = true, keep = false)))
     } catch (e: CancellationException) { throw e } catch (e: ApiError) { if (e.status == 404) supported = false; null to 0.0 } catch (e: Exception) { null to 0.0 }
 
-    /** The clip on the phone. A key never changes what it stands for, so a clip is fetched once; the last 30 are kept. */
+    /** The clip on the phone. A key never changes what it stands for, so a clip is fetched once; the last 100 are kept. */
     suspend fun file(j: MixJoin): File? = withContext(Dispatchers.IO) {
         val f = File(dir, j.key + ".flac")
         if (f.isFile) { f.setLastModified(System.currentTimeMillis()); return@withContext f }
@@ -98,7 +98,7 @@ object Mixes {
                 part.outputStream().use { o -> r.body.byteStream().copyTo(o) }
             }
             if (!part.renameTo(f)) return@withContext null
-            dir.listFiles().orEmpty().sortedByDescending { it.lastModified() }.drop(30).forEach { it.delete() }
+            dir.listFiles().orEmpty().sortedByDescending { it.lastModified() }.drop(100).forEach { it.delete() }
             f
         } catch (e: IOException) { part.delete(); null }
     }
