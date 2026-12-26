@@ -789,7 +789,7 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier) {
     LaunchedEffect(PlayerModel.mixing) { while (PlayerModel.mixing) androidx.compose.runtime.withFrameNanos { light.value = (it % 1_900_000_000L) / 1.9e9f * 1.8f - 0.4f } }
     Column(modifier.fillMaxWidth()) {
         if (mix.value > 0) Box(Modifier.fillMaxWidth().height(0.dp).wrapContentHeight(Alignment.Top, unbounded = true), Alignment.TopCenter) {
-            Txt("Mixing", q(13, ink().color()), Modifier.offset(y = (-18).dp).graphicsLayer { alpha = mix.value }.background(ink().color(0.16), CircleShape).padding(horizontal = 12.dp, vertical = 5.dp).shimmer({ mix.value }, { light.value }).heavy(0.9f))
+            Txt("Mixing", q(13, ink().color()).copy(letterSpacing = 1.6.sp), Modifier.offset(y = (-18).dp).graphicsLayer { alpha = mix.value }.background(ink().color(0.16), CircleShape).padding(start = 13.6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp).shimmer({ mix.value }, { light.value }).heavy(0.9f))
         }
         Box(Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 6.dp)
             .semantics { contentDescription = "Song position"; progressBarRangeInfo = ProgressBarRangeInfo(f(), 0f..1f); setProgress { v -> if (len.value > 0) { PlayerModel.seek(v.coerceIn(0f, 1f) * len.value); true } else false } }
