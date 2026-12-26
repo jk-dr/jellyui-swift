@@ -80,11 +80,11 @@ final class PlayerModel {
         let t = r.item.currentTime().seconds
         return t.isFinite ? r.join.slowShare(t + d) : 0
     }
-    /// how bright the words of one of its songs are
-    func blendGlow(_ sung: [ClosedRange<Double>], second: Bool) -> Double {
-        guard blend != nil, let r = riding else { return second ? 1 : 0 }
+    /// how much of the lyrics shown are the second song's
+    func blendWords(_ a: [ClosedRange<Double>], _ b: [ClosedRange<Double>]) -> Double {
+        guard blend != nil, let r = riding else { return 1 }
         let t = r.item.currentTime().seconds
-        return t.isFinite ? r.join.glow(sung, second: second, t) : 0
+        return t.isFinite ? r.join.words(a, b, t) : 0
     }
     /// the place in either song of the join under way, `d` seconds from now
     func blendPlace(_ song: String?, _ d: Double) -> Double? {
@@ -1085,12 +1085,13 @@ final class PlayerModel {
     private func mixSpan() {
         let t = riding?.item.currentTime().seconds ?? -1
         let on = riding.map { t >= $0.join.span.from && t < $0.join.span.to } ?? false
-        let both = riding.map { t >= $0.join.heard.from && t < $0.join.heard.to } ?? false
+        // (from where a bar goes round, too: the next song's words come up then)
+        let both = riding.map { t >= min($0.join.heard.from, $0.join.loop?.clip ?? .infinity) && t < $0.join.heard.to } ?? false
         if let r = riding, let l = r.join.loop, t >= l.clip {
             if loopFade == nil, !r.shown, let a = current { loopFade = LoopFade(song: a.id, over: max(0.4, r.join.switchAt - t - 0.2)) }
         } else if loopFade != nil { loopFade = nil }
         if on, !mixing { mixing = true } else if !on, mixing { mixing = false }
-        if both, blend == nil { MixSweep.shared.k = riding.map { $0.join.slowShare(t) } ?? 0; blend = blends } else if !both, blend != nil { blend = nil }
+        if both, blend == nil { MixSweep.shared.k = MixJoin.eased(blends == nil ? 0 : riding?.join.slowShare(t) ?? 0); MixSweep.shared.words = 0; blend = blends } else if !both, blend != nil { blend = nil }
         if !on, mixTail != nil { mixTail = nil }
     }
 

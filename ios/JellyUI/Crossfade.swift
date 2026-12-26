@@ -61,13 +61,16 @@ struct MixJoin {
             return a...max(a, ws.map { $0.e ?? $0.t + 0.25 }.max() ?? l.e ?? min(next ?? .infinity, t + 4))
         }
     }
-    /// whether the song is sung, loud enough to be heard, for a second or more while both run
-    func sings(_ sung: [ClosedRange<Double>], second b: Bool) -> Bool {
-        stride(from: heard.from, to: heard.to, by: 0.25).filter { t in
-            let v = voices(t), at = b ? words(second: t) : words(first: t)
-            return (b ? v.second : v.first) > 0.25 && sung.contains { $0.contains(at) }
-        }.count >= 4
+    /// How much of the lyrics shown at `t` are the second song's, 0 to 1 (the rest are the first one's, so there is never a gap): by how
+    /// much is heard of each while both are sung, the one that is sung when only one is, and the second one's when neither is.
+    func words(_ a: [ClosedRange<Double>], _ b: [ClosedRange<Double>], _ t: Double) -> Double {
+        if let l = loop, t >= l.clip { return 1 } // (a bar goes round: the next song's are up already)
+        let one = glow(a, second: false, t), two = glow(b, second: true, t), k = Self.eased(slowShare(t))
+        let x = (1 - k) * one, y = k * two + 1 - max(one, two)
+        return x + y > 0 ? y / (x + y) : 1
     }
+    /// the course of the fade: slowly at first and at the end
+    static func eased(_ k: Double) -> Double { k * k * (3 - 2 * k) }
     /// how bright a song's words are at `t`: by how loud its voice is, and not at all while it is too quiet or nobody sings in it
     func glow(_ sung: [ClosedRange<Double>], second b: Bool, _ t: Double) -> Double {
         let v = voices(t), mine = b ? v.second : v.first, at = b ? words(second: t) : words(first: t)

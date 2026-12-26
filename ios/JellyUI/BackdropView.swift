@@ -40,21 +40,11 @@ struct CoverPair: Equatable { let a: URL, b: URL; var quick = false }
 @MainActor @Observable final class MixSweep {
     static let shared = MixSweep()
     var k = 0.0
-    /// the words of the two songs: the first one's go early and the second one's come late, so they are never both strong
-    static func words(new: Bool, _ k: Double) -> Double {
-        let u = min(1, max(0, new ? (k - 0.35) / 0.65 : 1 - k / 0.65))
-        return u * u * (3 - 2 * u)
-    }
+    /// how much of the lyrics shown are the second song's (the rest are the first one's)
+    var words = 0.0
 }
-struct SweepMask: View {
-    /// the second song's words, or the first one's; nil: its background
-    let new: Bool?
-    var body: some View { let k = MixSweep.shared.k; Color.black.opacity(new.map { MixSweep.words(new: $0, k) } ?? k) }
-}
-extension EnvironmentValues {
-    /// a column of lyrics in a join: true for the second song's, false for the first's
-    @Entry var sweep: Bool?
-}
+/// the second song's background
+struct SweepMask: View { var body: some View { Color.black.opacity(MixSweep.shared.k) } }
 
 /// The full-screen backdrop: a lava lamp in the cover's colours. It draws the shader on a small view (1/4 of the screen) and stretches it, so the picture is smooth and cheap.
 struct BackdropView: View {
@@ -124,7 +114,7 @@ struct BackdropView: View {
                 TimelineView(.animation(minimumInterval: power.low ? 1.0 / 20.0 : 1.0 / 30.0, paused: still)) { tl in
                     lamp(w, h, clock.step(tl.date, running: playing), s.b).frame(width: geo.size.width, height: geo.size.height).clipped()
                 }
-                .mask { SweepMask(new: nil) }
+                .mask { SweepMask() }
             }
         }
         .ignoresSafeArea()
@@ -146,7 +136,7 @@ struct BackdropView: View {
     }
     private func colours(_ now: Date) -> [Float] {
         guard pair != nil, let p = clock.both else { return Lava.mix(a, b, amount(now)) }
-        let c = Lava.mix(p.a, p.b, Float(PlayerModel.shared.blendShare()))
+        let c = Lava.mix(p.a, p.b, Float(MixSweep.shared.k))
         clock.drawn = c
         return c
     }
