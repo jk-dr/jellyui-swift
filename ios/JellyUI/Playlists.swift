@@ -155,6 +155,60 @@ enum Playlists {
     }
 }
 
+/// Which playlists this account may change, asked once each as their tiles come up, so a held one's menu has its items at once.
+@MainActor @Observable final class PlaylistRights {
+    static let shared = PlaylistRights()
+    private var may: [String: Bool] = [:]
+    @ObservationIgnored private var asked = Set<String>()
+    private func key(_ it: Item) -> String { Api.uid + it.id }
+    func can(_ it: Item) -> Bool { may[key(it)] ?? false }
+    func ask(_ it: Item) {
+        guard it.id != "favourites", !it.id.hasPrefix("mix-"), !isFavouritesList(it), Net.shared.online, asked.insert(key(it)).inserted else { return }
+        let k = key(it)
+        Task { let c = await Playlists.canEdit(it.id); if c { may[k] = true } else { asked.remove(k) } }
+    }
+}
+
+/// What holding a playlist offers, wherever its tile is.
+struct PlaylistMenuItems: View {
+    let it: Item
+    @Environment(PlayerModel.self) private var pm
+    private let pls = PlaylistCache.shared
+
+    var body: some View {
+        Group {
+            Button { with { pm.play($0, at: 0) } } label: { Label("Play", sym: "play.fill") }
+            Button { with { pm.shuffle($0) } } label: { Label("Shuffle", sym: "shuffle") }
+            Button { with { pm.addToQueue($0); Toast.shared.say("Added to queue") } } label: { Label("Add to queue", sym: "text.badge.plus") }
+            if Net.shared.online {
+                Menu {
+                    Button { with { PlaylistEditor.shared.open(PlaylistTarget(songs: $0)) } } label: { Label("New playlist…", sym: "plus") }
+                    ForEach(pls.addable.filter { $0.id != it.id }) { p in
+                        Button { with { s in Task { await Api.addToPlaylist(p.id, s.map(\.id)) } } } label: { Label(p.title, sym: "music.note.list") }
+                    }
+                } label: { Label("Add to playlist", sym: "music.note.list") }
+                if PlaylistRights.shared.can(it) {
+                    Button { PlaylistEditor.shared.open(PlaylistTarget(playlist: it)) } label: { Label("Edit playlist", sym: "pencil") }
+                    if it.canDelete != false {
+                        Button(role: .destructive) { Confirm.shared.ask(DeletePlaylist(it: it)) } label: { Label("Delete playlist", sym: "trash") }
+                    }
+                }
+            }
+        }
+        .onAppear { pls.load() }
+    }
+
+    /// its songs are fetched when something is chosen, not when the menu opens
+    private func with(_ use: @escaping @MainActor ([Item]) -> Void) {
+        Task { @MainActor in
+            do {
+                let s = it.id == "favourites" ? await Api.favouriteSongs() : Net.shared.online ? try await Api.playlistSongs(it.id) : KeptPlaylists.songs(it.id)
+                if s.isEmpty { Toast.shared.say("No songs in \(it.title)") } else { use(s) }
+            } catch { Toast.shared.say("Couldn’t load \(it.title)") }
+        }
+    }
+}
+
 struct DeletePlaylist: ConfirmRequest {
     let it: Item
     var title: String { "Delete \u{201C}\(it.title)\u{201D}?" }
