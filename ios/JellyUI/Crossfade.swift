@@ -82,11 +82,11 @@ enum Mixes {
         return fm.fileExists(atPath: f.path) ? f : nil
     }
 
-    /// the last 30 are kept
+    /// the last 100 are kept
     private static func prune() {
         let fm = FileManager.default
         let all = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        let old = all.map { ($0, (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast) }.sorted { $0.1 > $1.1 }.dropFirst(30)
+        let old = all.map { ($0, (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast) }.sorted { $0.1 > $1.1 }.dropFirst(100)
         for (u, _) in old { try? fm.removeItem(at: u) }
     }
 
