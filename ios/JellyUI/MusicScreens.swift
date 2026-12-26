@@ -425,10 +425,14 @@ struct MusicTile: View {
     }
 
     var body: some View {
+        if it.type == "Playlist" { tile.heldMenu { PlaylistMenuItems(it: it) }.onAppear { PlaylistRights.shared.ask(it) } } else { tile }
+    }
+
+    private var tile: some View {
         let artist = it.type == "MusicArtist"
         let sub = subtitle
         let fav = it.id == "favourites" || isFavouritesList(it)
-        Button { nav.open(it.route, title: it.title, img: Pic.poster(it, h: 320), row: zoomRow) } label: {
+        return Button { nav.open(it.route, title: it.title, img: Pic.poster(it, h: 320), row: zoomRow) } label: {
             VStack(alignment: artist ? .center : .leading, spacing: 0) {
                 ZStack {
                     Color(hex: 0x181818)
