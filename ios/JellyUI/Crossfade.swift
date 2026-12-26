@@ -85,6 +85,11 @@ struct MixJoin {
         var sum = 0.0
         return MixCourse(from: from, step: step, v: raw.indices.map { i in if i > 0 { sum += raw[i] - (i > w ? raw[i - w] : 0) }; return min(1, max(0, sum / Double(w))) })
     }
+    /// The same, around the moment the second song becomes the current one.
+    var atSwitch: MixCourse {
+        let half = max(0.05, min(quick ? 0.3 : 1, switchAt - heard.from, heard.to - switchAt))
+        return MixCourse(from: switchAt - half, step: half, v: [0, 0.5, 1])
+    }
     /// the course of the fade: slowly at first and at the end
     static func eased(_ k: Double) -> Double { k * k * (3 - 2 * k) }
     /// how bright a song's words are at `t`: by how loud its voice is, and not at all while it is too quiet or nobody sings in it
