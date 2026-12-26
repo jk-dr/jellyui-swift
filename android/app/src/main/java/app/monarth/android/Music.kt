@@ -174,7 +174,8 @@ fun ListMenu(songs: List<Item>, favOn: Boolean? = null, editId: String? = null, 
     }
 }
 
-/** The items of a song's menu: Play next, Add to queue, Add to playlist, Favourite, Go to album. In the player also Shuffle and Repeat. */
+/** The items of a song's menu: Play next, Add to queue, Add to playlist, Favourite, Go to album and artist, Edit, the deletes. In the
+ *  player without the first two, nor the two places (there the name itself opens them: SongPlaces). */
 @Composable
 fun SongMenuItems(it: Item, close: () -> Unit, player: Boolean = false) {
     var lists by remember { mutableStateOf(false) }
@@ -197,16 +198,13 @@ fun SongMenuItems(it: Item, close: () -> Unit, player: Boolean = false) {
     MenuItem("Add to playlist", Ic.playlist) { lists = true }
     val fav = Favs.isFav(it)
     MenuItem(if (fav) "Remove from favourites" else "Add to favourites", if (fav) Ic.heartOff else Ic.heart) { close(); Favs.toggle(it) }
-    it.albumId?.let { a -> MenuItem("Go to album", Ic.album) { close(); PlayerModel.showFull = false; Nav.go(Route.Album(a)) } }
-    if (who.size > 1) MenuItem("Go to artist", Ic.person) { artists = true }
+    if (!player) it.albumId?.let { a -> MenuItem("Go to album", Ic.album) { close(); Nav.go(Route.Album(a)) } }
+    if (player) Unit
+    else if (who.size > 1) MenuItem("Go to artist", Ic.person) { artists = true }
     else if (who.size == 1) MenuItem("Go to artist", Ic.person) { open(who[0]) }
     else if (it.artistLine.isNotEmpty() && Net.online && !PlayerModel.isOnline(it)) MenuItem("Go to artist", Ic.person) {
         // a list saved before artists were kept with their ids: asked for now
-        close()
-        App.main {
-            val a = Api.freshSong(it.id)?.artistItems?.firstOrNull { a -> a.id != null }
-            if (a != null) open(a) else Confirm.ask(Notice("Couldn’t open the artist", "The server has no page for ${it.artistLine}."))
-        }
+        close(); findArtist(it, ::open)
     }
     // only a song that is in the library
     if (admin && Net.online && !PlayerModel.isOnline(it)) MenuItem("Edit", Ic.edit) { close(); Editor.target = it.id }
@@ -214,6 +212,30 @@ fun SongMenuItems(it: Item, close: () -> Unit, player: Boolean = false) {
     if (SongCache.isSaved(it.id)) MenuItem("Delete my download", Ic.downloadCircle, danger = true) { close(); SongCache.drop(it.id) }
     // only where the server lets this account delete it
     if (it.canDelete == true) MenuItem("Delete from storage", Ic.trash, danger = true) { close(); Confirm.ask(DeleteSong(it)) }
+}
+
+/** Asks the server who a song is by. */
+private fun findArtist(it: Item, open: (ArtistRef) -> Unit) {
+    App.main {
+        val a = Api.freshSong(it.id)?.artistItems?.firstOrNull { a -> a.id != null }
+        if (a != null) open(a) else Confirm.ask(Notice("Couldn’t open the artist", "The server has no page for ${it.artistLine}."))
+    }
+}
+
+private fun artistsOf(it: Item) = (it.artistItems ?: emptyList()).filter { a -> a.id != null }
+private fun canAskArtist(it: Item) = it.artistLine.isNotEmpty() && Net.online && !PlayerModel.isOnline(it)
+/** the name of the playing song leads somewhere (a song that isn't in the library may have neither album nor artist) */
+fun hasPlaces(it: Item) = it.albumId != null || artistsOf(it).isNotEmpty() || canAskArtist(it)
+
+/** Where the name of the playing song leads: its album, and the page of each of its artists. */
+@Composable
+fun SongPlaces(it: Item, open: Boolean, close: () -> Unit) = Menu(open, close) {
+    val who = remember(it) { artistsOf(it) }
+    fun go(r: Route) { close(); PlayerModel.showFull = false; Nav.go(r) }
+    fun artist(a: ArtistRef) = go(Route.Artist(a.id!!))
+    it.albumId?.let { a -> MenuItem("Go to album", Ic.album) { go(Route.Album(a)) } }
+    for (a in who) MenuItem(if (who.size == 1) "Go to artist" else "Go to ${a.name ?: "artist"}", Ic.person) { artist(a) }
+    if (who.isEmpty() && canAskArtist(it)) MenuItem("Go to artist", Ic.person) { close(); findArtist(it, ::artist) }
 }
 
 /** A song's menu, opening where it is put (inside a Box). */

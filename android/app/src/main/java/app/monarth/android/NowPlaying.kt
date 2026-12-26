@@ -602,14 +602,19 @@ private fun ArtStage(st: FullState, song: Item, showLyrics: Boolean) {
     Box(Modifier.fillMaxSize()) {
         val ink = st.look.ink.color()
         val shadow = with(d) { Shadow(Color.Black.copy(alpha = 0.75f), Offset(0f, 1.dp.toPx()), 4.dp.toPx()) }
+        // the name on screen: a tap lists the song's album and artists to go to (a swipe there is the screen's, as beside it)
+        var places by remember(song.id) { mutableStateOf(false) }
+        val name = Modifier.tap(label = "Go to album or artist") { if (hasPlaces(song)) places = true }
         val hush = if (showLyrics) Modifier.clearSemantics() else Modifier
         Column(hush.width(wide.dp).graphicsLayer { val n = now(); val k = max(0.01f, n[2] / max(1f, n[3])); transformOrigin = TransformOrigin(0.5f, 0f); scaleX = k; scaleY = k; alpha = big(); translationX = (n[0] + n[2] / 2 - wide / 2).dp.toPx(); translationY = (if (plan.kind == FullKind.table) plan.stand(st.nameH.value).name else n[1] + n[2]).dp.toPx() }
-            .onSizeChanged { s -> val h = s.height / d.density; if (st.nameH.targetValue != h) scope.launch { if (measured[0]) st.nameH.animateTo(h, tween(250, easing = EaseOut)) else { measured[0] = true; st.nameH.snapTo(h) } } }) {
+            .onSizeChanged { s -> val h = s.height / d.density; if (st.nameH.targetValue != h) scope.launch { if (measured[0]) st.nameH.animateTo(h, tween(250, easing = EaseOut)) else { measured[0] = true; st.nameH.snapTo(h) } } }.then(if (showLyrics) Modifier else name)) {
+            if (!showLyrics) SongPlaces(song, places) { places = false }
             Title(largeName.title, q(26, ink, shadow = shadow), Modifier.padding(top = 24.dp), center = true, bold = 1f, hidden = showLyrics)
             Title(largeName.artistLine, q(17, ink, shadow = shadow), Modifier.padding(top = 6.dp), center = true, hidden = showLyrics)
             if (st.loading && !pinned) Box(Modifier.fillMaxWidth(), Alignment.Center) { LateSpinner() }
         }
-        Column((if (showLyrics) Modifier else Modifier.clearSemantics()).width(narrow.dp).heightIn(min = 44.dp).graphicsLayer { val n = now(); alpha = 1 - big(); translationX = (n[0] + n[2] + 14).dp.toPx(); translationY = n[1].dp.toPx() }, Arrangement.Center) {
+        Column((if (showLyrics) Modifier else Modifier.clearSemantics()).width(narrow.dp).heightIn(min = 44.dp).graphicsLayer { val n = now(); alpha = 1 - big(); translationX = (n[0] + n[2] + 14).dp.toPx(); translationY = n[1].dp.toPx() }.then(if (showLyrics) name else Modifier), Arrangement.Center) {
+            if (showLyrics) SongPlaces(song, places) { places = false }
             Title(smallName.title, q(15, ink), bold = 0.7f, hidden = !showLyrics)
             Title(smallName.artistLine, q(12, ink), hidden = !showLyrics)
         }
