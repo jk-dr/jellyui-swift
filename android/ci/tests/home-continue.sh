@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Continue watching: the sideways cards, a pull that refreshes, and a library opened from its tile.
 . "$(dirname "$0")/../lib.sh"
+. "$(dirname "$0")/../screen.sh"
 fresh
 launch home
 wait_request /UserItems/Resume
@@ -10,11 +11,9 @@ sleep 0.3
 shot refreshing
 sleep 5
 [ "$(requests /UserItems/Resume)" -gt 1 ] || fail "the pull did not refresh"
-swipe 540 1900 540 300 400
-sleep 2
+see "^Continue Watching$"             # under the libraries, seen without scrolling
+[ "$(at "^Continue Watching$" | cut -d' ' -f2)" -lt 1700 ] || fail "Continue Watching is too far down"
 shot continue
-swipe 540 700 540 1900 300
-sleep 4
 tap_text Music                       # its library, in the Libraries tab
 sleep 5
 shot after-tile

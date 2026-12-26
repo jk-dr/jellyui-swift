@@ -164,7 +164,7 @@ private class HomeModel {
     }
 }
 
-/** The home page: the streaming services, libraries, genres, then continue watching. */
+/** The home page: the streaming services, libraries, continue watching (seen without scrolling), then genres. */
 @Composable
 fun HomeScreen() {
     val m = rememberPage("home") { HomeModel() }
@@ -198,6 +198,11 @@ fun HomeScreen() {
             }
         }
 
+        if (Settings.homeContinue && m.resume.isNotEmpty()) {
+            item("continue-head") { HomeHeader("Continue Watching") }
+            item("continue") { HomeRow(cw * 0.5625f, snap = true) { items(m.resume, { it.id }) { c -> Box(Modifier.animateItem().offline { Local.has(c) }) { ContinueCard(c, cw) } } } }
+        }
+
         if (Settings.homeGenres) {
             val g = (h?.genres ?: emptyList()).distinctBy { it.id }
             if (h == null && !m.loaded) item("genres-wait") { Column { HomeHeader("Genres"); Box(Modifier.padding(vertical = 6.dp)) { HRowSkeleton(112.dp, 210.dp, 28.dp, 10.dp) } } }
@@ -205,11 +210,6 @@ fun HomeScreen() {
                 item("genres-head") { HomeHeader("Genres") }
                 item("genres") { HomeRow(112.dp, Modifier.offline { false }, 10.dp) { items(g, { it.id }) { GenreTile(it) } } }
             }
-        }
-
-        if (Settings.homeContinue && m.resume.isNotEmpty()) {
-            item("continue-head") { HomeHeader("Continue Watching") }
-            item("continue") { HomeRow(cw * 0.5625f, snap = true) { items(m.resume, { it.id }) { c -> Box(Modifier.animateItem().offline { Local.has(c) }) { ContinueCard(c, cw) } } } }
         }
 
         // Trending, Popular Movies and Popular Series live on Search, not here
