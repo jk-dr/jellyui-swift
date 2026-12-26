@@ -366,6 +366,7 @@ class Joiner : BaseAudioProcessor() {
     }
 
     override fun onQueueEndOfStream() {
+        if (ended) return // (told again on every pass until the next sound comes)
         ended = true
         if (waiting) { splice(); return }
         if (armed && held.isNotEmpty()) waiting = true else if (held.isNotEmpty()) { out(held); held = ShortArray(0) }
@@ -379,7 +380,7 @@ class Joiner : BaseAudioProcessor() {
         ended = false
     }
     private var ended = false
-    override fun onReset() { waiting = false; held = ShortArray(0); start = ShortArray(0); skipped = 0 }
+    override fun onReset() { waiting = false; held = ShortArray(0); start = ShortArray(0); skipped = 0; ended = false }
 
     companion object { const val HOLD = 6144; const val SEARCH = 0.25 }
 }

@@ -60,7 +60,7 @@ class CrossfadeTest {
             out += j.put(whole.copyOf(30_000 * 2)).toList()
             j.armed = true
             out += j.put(whole.copyOfRange(30_000 * 2, end * 2)).toList()
-            j.queueEndOfStream(); out += j.drain().toList()
+            repeat(3) { j.queueEndOfStream(); out += j.drain().toList() } // (the player says so again and again)
             j.flush()
             out += j.put(whole.copyOfRange(start * 2, whole.size)).toList()
             assertArrayEquals(whole, out.toShortArray())
