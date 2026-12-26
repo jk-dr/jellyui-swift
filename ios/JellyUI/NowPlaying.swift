@@ -487,12 +487,16 @@ struct NowPlaying: View {
         let p = all(b.a), q = all(b.b)
         pm.course = (b.key, b.join.course(MixJoin.sung(p ?? []), MixJoin.sung(q ?? [])))
         crossing = p.flatMap { p in q.flatMap { q in p.isEmpty == q.isEmpty ? nil : Cross(blend: b, song: p.isEmpty ? b.b : b.a, lines: p.isEmpty ? q : p, comes: p.isEmpty) } }
-        guard !b.join.quick || b.join.loop != nil else { duo = nil; return }
         func known(_ s: Item) -> [LyricLine]? {
             guard let l = LyricsMemo.map[s.id] ?? LyricsStore.savedLines(s), l.contains(where: { $0.t != nil }) else { return nil }
             LyricsMemo.map[s.id] = l; return l
         }
-        guard let x = known(b.a), let y = known(b.b) else { duo = nil; return }
+        guard let x = known(b.a), let y = known(b.b) else {
+            duo = nil
+            // lyrics that can't be shown together change as the next song becomes the current one: all the rest does then, too
+            if crossing == nil, !(p?.isEmpty == true && q?.isEmpty == true) { pm.course = (b.key, b.join.atSwitch) }
+            return
+        }
         duo = Duo(blend: b, a: x, b: y)
     }
     /// the covers of the two songs, whose colours run into one another
