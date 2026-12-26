@@ -414,7 +414,7 @@ fun NowPlaying() = BoxWithConstraints(Modifier.fillMaxSize()) {
     LaunchedEffect(it?.id, Net.online) { if (it != null && it.id != st.cur?.id) st.change(it); st.loadSong(it); if (it != null) st.cur = it }
     LaunchedEffect(it == null) { if (it == null) st.close() }
     val blend = PlayerModel.blend
-    remember(blend) { st.pairUp(blend); if (blend != null) MixSweep.words = 0f }
+    remember(blend) { st.pairUp(blend); if (blend != null) { MixSweep.words = 0f; MixSweep.k = MixJoin.eased(PlayerModel.blendShare()).toFloat() } }
     val duo = st.duo
     LaunchedEffect(duo) {
         val d = duo ?: return@LaunchedEffect
@@ -668,16 +668,20 @@ private fun ArtStage(st: FullState, song: Item, showLyrics: Boolean) {
         val hush = if (showLyrics) Modifier.clearSemantics() else Modifier
         Column(hush.width(wide.dp).graphicsLayer { val n = now(); val k = max(0.01f, n[2] / max(1f, n[3])); transformOrigin = TransformOrigin(0.5f, 0f); scaleX = k; scaleY = k; alpha = big(); translationX = (n[0] + n[2] / 2 - wide / 2).dp.toPx(); translationY = (if (plan.kind == FullKind.table) plan.stand(st.nameH.value).name else n[1] + n[2]).dp.toPx() }
             .onSizeChanged { s -> val h = s.height / d.density; if (st.nameH.targetValue != h) scope.launch { if (measured[0]) st.nameH.animateTo(h, tween(250, easing = EaseOut)) else { measured[0] = true; st.nameH.snapTo(h) } } }.then(if (showLyrics) Modifier else name)) {
-            Title(largeName.title, q(26, ink, shadow = shadow), Modifier.padding(top = 24.dp), center = true, bold = 1f, hidden = showLyrics)
-            Title(largeName.artistLine, q(17, ink, shadow = shadow), Modifier.padding(top = 6.dp), center = true, hidden = showLyrics)
+            MixNames(largeName) { s, name, part ->
+                if (name) Title(s.title, q(26, ink, shadow = shadow), part.padding(top = 24.dp), center = true, bold = 1f, hidden = showLyrics)
+                else Title(s.artistLine, q(17, ink, shadow = shadow), part.padding(top = 6.dp), center = true, hidden = showLyrics)
+            }
             // (a list opens at the left end of what it hangs on: this is as wide as the list, in the middle)
             if (!showLyrics) Box(Modifier.align(Alignment.CenterHorizontally).width(200.dp)) { SongPlaces(song, places, Modifier.width(200.dp)) { places = false } }
             if (st.loading && !pinned) Box(Modifier.fillMaxWidth(), Alignment.Center) { LateSpinner() }
         }
         Column((if (showLyrics) Modifier else Modifier.clearSemantics()).width(narrow.dp).heightIn(min = 44.dp).graphicsLayer { val n = now(); alpha = 1 - big(); translationX = (n[0] + n[2] + 14).dp.toPx(); translationY = n[1].dp.toPx() }.then(if (showLyrics) name else Modifier), Arrangement.Center) {
             if (showLyrics) SongPlaces(song, places) { places = false }
-            Title(smallName.title, q(15, ink), bold = 0.7f, hidden = !showLyrics)
-            Title(smallName.artistLine, q(12, ink), hidden = !showLyrics)
+            MixNames(smallName) { s, name, part ->
+                if (name) Title(s.title, q(15, ink), part, bold = 0.7f, hidden = !showLyrics)
+                else Title(s.artistLine, q(12, ink), part, hidden = !showLyrics)
+            }
         }
         // always the same view, so turning the lyrics off never waits for a picture. Until the large picture is in, it shows the
         // small one. Two covers while a skip changes the layout: the new song's comes in over the old one's on the way
@@ -690,6 +694,28 @@ private fun ArtStage(st: FullState, song: Item, showLyrics: Boolean) {
         }) {
             if (old != null) Pic_(Pic.square(old, 700), Modifier.fillMaxSize(), 0.dp, low = Pic.square(old, 160))
             Pic_(Pic.square(song, 700), Modifier.fillMaxSize().graphicsLayer { alpha = if (st.old == null) 1f else st.turn.value.coerceIn(0f, 1f) }, 0.dp, low = Pic.square(song, 160))
+            // in a join: the second song's comes up over the first's, by how much of it is heard
+            PlayerModel.blend?.takeIf { it.a.id != it.b.id }?.let { b ->
+                Pic_(Pic.square(b.a, 700), Modifier.fillMaxSize(), 0.dp, low = Pic.square(b.a, 160))
+                Pic_(Pic.square(b.b, 700), Modifier.fillMaxSize().graphicsLayer { alpha = MixSweep.k }, 0.dp, low = Pic.square(b.b, 160))
+            }
+        }
+    }
+}
+/** A song's name and artist; in a join both songs', one nearly gone before the other comes, so they can be read. What both songs share
+ *  stays as it is. `line` draws one of the two: the name (true) or the artist. */
+@Composable
+private fun MixNames(song: Item, line: @Composable (Item, Boolean, Modifier) -> Unit) {
+    val b = PlayerModel.blend?.takeIf { it.a.id != it.b.id && (song.id == it.a.id || song.id == it.b.id) }
+    val second = song.id == b?.b?.id; val other = b?.let { if (second) it.a else it.b }
+    val sameName = other?.title == song.title; val sameArtist = other?.artistLine == song.artistLine
+    fun Modifier.part(new: Boolean) = graphicsLayer { alpha = MixSweep.text(new) }
+    Box {
+        Column(Modifier.fillMaxWidth()) {
+            line(song, true, if (b == null || sameName) Modifier else Modifier.part(second)); line(song, false, if (b == null || sameArtist) Modifier else Modifier.part(second))
+        }
+        if (other != null) Column(Modifier.fillMaxWidth().clearSemantics()) {
+            line(other, true, if (sameName) Modifier.graphicsLayer { alpha = 0f } else Modifier.part(!second)); line(other, false, if (sameArtist) Modifier.graphicsLayer { alpha = 0f } else Modifier.part(!second))
         }
     }
 }

@@ -27,8 +27,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -188,6 +190,9 @@ private class PlaylistModel(val target: PlaylistTarget) {
     var error by mutableStateOf("")
     var busy by mutableStateOf(false)
     var photo by mutableStateOf<Bitmap?>(null)
+    /** the gradient of the cover it gets by itself; `byItself`: an old one that has that cover */
+    var look by mutableStateOf((0 until 12).random())
+    var byItself by mutableStateOf(false)
 
     private val clean get() = name.trim()
     private val moved get() = rows.map { it.key } != was.map { it.key }
@@ -199,6 +204,7 @@ private class PlaylistModel(val target: PlaylistTarget) {
         error = ""
         if (old == null) { rows += target.songs.map { PlaylistRow(it) }; ready = true; return }
         try {
+            MadeCover.ask(old.id)?.let { look = it.look; byItself = it.default }
             val s = Playlists.now(old.id); wasOpen = Playlists.isOpen(old.id); open = wasOpen ?: true
             rows.clear(); rows += s.map { PlaylistRow(it, it.playlistItemId) }; was = rows.toList(); ready = true
         } catch (e: Exception) { if (e is CancellationException) throw e; error = Playlists.why(e) }
@@ -218,7 +224,7 @@ private class PlaylistModel(val target: PlaylistTarget) {
                 if (b.isNotEmpty()) Api.request("/Playlists/$id", method = "POST", body = b)
                 if (old == null || moved) Playlists.apply(id, rows.toList(), was.mapNotNull { it.entry }.toSet())
             } else { pid = Playlists.make(clean, rows.map { it.song.id }, open); made = pid }
-            photo?.let { i -> EditApi.upload(pid, withContext(Dispatchers.Default) { ByteArrayOutputStream().also { i.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray() }) }
+            photo?.let { i -> EditApi.upload(pid, withContext(Dispatchers.Default) { ByteArrayOutputStream().also { i.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray() }) } ?: if (old == null) MadeCover.make(pid, look) else Unit
             Playlists.changed(pid)
             Toast.say(if (old == null) "Playlist created" else "Playlist saved")
             return true
@@ -304,17 +310,18 @@ private fun PlaylistPage(m: PlaylistModel, c: SheetControl, namer: FocusRequeste
     LaunchedEffect(drag.key) { while (drag.key != null) { withFrameNanos { }; val by = drag.push(); if (by != 0f && list.scrollBy(by) != 0f) drag.settle() } }
     LazyColumn(Modifier.fillMaxSize().then(if (m.busy) Modifier.held() else Modifier).nestedScroll(c.scroll), list, PaddingValues(top = 6.dp, bottom = 40.dp + Insets.bottom)) {
         item("picture") {
-            // only an administrator can change a picture on the server: anyone else sees the one it has (made of its songs' covers)
-            val u = m.old?.let { Pic.poster(it, 540) }
-            if (admin || u != null) Column(Modifier.fillMaxWidth().padding(bottom = 16.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
-                Box(Modifier.size(150.dp).clip(RoundedCornerShape(12.dp)).background(hex(0x18181C)), Alignment.Center) {
-                    val i = m.photo
-                    if (i != null) Image(remember(i) { i.asImageBitmap() }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                    else if (u != null) Pic_(u, Modifier.fillMaxSize(), 0.dp) else Sym(Ic.playlist, 40, DimText)
-                }
-                if (admin) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(Modifier.tap(action = photos).height(40.dp).background(SurfaceHi, CircleShape).padding(horizontal = 18.dp), Alignment.Center) { Txt(if (m.old == null && m.photo == null) "Choose picture" else "Change picture", q(15, Pink)) }
-                    if (m.photo != null) Box(Modifier.named("Don't use this picture").tap { m.photo = null }.size(40.dp).background(SurfaceHi, CircleShape), Alignment.Center) { Sym(Ic.close, 16, MidText) }
+            // its own picture, or the cover made of its first songs. Only an administrator can put another picture on the server
+            val u = if (m.byItself) null else m.old?.let { Pic.poster(it, 540) }
+            Box(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 16.dp), Alignment.Center) {
+                Box(Modifier.size(150.dp)) {
+                    Box(Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp))) {
+                        val i = m.photo
+                        if (i != null) Image(remember(i) { i.asImageBitmap() }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                        else if (u != null) Pic_(u, Modifier.fillMaxSize(), 0.dp) else PlaylistCover(m.look, m.rows.map { it.song })
+                    }
+                    if (admin) Box(Modifier.align(Alignment.TopEnd).offset(20.dp, (-20).dp).named(if (m.photo == null) "Choose picture" else "Don't use this picture").tap { if (m.photo == null) photos() else m.photo = null }.size(48.dp), Alignment.Center) {
+                        Box(Modifier.size(40.dp).background(Bg, CircleShape).padding(3.dp).background(Pink, CircleShape), Alignment.Center) { Sym(if (m.photo == null) Ic.plus else Ic.close, 16, Bg) }
+                    }
                 }
             }
         }
@@ -405,6 +412,40 @@ private fun AddSongs(rows: MutableList<PlaylistRow>, gone: () -> Unit) {
                     }
                 }
                 if (words.isNotEmpty() && shown.isEmpty() && (searched == words || failed)) item("none") { Box(Modifier.fillMaxWidth().padding(top = 40.dp), Alignment.Center) { Txt(if (failed) "The server can’t be reached." else "No songs in your library match that.", q(15, DimText)) } }
+            }
+        }
+    }
+}
+
+/** A playlist's cover when nobody chose a picture: a gradient with the covers of its first songs held like a hand of cards, as on the
+ *  Discover tiles. The server makes the same one (its picture everywhere else); `look`: which of the gradients. */
+object MadeCover {
+    val looks = listOf(0xE0507AL to 0x5A1C42L, 0x4F7BE0L to 0x1C2A62L, 0x3FB58AL to 0x124638L, 0xE08A4FL to 0x5C2A1AL, 0x8A5CE0L to 0x2E1A62L, 0x3FA9C9L to 0x123F57L,
+        0xD65C5CL to 0x541C2CL, 0xC95FC0L to 0x4A1A58L, 0x6E8F3FL to 0x25381AL, 0xE0A83FL to 0x5E3614L, 0x5C6FD6L to 0x3A1C5EL, 0x3F9E9EL to 0x1C2E52L)
+    /** the first three different covers */
+    fun of(l: List<Item>): List<String> {
+        val albums = mutableSetOf<String>(); val r = mutableListOf<String>()
+        for (s in l) { if (r.size == 3) break; val u = Pic.poster(s, 240) ?: continue; if (u !in r && albums.add(s.albumId ?: s.id)) r += u }
+        return r
+    }
+    /** what the server says of a playlist's cover (null: it doesn't make them) */
+    @Serializable class Said(val look: Int, val default: Boolean)
+    suspend fun ask(id: String): Said? = attempt { decode<Said>(Api.request("/Monarth/PlaylistCover/$id", quiet = true, keep = false)) }
+    suspend fun make(id: String, look: Int) { attempt { Api.request("/Monarth/PlaylistCover/$id", method = "POST", body = mapOf("look" to look), quiet = true) } }
+}
+@Composable
+private fun PlaylistCover(look: Int, songs: List<Item>) {
+    val (a, b) = MadeCover.looks[look.mod(12)]; val art = MadeCover.of(songs)
+    Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(hex(a), hex(b)))), Alignment.Center) {
+        if (art.isEmpty()) Sym(Ic.playlist, 45, Color.White)
+        for (side in intArrayOf(-1, 1, 0)) {
+            val u = (if (side == 0) art.firstOrNull() else if (side < 0) art.getOrNull(1).takeIf { art.size > 2 } else art.lastOrNull().takeIf { art.size > 1 }) ?: continue
+            val w = if (side == 0) 75.dp else 60.dp; val round = RoundedCornerShape(w * 0.06f)
+            androidx.compose.runtime.key(u) {
+                Box(Modifier.offset(x = 35.dp * side, y = if (side == 0) 0.dp else 2.dp).graphicsLayer { rotationZ = 11f * side }.shadow(6.dp, round).size(w).clip(round)) {
+                    Pic_(u, Modifier.fillMaxSize(), 0.dp)
+                    if (side != 0) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.22f)))
+                }
             }
         }
     }

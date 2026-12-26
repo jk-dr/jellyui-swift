@@ -37,6 +37,7 @@ shot dragged
 read -r _ _ top < <(sed -n 1p "$OUT/after.txt")
 [ "$top" = "$last" ] || fail "the dragged song is not at the top: $top"
 tap_text Create
+wait_request /Monarth/PlaylistCover/ 20                      # its own cover, made of its songs
 wait_request /Playlists
 sleep 4
 shot made

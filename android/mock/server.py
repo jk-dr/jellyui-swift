@@ -77,6 +77,7 @@ class State:
         self.lib = data.Library()
         self.uploads = {}
         self.shut = {}  # playlists only their owner sees
+        self.looks = {}  # the playlists with a cover made of their songs, and which gradient
         self.pictures = OrderedDict()
         self.mixes = set()  # pairs of songs asked about once already
         self.pictureBytes = 0
@@ -1435,6 +1436,19 @@ def _(h, i):
         S.lib.items[i].update(Name=b["Name"], SortName=b["Name"].lower())
     if b.get("IsPublic") is not None:
         S.shut[i] = not b["IsPublic"]
+
+
+@on("/Monarth/PlaylistCover/{}")
+def _(h, i):
+    i = the_list(i)
+    h.ok({"look": S.looks.get(i, 0), "default": i in S.looks})
+
+
+@on("/Monarth/PlaylistCover/{}", "POST")
+def _(h, i):
+    i = the_list(i)
+    S.looks[i] = int((h.json({}) or {}).get("look", 0)) % 12
+    h.ok({"look": S.looks[i], "default": True})
 
 
 @on("/Playlists/{}/Users/{}")

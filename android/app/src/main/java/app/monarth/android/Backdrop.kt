@@ -164,6 +164,8 @@ fun BackdropView(cover: String?, playing: Boolean, modifier: Modifier = Modifier
 /** In a join the second song has a background of its own, which fades in over the first one's and its words: how far, 0 to 1. */
 object MixSweep {
     var k by androidx.compose.runtime.mutableFloatStateOf(0f)
+    /** how bright a song's name is: one is nearly gone before the other comes */
+    fun text(new: Boolean) = MixJoin.eased((if (new) (k - 0.46) / 0.3 else (0.54 - k) / 0.3).coerceIn(0.0, 1.0)).toFloat()
     /** how much of the lyrics shown are the second song's (the rest are the first one's) */
     var words by androidx.compose.runtime.mutableFloatStateOf(0f)
 }
