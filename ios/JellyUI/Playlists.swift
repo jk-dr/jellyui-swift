@@ -191,6 +191,8 @@ struct PlaylistSheet: View {
     @State private var adding = false
     @State private var photo: PhotosPickerItem?
     @State private var newPhoto: UIImage?
+    @State private var look = Int.random(in: 0..<12) // the gradient of the cover it gets by itself
+    @State private var byItself = false // an old one: it has the cover made of its songs
     @State private var picking = false
     @FocusState private var typing: Bool
 
@@ -302,32 +304,25 @@ struct PlaylistSheet: View {
         .scrollDismissesKeyboard(.interactively).scrollIndicators(.hidden)
     }
 
-    /// only an administrator can change a picture on the server: anyone else sees the one it has (made of its songs' covers)
-    @ViewBuilder private var picture: some View {
-        let u = old.flatMap { Pic.poster($0, h: 540) }
-        if Session.shared.isAdmin || u != nil {
-            VStack(spacing: 12) {
-                ZStack {
-                    Color(hex: 0x18181c)
-                    if let i = newPhoto { Image(uiImage: i).resizable().scaledToFill() }
-                    else if let u { Pic_(u, radius: 0) }
-                    else { Sym("music.note.list", 40).foregroundStyle(Color.dimText) }
-                }
-                .frame(width: 150, height: 150).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous)).allowsHitTesting(false)
-                if Session.shared.isAdmin {
-                    HStack(spacing: 10) {
-                        Button { picking = true } label: {
-                            Text(old == nil && newPhoto == nil ? "Choose picture" : "Change picture").font(.q(15)).foregroundStyle(Color.pink).padding(.horizontal, 18).frame(height: 38).background(Color.surfaceHi, in: Capsule())
-                        }
-                        if newPhoto != nil {
-                            Button { newPhoto = nil } label: { Sym("xmark", 13).foregroundStyle(Color.midText).frame(width: 38, height: 38).background(Color.surfaceHi, in: Circle()) }.accessibilityLabel("Don't use this picture")
-                        }
-                    }
-                    .buttonStyle(PressStyle())
-                }
-            }
-            .frame(maxWidth: .infinity)
+    /// Its own picture, or the cover made of its first songs. Only an administrator can put another picture on the server.
+    private var picture: some View {
+        let u = byItself ? nil : old.flatMap { Pic.poster($0, h: 540) }
+        return ZStack {
+            if let i = newPhoto { Image(uiImage: i).resizable().scaledToFill() }
+            else if let u { Pic_(u, radius: 0) }
+            else { PlaylistCover(look: look, songs: rows.map(\.song), size: 150) }
         }
+        .frame(width: 150, height: 150).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous)).allowsHitTesting(false)
+        .overlay(alignment: .topTrailing) {
+            if Session.shared.isAdmin {
+                Button { if newPhoto == nil { picking = true } else { newPhoto = nil } } label: {
+                    Sym(newPhoto == nil ? "plus" : "xmark", 16).foregroundStyle(Color.bg).frame(width: 34, height: 34).background(Color.pink, in: Circle())
+                        .overlay(Circle().strokeBorder(Color.bg, lineWidth: 3).padding(-3)).frame(width: 48, height: 48).contentShape(Rectangle())
+                }
+                .buttonStyle(PressStyle()).accessibilityLabel(newPhoto == nil ? "Choose picture" : "Don't use this picture").offset(x: 20, y: -20)
+            }
+        }
+        .padding(.top, 10).frame(maxWidth: .infinity)
     }
 
     // MARK: loading and saving
@@ -343,9 +338,11 @@ struct PlaylistSheet: View {
         name = p.title
         do {
             async let o = Playlists.isOpen(p.id)
+            async let cover = PlaylistCover.ask(p.id)
             let s = try await Playlists.now(p.id)
             rows = s.map { PlaylistRow(song: $0, entry: $0.playlistItemId) }; was = rows
             wasOpen = await o; open = wasOpen ?? true
+            if let c = await cover { look = c.look; byItself = c.isDefault }
             ready = true
             if target.adding { try? await Task.sleep(for: .seconds(0.5)); adding = true }
         } catch { self.error = Playlists.why(error) }
@@ -373,6 +370,7 @@ struct PlaylistSheet: View {
                 made = pid
             }
             if let i = newPhoto, let j = i.jpegData(compressionQuality: 0.9) { try await EditApi.upload(pid, jpeg: j) }
+            else if old == nil { await PlaylistCover.make(pid, look: look) }
             Mem.clear()
             Playlists.changed(pid)
             Toast.shared.say(old == nil ? "Playlist created" : "Playlist saved")
@@ -492,4 +490,42 @@ private struct HeldMenu<V: View, M: View>: View {
 }
 extension View {
     func heldMenu<M: View>(_ pad: CGFloat = 12, @ViewBuilder _ menu: @escaping () -> M) -> some View { HeldMenu(view: self, pad: pad, menu: menu) }
+}
+
+/// A playlist's cover when nobody chose a picture: a gradient with the covers of its first songs held like a hand of cards, as on the
+/// Discover tiles. The server makes the same one (its picture everywhere else); `look`: which of the gradients.
+struct PlaylistCover: View {
+    let look: Int, songs: [Item], size: CGFloat
+    static let looks: [(UInt32, UInt32)] = [(0xE0507A, 0x5A1C42), (0x4F7BE0, 0x1C2A62), (0x3FB58A, 0x124638), (0xE08A4F, 0x5C2A1A), (0x8A5CE0, 0x2E1A62), (0x3FA9C9, 0x123F57),
+                                            (0xD65C5C, 0x541C2C), (0xC95FC0, 0x4A1A58), (0x6E8F3F, 0x25381A), (0xE0A83F, 0x5E3614), (0x5C6FD6, 0x3A1C5E), (0x3F9E9E, 0x1C2E52)]
+    /// the first three different covers
+    static func covers(_ l: [Item]) -> [URL] {
+        var albums = Set<String>(), r: [URL] = []
+        for s in l where r.count < 3 { if let u = Pic.poster(s, h: 240), !r.contains(u), albums.insert(s.albumId ?? s.id).inserted { r.append(u) } }
+        return r
+    }
+    var body: some View {
+        let c = Self.looks[((look % 12) + 12) % 12], art = Self.covers(songs)
+        ZStack {
+            LinearGradient(colors: [Color(hex: c.0), Color(hex: c.1)], startPoint: .topLeading, endPoint: .bottomTrailing)
+            if art.isEmpty { Sym("music.note.list", size * 0.3).foregroundStyle(.white) }
+            if art.count > 2 { card(art[1], -1) }
+            if art.count > 1 { card(art[art.count - 1], 1) }
+            if let a = art.first { card(a, 0) }
+        }
+        .frame(width: size, height: size).animation(.easeInOut(duration: 0.25), value: art)
+    }
+    private func card(_ u: URL, _ side: CGFloat) -> some View {
+        let w = size * (side == 0 ? 0.5 : 0.4)
+        return Pic_(u, radius: 0).frame(width: w, height: w).overlay(Color.black.opacity(side == 0 ? 0 : 0.22))
+            .clipShape(RoundedRectangle(cornerRadius: w * 0.06, style: .continuous)).shadow(color: .black.opacity(0.35), radius: size * 0.03, y: size * 0.015)
+            .rotationEffect(.degrees(11 * side)).offset(x: size * 0.235 * side, y: side == 0 ? 0 : size * 0.015).id(u).transition(.opacity)
+    }
+    /// what the server says of a playlist's cover (nil: it doesn't make them)
+    struct Said: Decodable { var look: Int; var isDefault: Bool; enum CodingKeys: String, CodingKey { case look, isDefault = "default" } }
+    static func ask(_ id: String) async -> Said? {
+        guard let d = try? await Api.request("/Monarth/PlaylistCover/\(id)", quiet: true, live: true, keep: false) else { return nil }
+        return try? JSONDecoder().decode(Said.self, from: d)
+    }
+    static func make(_ id: String, look: Int) async { _ = try? await Api.request("/Monarth/PlaylistCover/\(id)", method: "POST", body: ["look": look], quiet: true) }
 }

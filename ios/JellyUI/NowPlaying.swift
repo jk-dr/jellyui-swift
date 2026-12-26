@@ -426,6 +426,31 @@ struct NowPlaying: View {
             .transition(.asymmetric(insertion: pm.mixing ? .opacity.animation(.easeInOut(duration: 0.6)) : pm.smoothChange ? .opacity.animation(.easeIn(duration: 0.22)) : .identity,
                                     removal: .opacity.animation(.easeOut(duration: pm.mixing ? 0.6 : 0.22))))
     }
+    /// the song's name and artist, large under the cover or small beside it; in a join both songs', one going as the other comes
+    @ViewBuilder private func names(_ it: Item?, center: Bool, hidden: Bool) -> some View {
+        let b = pm.blend.flatMap { b in b.a.id != b.b.id && (it?.id == b.a.id || it?.id == b.b.id) ? b : nil }
+        let second = b != nil && it?.id == b?.b.id, other = b.map { second ? $0.a : $0.b }
+        ZStack(alignment: center ? .top : .leading) {
+            name(it, other, part: b == nil ? 0 : second ? 2 : 1, center: center, hidden: hidden)
+            if let other { name(other, it, part: second ? 1 : 2, center: center, hidden: hidden, over: true).transition(.identity).accessibilityHidden(true) }
+        }
+    }
+    /// `over`: the second copy, which leaves out what both songs share (that line stays as it is)
+    @ViewBuilder private func name(_ it: Item?, _ other: Item?, part: Int, center: Bool, hidden: Bool, over: Bool = false) -> some View {
+        let ink = look.ink, title = it?.title ?? "", artist = it?.artistLine ?? ""
+        let p = other?.title == title ? (over ? 3 : 0) : part, q = other?.artistLine == artist ? (over ? 3 : 0) : part
+        if center {
+            VStack(spacing: 0) {
+                MarqueeText(text: title, font: .qb(26), color: ink.color(), center: true, bold: 1, hidden: hidden).modifier(MixPart(part: p, text: true)).padding(.top, 24).shadow(color: .black.opacity(0.75), radius: 4, y: 1)
+                MarqueeText(text: artist, font: .q(17), color: ink.color(), center: true, hidden: hidden).modifier(MixPart(part: q, text: true)).padding(.top, 6).shadow(color: .black.opacity(0.75), radius: 4, y: 1)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                MarqueeText(text: title, font: .qb(15), color: ink.color(), bold: 0.7, hidden: hidden).modifier(MixPart(part: p, text: true))
+                MarqueeText(text: artist, font: .q(12), color: ink.color(), hidden: hidden).modifier(MixPart(part: q, text: true))
+            }
+        }
+    }
     private func corner(_ it: Item, y: CGFloat, up: CGFloat) -> some View {
         SongMenu(it: it, player: true) { Icon(name: "moreV", size: 22, color: look.ink.color()).frame(width: 44, height: 44).contentShape(Rectangle()) }
             .padding(.top, y).padding(.trailing, 12)
@@ -542,7 +567,7 @@ struct NowPlaying: View {
                 .allowsHitTesting(!showLyrics).accessibilityHidden(showLyrics)
             }
 
-            MixEdges(look: look, pair: pair).opacity(pm.isPlaying ? 1 : 0.4).animation(.easeInOut(duration: 0.7), value: pm.isPlaying)
+            MixEdges(look: look, pair: pair, on: pm.blend != nil).opacity(pm.isPlaying ? 1 : 0.4).animation(.easeInOut(duration: 0.7), value: pm.isPlaying)
 
             // the strip down the right edge: a swipe up there raises the queue a level (closed -> small -> full), down lowers it or closes the screen.
             // It reaches down to the risen controls, so it works over the small queue too (the shrunk cover no longer covers the right side).
@@ -588,20 +613,21 @@ struct NowPlaying: View {
                             let up = turn % 2 == k, s = up ? it : old ?? it
                             Pic_(Pic.square(s, 700), radius: 0, low: Pic.square(s, 160), steady: true).opacity(up ? 1 : 0)
                         }
+                        // in a join: the second song's comes up over the first's, by how much of it is heard
+                        if let b = pm.blend, b.a.id != b.b.id {
+                            Pic_(Pic.square(b.a, 700), radius: 0, low: Pic.square(b.a, 160), steady: true).transition(.identity)
+                            Pic_(Pic.square(b.b, 700), radius: 0, low: Pic.square(b.b, 160), steady: true).modifier(MixPart(part: 2)).transition(.identity)
+                        }
                     }
                 } under: {
                     VStack(spacing: 0) {
-                        MarqueeText(text: largeName?.title ?? "", font: .qb(26), color: ink.color(), center: true, bold: 1, hidden: showLyrics).padding(.top, 24).shadow(color: .black.opacity(0.75), radius: 4, y: 1)
-                        MarqueeText(text: largeName?.artistLine ?? "", font: .q(17), color: ink.color(), center: true, hidden: showLyrics).padding(.top, 6).shadow(color: .black.opacity(0.75), radius: 4, y: 1)
+                        names(largeName, center: true, hidden: showLyrics)
                         if loading { Spinner().padding(.top, 20) }
                     }
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { nameH = $0 }
                     .accessibilityHidden(showLyrics)
                 } beside: {
-                    VStack(alignment: .leading, spacing: 0) {
-                        MarqueeText(text: (smallName ?? it).title, font: .qb(15), color: ink.color(), bold: 0.7, hidden: !showLyrics)
-                        MarqueeText(text: (smallName ?? it).artistLine, font: .q(12), color: ink.color(), hidden: !showLyrics)
-                    }
+                    names(smallName ?? it, center: false, hidden: !showLyrics)
                     .accessibilityHidden(!showLyrics)
                 }
                 .animation(.easeOut(duration: 0.25), value: nameH) // (the spinner under the name going)
@@ -1165,6 +1191,14 @@ private struct LoopFade: ViewModifier {
     }
 }
 
+/// In a join: what is the first song's (`part` 1) goes and what is the second's (2) comes, by how much of each is heard. 0: always there, 3: never.
+/// `text`: one is nearly gone before the other comes, so they can be read.
+private struct MixPart: ViewModifier {
+    let part: Int
+    var text = false
+    func body(content: Content) -> some View { content.opacity(part == 0 ? 1 : part == 3 ? 0 : MixSweep.part(MixSweep.shared.k, new: part == 2, text: text)) }
+}
+
 /// In a join: how much of the lyrics shown are this song's; both songs' always make up one whole, so the screen is never without any.
 private struct MixFade: ViewModifier {
     let side: Int, hidden: Bool
@@ -1177,7 +1211,7 @@ private struct MixFade: ViewModifier {
 
 /// The colours at the top and bottom edge, running from one song's to the next one's in a join.
 private struct MixEdges: View {
-    let look: CoverLook, pair: CoverPair?
+    let look: CoverLook, pair: CoverPair?, on: Bool
     var body: some View {
         let k = MixSweep.shared.k
         ZStack {
@@ -1186,7 +1220,7 @@ private struct MixEdges: View {
                 return AnyView(EdgeFades(look: CoverLook(ink: look.ink, top: mix(a.top, b.top, k), bottom: mix(a.bottom, b.bottom, k))))
             }
             return AnyView(EdgeFades(look: look))
-        }.followsMix(pair != nil) { MixSweep.shared.k = MixJoin.eased($0) }
+        }.followsMix(on) { MixSweep.shared.k = MixJoin.eased($0) }
     }
 }
 
