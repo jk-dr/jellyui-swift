@@ -17,6 +17,9 @@ struct MixPlan: Decodable {
 }
 
 /// A plan that can be played: every number is there and makes sense.
+/// The part of a song that plays while it runs into its neighbour (seconds of the song): marked on the progress bar.
+struct MixMark: Hashable { let id: String, from: Double, to: Double, tail: Bool }
+
 struct MixJoin {
     let key: String, clip: String
     let clipLen: Double, outA: Double, joinB: Double, inB: Double, switchAt: Double
