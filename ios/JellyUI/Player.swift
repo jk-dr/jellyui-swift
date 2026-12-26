@@ -66,15 +66,22 @@ final class PlayerModel {
     private(set) var mixing = false { didSet { if !mixing, blend != nil { blend = nil } } }
     /// the two songs of the join under way, for the screen: both songs' lyrics and colours are shown, by how much is heard of each
     struct Blend: Equatable {
-        let key: String, a: Item, b: Item
+        let key: String, a: Item, b: Item, join: MixJoin
         static func == (x: Blend, y: Blend) -> Bool { x.key == y.key && x.a.id == y.a.id }
     }
     private(set) var blend: Blend?
+    @ObservationIgnored private var blends: Blend?
     /// how much of what is heard (`d` seconds from now) is the second song's, 0 to 1
-    func blendShare(_ d: Double = 0, words: Bool = false) -> Double {
+    func blendShare(_ d: Double = 0) -> Double {
         guard blend != nil, let r = riding else { return 1 }
         let t = r.item.currentTime().seconds
-        return t.isFinite ? (words ? r.join.wordShare(t + d) : r.join.slowShare(t + d)) : 0
+        return t.isFinite ? r.join.slowShare(t + d) : 0
+    }
+    /// how bright the words of one of its songs are
+    func blendGlow(_ sung: [ClosedRange<Double>], second: Bool) -> Double {
+        guard blend != nil, let r = riding else { return second ? 1 : 0 }
+        let t = r.item.currentTime().seconds
+        return t.isFinite ? r.join.glow(sung, second: second, t) : 0
     }
     /// the place in either song of the join under way, `d` seconds from now
     func blendPlace(_ song: String?, _ d: Double) -> Double? {
@@ -921,7 +928,7 @@ final class PlayerModel {
         if let r = riding { r.fade(at: j.outA) } else { av.audioMix = mixOut }
         m.prerolled = await m.player.preroll(atRate: 1)
         DebugLog.log("mix", "ready: joins at \(Int(j.outA)) s\(clip.pathExtension == "m4a" ? ", small clip" : "")")
-        mixMark = MixMark(id: a.id, from: j.outA, to: j.lastA, tail: false)
+        mixMark = MixMark(id: a.id, from: min(j.first(j.heard.from), j.lastA), to: j.lastA, tail: false)
     }
 
     /// The server takes a while over a pair it hasn't joined before: the pair after this one is asked for from the start, not once this
@@ -987,7 +994,7 @@ final class PlayerModel {
     /// Looked at twice a second: the join's player is set to start at its moment, and the screen moves to the second song at its.
     private func mixTick() {
         if let r = riding, !r.shown, r.item.currentTime().seconds >= r.join.switchAt { showSecond(r) }
-        if mixing, (riding.map { $0.item.currentTime().seconds >= $0.join.joinB } ?? true) { mixing = false; mixTail = nil }
+        mixSpan()
         guard let m = mix, let av = currentAV else { return }
         guard current?.id == m.a, next?.id == m.b.id else { dropMix(); return }
         let out = spot(m.join.outA), left = out - av.currentTime().seconds
@@ -1049,14 +1056,25 @@ final class PlayerModel {
         player.pause(); player.removeAllItems()
         player = m.player
         riding = m
-        mixing = true
-        blend = Blend(key: m.join.key, a: a, b: m.b)
+        blends = Blend(key: m.join.key, a: a, b: m.b, join: m.join)
+        for t in [m.join.heard.from, m.join.heard.to] where t > m.item.currentTime().seconds {
+            m.marks.append(m.player.addBoundaryTimeObserver(forTimes: [NSValue(time: Mix.t(t + 0.01))], queue: .main) { [weak self] in MainActor.assumeIsolated { self?.mixSpan() } })
+        }
+        mixSpan()
         prepared = nil
         currentAV = m.item
         hook()
         attach(m.item, a)
         pruneTees()
         updateNowPlayingPosition()
+    }
+
+    /// Two songs are heard at once from here on, or no longer.
+    private func mixSpan() {
+        let t = riding?.item.currentTime().seconds ?? -1
+        let on = riding.map { t >= $0.join.heard.from && t < $0.join.heard.to } ?? false
+        if on, !mixing { mixing = true; blend = blends } else if !on, mixing { mixing = false }
+        if !on, mixTail != nil { mixTail = nil }
     }
 
     /// The screen, the lock screen and the lyrics move to the second song.
@@ -1066,7 +1084,7 @@ final class PlayerModel {
         sampleHeard()
         heard = min(heardDur, heard + restHeard); restHeard = 0
         takeOn(m.b, m.item, mixed: true)
-        mixTail = MixMark(id: m.b.id, from: m.join.second(0), to: m.join.inB, tail: true)
+        if m.item.currentTime().seconds < m.join.heard.to { mixTail = MixMark(id: m.b.id, from: m.join.second(m.join.heard.from), to: m.join.second(m.join.heard.to), tail: true) }
         position = now
         heard = max(0, now) // what sounded before it was shown isn't a part skipped
         updateNowPlayingPosition()
