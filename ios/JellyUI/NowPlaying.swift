@@ -1185,12 +1185,10 @@ struct PlayBar: View {
         }
     }
 
-    /// where on a bar this wide the songs run into one another: at least wide enough to be seen
-    private func markSpan(_ w: CGFloat) -> ClosedRange<CGFloat>? {
-        guard let m = pm.mixMark, m.id == pm.current?.id, duration > 0, w > 20 else { return nil }
-        let a = w * max(0, min(1, m.from / duration)), b = w * max(0, min(1, m.to / duration)), l = max(12, b - a)
-        let x = max(0, min(w - l, (a + b - l) / 2))
-        return x...(x + l)
+    /// where on a bar this wide the songs run into one another: at least wide enough to be seen, and a mix that is ending ends where it does
+    private func span(_ m: MixMark, _ w: CGFloat) -> (x: CGFloat, w: CGFloat) {
+        let a = w * max(0, min(1, m.from / duration)), b = w * max(0, min(1, m.to / duration)), l = min(w, max(12, b - a))
+        return (max(0, min(w - l, m.tail ? b - l : (a + b - l) / 2)), l)
     }
 
     private var now: some View {
@@ -1210,7 +1208,7 @@ struct PlayBar: View {
                 // ten times a second: on a three-minute song the bar moves two points a second, so a step is a fifth of a point
                 TimelineView(.animation(minimumInterval: 0.1, paused: !pm.isPlaying && drag == nil)) { _ in
                     let _ = pm.position // read here too: a seek while paused moves the bar, not only the time under it
-                    let mark = markSpan(g.size.width)
+                    let marks = [pm.mixTail, pm.mixMark].compactMap { $0 }.filter { $0.id == pm.current?.id && duration > 0 }
                     let f: CGFloat = CGFloat(drag ?? (duration > 0 ? max(0, min(1, pm.now / duration)) : 0))
                     ZStack(alignment: .leading) {
                         Capsule().fill(ink.color(0.3)).frame(height: 6)
@@ -1218,15 +1216,17 @@ struct PlayBar: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             // (what has been played is lighter where the songs run into one another, so the light shows on it too)
                             .mask(alignment: .leading) {
-                                HStack(spacing: 0) {
-                                    Color.white.frame(width: mark?.lowerBound ?? 0)
-                                    Color.white.opacity(mark == nil ? 1 : 0.55).frame(width: mark.map { $0.upperBound - $0.lowerBound } ?? 0)
+                                ZStack(alignment: .leading) {
                                     Color.white
-                                }
+                                    ForEach(marks, id: \.self) { m in
+                                        let s = span(m, g.size.width)
+                                        Color.black.opacity(0.45).frame(width: s.w).offset(x: s.x).blendMode(.destinationOut)
+                                    }
+                                }.compositingGroup()
                             }
-                        if let mark, let m = pm.mixMark {
-                            MixGlow(ink: ink, width: mark.upperBound - mark.lowerBound, playing: pm.isPlaying).id(m)
-                                .offset(x: mark.lowerBound).transition(.opacity)
+                        ForEach(marks, id: \.self) { m in
+                            let s = span(m, g.size.width)
+                            MixGlow(ink: ink, width: s.w, playing: pm.isPlaying).offset(x: s.x)
                         }
                         Circle().fill(ink.solid).frame(width: 14, height: 14).scaleEffect(drag != nil ? 1.25 : 1)
                             // (whole pixels: between two, its edges are drawn softer and it seems to pulse)
