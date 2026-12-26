@@ -206,15 +206,7 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
     /** the lyrics can be shown for this song (there are some, or they are on their way) */
     /** both songs' lyrics while one runs into the other (null: only one is up) */
     private var duo by mutableStateOf<Triple<PlayerModel.Blend, List<LyricLine>?, List<LyricLine>?>?>(null)
-    /** both are up: from the moment the second one's words can be heard */
-    private var together by mutableStateOf(false)
-    /** waits for that moment */
-    suspend fun follow() {
-        val d = duo ?: return; val sung = MixJoin.sung(d.third ?: return); if (d.second == null) return
-        while (d.first === PlayerModel.blend) { if (PlayerModel.blendGlow(sung, true) > 0) { together = true; return }; delay(100); Front.wait() }
-    }
     fun pairUp(x: PlayerModel.Blend?) {
-        together = false
         fun known(s: Item) = (LyricsMemo[s.id] ?: LyricsStore.savedLines(s))?.takeIf { l -> l.any { it.t != null } }?.also { LyricsMemo[s.id] = it }
         // both songs' lines only when both are sung while they run together; when one of them is, that one's alone; neither: as after any song
         duo = x?.takeIf { it.a.id != it.b.id && !it.join.quick }?.let { b ->
@@ -226,7 +218,7 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
     }
     internal fun columns(woke: Int): List<LyricColumn> {
         val d = duo
-        if (d != null && d.first === PlayerModel.blend && showsLyrics) return listOf(Triple(d.first.a, d.second, 1), Triple(d.first.b, d.third, 2)).mapNotNull { (s, l, side) -> if (l == null || side == 2 && d.second != null && !together) null else LyricColumn("${s.id}|$woke", s.id, l, if (d.second != null && together) side else 0, Pic.square(s, 160)?.let(CoverInk::cached)?.ink) }
+        if (d != null && d.first === PlayerModel.blend && showsLyrics) return listOf(Triple(d.first.a, d.second, 1), Triple(d.first.b, d.third, 2)).mapNotNull { (s, l, side) -> if (l == null) null else LyricColumn("${s.id}|$woke", s.id, l, if (d.second != null && d.third != null) side else 0, Pic.square(s, 160)?.let(CoverInk::cached)?.ink) }
         return if (lines.isEmpty()) emptyList() else listOf(LyricColumn("$lyricsFor|$woke", lyricsFor, lines, 0, null))
     }
     override val canLyrics: Boolean get() = !Settings.lyricsHidden && (loading || lines.isNotEmpty())
@@ -439,7 +431,6 @@ fun NowPlaying() = BoxWithConstraints(Modifier.fillMaxSize()) {
     LaunchedEffect(it == null) { if (it == null) st.close() }
     val blend = PlayerModel.blend
     remember(blend) { st.pairUp(blend) }
-    LaunchedEffect(blend) { st.follow() }
     LaunchedEffect(Unit) { LyricsChanged.flow.collect { id -> launch { st.renew(id) } } }
     // the lyrics on or off, by the button or because the next song has none: the cover glides between its places, the rest fades
     LaunchedEffect(showLyrics) { st.follow(showLyrics) }
@@ -594,28 +585,17 @@ private fun LyricsLayer(st: FullState, early: Boolean, woke: Int, showLyrics: Bo
             up.leaving.removeAll { l -> l.song in songs }
             up.leaving.addAll(up.last.filter { l -> l.song !in songs })
             val before = up.last.map { it.song }; up.quiet.clear()
-            up.quiet += cols.filter { it.song in before || up.last.isEmpty() || it.side == 2 || !PlayerModel.smoothChange }.map { it.id }
+            up.quiet += cols.filter { it.song in before || it.side == 2 || !PlayerModel.mixing && (up.last.isEmpty() || !PlayerModel.smoothChange) }.map { it.id }
         }
         up.last = cols
         for (c in up.leaving.toList() + cols) androidx.compose.runtime.key(c.id) {
             val gone = c in up.leaving
             val there = remember { Animatable(if (c.id in up.quiet) 1f else 0f) }
-            LaunchedEffect(gone) { there.animateTo(if (gone) 0f else 1f, tween(220, easing = if (gone) EaseOut else EaseIn)); if (gone) up.leaving.remove(c) }
-            // two songs run into one another: the first one's lines shrink and move to the right half, and the next one's come up as small
-            // in the left, each as bright as its voice is loud. Once it is over the second one's grow to their usual size
-            val split = c.side != 0 && !risen
+            LaunchedEffect(gone) { there.animateTo(if (gone) 0f else 1f, tween(if (PlayerModel.mixing) 600 else 220, easing = if (gone) EaseOut else EaseIn)); if (gone) up.leaving.remove(c) }
+            // two songs run into one another: their lines lie over each other in the same place, each as bright as its voice is loud
             val k = mixGlow(c)
-            val curve = tween<Float>(900, easing = CubicBezierEasing(0.5f, 0f, 0.2f, 1f))
-            val small = animateFloatAsState(if (split) 1f else 0f, curve, label = "small")
-            val right = animateFloatAsState(if (split && c.side == 1) 1f else 0f, curve, label = "right")
             val hidden = animateFloatAsState(if (risen && c.side != 0 && c.song != PlayerModel.current?.id) 0f else 1f, tween(400, easing = EaseInOut), label = "hidden")
             Box(Modifier.fillMaxSize().graphicsLayer {
-                // (shrunk towards the start of the sung line)
-                val w = if (phone) this.size.width / 1.dp.toPx() else p.width
-                val x = if (phone) 18f else p.left + 18; val y = if (phone) g.top + 76 + (g.H - g.top - 76 - g.foot - g.bottom) * 0.4f else p.top + p.height * 0.4f
-                scaleX = 1 + ((w / 2 - 24) / (w - 36) - 1) * small.value; scaleY = scaleX
-                translationX = right.value * (w / 2 - 12).dp.toPx()
-                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(x.dp.toPx() / this.size.width.coerceAtLeast(1f), y.dp.toPx() / this.size.height.coerceAtLeast(1f))
                 alpha = there.value * hidden.value * k.value
             }) {
                 CompositionLocalProvider(LocalInk provides (c.ink ?: st.look.ink)) {
@@ -885,7 +865,7 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier) {
     }
     Column(modifier.fillMaxWidth()) {
         if (mix.value > 0) Box(Modifier.fillMaxWidth().height(0.dp).wrapContentHeight(Alignment.Top, unbounded = true), Alignment.TopCenter) {
-            Row(Modifier.offset(y = (-18).dp).graphicsLayer { alpha = mix.value }.background(ink().color(0.16), CircleShape).padding(start = 11.dp, end = 11.dp, top = 5.dp, bottom = 5.dp).shimmer({ mix.value }, { light.value }), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+            Row(Modifier.offset(y = (-25).dp).graphicsLayer { alpha = mix.value }.background(ink().color(0.16), CircleShape).padding(start = 11.dp, end = 11.dp, top = 5.dp, bottom = 5.dp).shimmer({ mix.value }, { light.value }), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
                 Sym(Ic.mix, 16, ink().color())
                 Txt("Mixing", q(13, ink().color()).copy(letterSpacing = 1.6.sp), Modifier.heavy(0.9f))
             }

@@ -107,6 +107,8 @@ class LyricsTest {
         assertEquals(RowLook(false, 0.15, true), rowLook(lines, 4, 1, -1, true, 0.3))
         assertEquals(RowLook(false, 1.0, true), rowLook(lines, 1, 2, -1, true, 0.3)) // sung: lit, out of focus
         assertEquals(RowLook(true, 1.0, false), rowLook(lines, 1, 2, 1, true, 0.3))
+        // a bar of three lines that repeats: all three stay lit and in focus
+        for (i in 1..3) assertEquals(RowLook(true, 1.0, false), rowLook(lines, i, 3, 1, true, 0.3))
         assertEquals(RowLook(true, 0.9, false), rowLook(lines, 4, -1, -1, false, 0.3))
     }
 

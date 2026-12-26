@@ -97,7 +97,9 @@ class LyricsClock(private val at: () -> Double, private val playing: () -> Boole
 data class RowLook(val active: Boolean, val level: Double, val soft: Boolean)
 fun rowLook(lines: List<LyricLine>, i: Int, idx: Int, fill: Int, synced: Boolean, dim: Double): RowLook {
     if (!synced) return RowLook(true, 0.9, false)
-    val lit = i == idx || i == fill // still filling after the next line began: lit and full size until done
+    // still filling after the next line began: lit and full size until done. (A bar that repeats in a join: all of its lines, also
+    // those between its first and its last)
+    val lit = i == idx || fill in 0..i && i < idx
     // in focus: the sung line, the next one, and up to two more starting within 2.5 s of it. Before the first line (idx -1) the
     // first line counts as the sung one, so its next line is already sharp
     val focus = maxOf(idx, 0)

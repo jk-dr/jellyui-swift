@@ -1253,15 +1253,19 @@ def _(h, a, b):
     with open(path) as f:
         plan = json.load(f)
     # how much of each song is heard, and of its voice (here the voices change over a little later). "levels": "scratch": at once;
-    # "first" or "second": only that song's voice is heard until the end or from the start
+    # "first" or "second": only that song's voice is heard until the end or from the start; "round": a bar of three lines goes round, then at once
     kind = S.sw["levels"]
     ends = lambda t, at, long=6: max(0.0, min(1.0, 0.5 + (t - at) / long))
     ts = [i / 2 for i in range(int(plan["joinB"] * 2) + 1)] + [plan["joinB"]]
     def level(t):
-        x, y = (ends(t, 5.2, 0.8),) * 2 if kind == "scratch" else (ends(t, 4.6), {"first": 0, "second": 1}.get(kind, ends(t, 5.6)))
+        x, y = (ends(t, 5.2, 0.8),) * 2 if kind in ("scratch", "round") else (ends(t, 4.6), {"first": 0, "second": 1}.get(kind, ends(t, 5.6)))
         return [t] + [round(v, 3) for v in (1 - x ** 2, 1 - (1 - x) ** 2, 1 - y ** 2, 1 - (1 - y) ** 2)]
     plan["levels"] = [level(t) for t in ts]
     plan["levels"][0][1:], plan["levels"][-1][1:] = [1, 0, 1, 0], [0, 1, 0, 1]
+    if kind == "round":
+        o = plan["outA"]
+        plan["loop"] = [0.5, 5.2, o - 8, o + 4]
+        plan["mapA"] = [[0, o], [0.5, o + 0.5], [0.501, o - 8], [5.2, o - 3.3]]
     small = path[:-5] + ".m4a"
     if os.path.isfile(small):
         plan["low"] = {"clipBytes": os.path.getsize(small)}
