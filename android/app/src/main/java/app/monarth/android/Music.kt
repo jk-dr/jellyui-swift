@@ -177,7 +177,7 @@ fun ListMenu(songs: List<Item>, favOn: Boolean? = null, editId: String? = null, 
 /** The items of a song's menu: Play next, Add to queue, Add to playlist, Favourite, Go to album and artist, Edit, the deletes. In the
  *  player without the first two, nor the two places (there the name itself opens them: SongPlaces). */
 @Composable
-fun SongMenuItems(it: Item, close: () -> Unit, player: Boolean = false) {
+fun SongMenuItems(it: Item, close: () -> Unit, player: Boolean = false, more: @Composable () -> Unit = {}) {
     var lists by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { PlaylistCache.load() }
     if (lists) return AddToPlaylistItems(listOf(it.id), close) { lists = false }
@@ -206,6 +206,7 @@ fun SongMenuItems(it: Item, close: () -> Unit, player: Boolean = false) {
         // a list saved before artists were kept with their ids: asked for now
         close(); findArtist(it, ::open)
     }
+    more()
     // only a song that is in the library
     if (admin && Net.online && !PlayerModel.isOnline(it)) MenuItem("Edit", Ic.edit) { close(); Editor.target = it.id }
     // the deletes come last, the one that can't be undone at the very bottom
@@ -229,7 +230,7 @@ fun hasPlaces(it: Item) = it.albumId != null || artistsOf(it).isNotEmpty() || ca
 
 /** Where the name of the playing song leads: its album, and the page of each of its artists. */
 @Composable
-fun SongPlaces(it: Item, open: Boolean, close: () -> Unit) = Menu(open, close) {
+fun SongPlaces(it: Item, open: Boolean, modifier: Modifier = Modifier, close: () -> Unit) = Menu(open, close, modifier) {
     val who = remember(it) { artistsOf(it) }
     fun go(r: Route) { close(); PlayerModel.showFull = false; Nav.go(r) }
     fun artist(a: ArtistRef) = go(Route.Artist(a.id!!))

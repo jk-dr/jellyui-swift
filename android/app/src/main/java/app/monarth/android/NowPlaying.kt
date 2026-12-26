@@ -608,9 +608,10 @@ private fun ArtStage(st: FullState, song: Item, showLyrics: Boolean) {
         val hush = if (showLyrics) Modifier.clearSemantics() else Modifier
         Column(hush.width(wide.dp).graphicsLayer { val n = now(); val k = max(0.01f, n[2] / max(1f, n[3])); transformOrigin = TransformOrigin(0.5f, 0f); scaleX = k; scaleY = k; alpha = big(); translationX = (n[0] + n[2] / 2 - wide / 2).dp.toPx(); translationY = (if (plan.kind == FullKind.table) plan.stand(st.nameH.value).name else n[1] + n[2]).dp.toPx() }
             .onSizeChanged { s -> val h = s.height / d.density; if (st.nameH.targetValue != h) scope.launch { if (measured[0]) st.nameH.animateTo(h, tween(250, easing = EaseOut)) else { measured[0] = true; st.nameH.snapTo(h) } } }.then(if (showLyrics) Modifier else name)) {
-            if (!showLyrics) SongPlaces(song, places) { places = false }
             Title(largeName.title, q(26, ink, shadow = shadow), Modifier.padding(top = 24.dp), center = true, bold = 1f, hidden = showLyrics)
             Title(largeName.artistLine, q(17, ink, shadow = shadow), Modifier.padding(top = 6.dp), center = true, hidden = showLyrics)
+            // (a list opens at the left end of what it hangs on: this is as wide as the list, in the middle)
+            if (!showLyrics) Box(Modifier.align(Alignment.CenterHorizontally).width(200.dp)) { SongPlaces(song, places, Modifier.width(200.dp)) { places = false } }
             if (st.loading && !pinned) Box(Modifier.fillMaxWidth(), Alignment.Center) { LateSpinner() }
         }
         Column((if (showLyrics) Modifier else Modifier.clearSemantics()).width(narrow.dp).heightIn(min = 44.dp).graphicsLayer { val n = now(); alpha = 1 - big(); translationX = (n[0] + n[2] + 14).dp.toPx(); translationY = n[1].dp.toPx() }.then(if (showLyrics) name else Modifier), Arrangement.Center) {
@@ -736,9 +737,10 @@ private fun PlayerMenu(it: Item, ink: () -> Color, on: Boolean) {
     Box {
         Box(Modifier.tap(on, label = "More") { open = true }.size(46.dp), Alignment.Center) { Glyph(22.dp, remember { roundIcon("moreV") }, color = ink) }
         Menu(open, { open = false }) {
-            SongMenuItems(it, { open = false }, player = true)
-            // Android's own list of speakers, headphones and televisions
-            MenuItem("Play on another device", Ic.speakers) { open = false; runCatching { SystemOutputSwitcherDialogController.showDialog(view.context) } }
+            SongMenuItems(it, { open = false }, player = true) {
+                // Android's own list of speakers, headphones and televisions
+                MenuItem("Play on another device", Ic.speakers) { open = false; runCatching { SystemOutputSwitcherDialogController.showDialog(view.context) } }
+            }
         }
     }
 }
