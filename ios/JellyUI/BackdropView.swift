@@ -40,6 +40,10 @@ struct CoverPair: Equatable { let a: URL, b: URL; var quick = false }
 @MainActor @Observable final class MixSweep {
     static let shared = MixSweep()
     var k = 0.0
+    static func part(_ k: Double, new: Bool, text: Bool) -> Double {
+        guard text else { return new ? k : 1 - k }
+        return MixJoin.eased(min(1, max(0, new ? (k - 0.46) / 0.3 : (0.54 - k) / 0.3)))
+    }
     /// how much of the lyrics shown are the second song's (the rest are the first one's)
     var words = 0.0
 }

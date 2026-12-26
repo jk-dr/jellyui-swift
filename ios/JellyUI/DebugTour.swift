@@ -48,7 +48,7 @@ enum Tour {
             if r != "mini" { try? await Task.sleep(for: .seconds(1)); player.showFull = true }
             if r == "queue" { try? await Task.sleep(for: .seconds(2)); NotificationCenter.default.post(name: .tourQueue, object: nil) }
         case "songs": await songs(player)
-        case "playlist-new": nav.root(.music); PlaylistEditor.shared.open(PlaylistTarget(songs: Array(((try? await Api.songs(["Limit": 2]))?.items) ?? [])))
+        case "playlist-new": nav.root(.music); PlaylistEditor.shared.open(PlaylistTarget(songs: Array(((try? await Api.songs(["Limit": env["JUI_ACT"] == "many" ? 60 : 2]))?.items) ?? [])))
         case "playlist-edit", "playlist-add":
             for p in await Api.playlists() where !isFavouritesList(p) {
                 nav.go(.playlist(p.id)); try? await Task.sleep(for: .seconds(2))
