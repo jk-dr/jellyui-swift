@@ -84,6 +84,12 @@ final class PlayerModel {
         if let c = course, c.key == x.key { return c.way.at(t + d) }
         return MixJoin.eased(r.join.slowShare(t + d))
     }
+    /// the same for the cover and the name
+    func blendTurn(_ d: Double = 0) -> Double {
+        guard let x = blend, let r = riding, let c = course, c.key == x.key else { return blendShare(d) }
+        let t = r.item.currentTime().seconds
+        return t.isFinite ? c.way.turn(t + d) : 0
+    }
     /// the place in either song of the join under way, `d` seconds from now
     func blendPlace(_ song: String?, _ d: Double) -> Double? {
         guard let x = blend, let r = riding, let song, seekTarget == nil, pendingStart == nil else { return nil }
@@ -1110,7 +1116,7 @@ final class PlayerModel {
             if loopFade == nil, !r.shown, let a = current { loopFade = LoopFade(song: a.id, over: max(0.4, r.join.switchAt - t - 0.2)) }
         } else if loopFade != nil { loopFade = nil }
         if on, !mixing { mixing = true } else if !on, mixing { mixing = false }
-        if both, blend == nil { MixSweep.shared.k = MixJoin.eased(blends == nil ? 0 : riding?.join.slowShare(t) ?? 0); blend = blends } else if !both, blend != nil { blend = nil }
+        if both, blend == nil { MixSweep.shared.turn = 0; MixSweep.shared.k = MixJoin.eased(blends == nil ? 0 : riding?.join.slowShare(t) ?? 0); blend = blends } else if !both, blend != nil { blend = nil }
         if !on, mixTail != nil { mixTail = nil }
     }
 

@@ -408,10 +408,11 @@ struct NowPlaying: View {
     /// both songs' lyrics while one runs into the other
     private struct Duo { let blend: PlayerModel.Blend, a: [LyricLine], b: [LyricLine] }
     @State private var duo: Duo?
-    /// a join between a song with lyrics and one without (`comes`: the second one has them): the cover and the name go from the one
-    /// place to the other as the songs go over, and the lyrics with them
+    /// a join between a song with lyrics and one without (`comes`: the second one has them): the cover and the name glide from
+    /// the one place to the other half way through, together with the lyrics coming or going (`past`: they have)
     private struct Cross { let blend: PlayerModel.Blend, song: Item, lines: [LyricLine], comes: Bool }
     @State private var crossing: Cross?
+    @State private var past = false
     private var cross: Cross? { crossing.flatMap { $0.blend == pm.blend && !coverOnly && !settings.lyricsHidden ? $0 : nil } }
     /// the columns of lyrics up: one, or in a join both songs' (`side` 1 the one ending, 2 the one coming in)
     private struct Column: Identifiable { let id: String, song: String?, lines: [LyricLine], side: Int, ink: Ink? }
@@ -485,7 +486,9 @@ struct NowPlaying: View {
             return LyricsKnown.none(s) ? [] : nil
         }
         let p = all(b.a), q = all(b.b)
-        pm.course = (b.key, b.join.course(MixJoin.sung(p ?? []), MixJoin.sung(q ?? [])))
+        let one = p.flatMap { p in q.map { p.isEmpty != $0.isEmpty } } ?? false // (only one of them has lyrics)
+        pm.course = (b.key, b.join.course(MixJoin.sung(p ?? []), MixJoin.sung(q ?? []), over: one ? 0.5 : 2.5))
+        if one, crossing?.blend != b { past = pm.blendShare() > 0.5 }
         crossing = p.flatMap { p in q.flatMap { q in p.isEmpty == q.isEmpty ? nil : Cross(blend: b, song: p.isEmpty ? b.b : b.a, lines: p.isEmpty ? q : p, comes: p.isEmpty) } }
         func known(_ s: Item) -> [LyricLine]? {
             guard let l = LyricsMemo.map[s.id] ?? LyricsStore.savedLines(s), l.contains(where: { $0.t != nil }) else { return nil }
@@ -515,7 +518,7 @@ struct NowPlaying: View {
         let showLyrics = showsLyrics
         // the cover's place, 0 small to 1 large: everything that rides or fades with it goes by this
         let cross = cross
-        let v = grab ?? cross.map { c in let k = MixJoin.eased(MixSweep.shared.k); return c.comes ? 1 - k : k } ?? (showLyrics ? 0 : 1)
+        let v = grab ?? cross.map { $0.comes == past ? 0 : 1 } ?? (showLyrics ? 0 : 1)
         let spots = places
         let noLyrics = !loading && lines.isEmpty
         let cover = it.flatMap { Pic.square($0, 160) }
@@ -814,6 +817,12 @@ struct NowPlaying: View {
             cur = c
         }
         .onChange(of: pm.blend, initial: true) { _, _ in pairUp() }
+        .task(id: crossing?.blend.key) {
+            guard let c = crossing, !past else { return }
+            // (a little ahead of the middle: the glide is half way there as the songs are)
+            while !Task.isCancelled, pm.blend == c.blend, pm.blendShare(0.15) <= 0.5 { try? await Task.sleep(for: .milliseconds(40)) }
+            if !Task.isCancelled, pm.blend == c.blend { withAnimation(Self.swap) { past = true } }
+        }
         .task(id: "\(it?.id ?? "")|\(Net.shared.online)") { await loadSong(it) }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             var t = Transaction(); t.disablesAnimations = true
@@ -1209,7 +1218,7 @@ private struct LoopFade: ViewModifier {
 private struct MixPart: ViewModifier {
     let part: Int
     var text = false
-    func body(content: Content) -> some View { content.opacity(part == 0 ? 1 : part == 3 ? 0 : MixSweep.part(MixSweep.shared.k, new: part == 2, text: text)) }
+    func body(content: Content) -> some View { content.opacity(part == 0 ? 1 : part == 3 ? 0 : MixSweep.part(MixSweep.shared.turn, new: part == 2, text: text)) }
 }
 
 /// In a join: how much of the lyrics shown are this song's; both songs' always make up one whole, so the screen is never without any.
@@ -1233,18 +1242,18 @@ private struct MixEdges: View {
                 return AnyView(EdgeFades(look: CoverLook(ink: look.ink, top: mix(a.top, b.top, k), bottom: mix(a.bottom, b.bottom, k))))
             }
             return AnyView(EdgeFades(look: look))
-        }.followsMix(on) { MixSweep.shared.k = $0 }
+        }.followsMix(on) { MixSweep.shared.k = $0; MixSweep.shared.turn = $1 }
     }
 }
 
 private extension View {
     /// five times a second while a join is under way: how much of the screen is the second song's, glided to
-    func followsMix(_ on: Bool, _ set: @escaping (Double) -> Void) -> some View {
+    func followsMix(_ on: Bool, _ set: @escaping (Double, Double) -> Void) -> some View {
         task(id: on) {
             guard on else { return }
-            set(PlayerModel.shared.blendShare())
+            set(PlayerModel.shared.blendShare(), PlayerModel.shared.blendTurn())
             while !Task.isCancelled {
-                withAnimation(.linear(duration: 0.2)) { set(PlayerModel.shared.blendShare(0.2)) }
+                withAnimation(.linear(duration: 0.2)) { set(PlayerModel.shared.blendShare(0.2), PlayerModel.shared.blendTurn(0.2)) }
                 try? await Task.sleep(nanoseconds: 200_000_000)
                 await Front.wait()
             }
