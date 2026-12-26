@@ -136,7 +136,7 @@ struct MixJoin {
         heard = s.count > 1 ? (max(0, min(from, sw - 0.3)), min(joinB, max(to, sw + 0.3))) : (0, joinB)
         let one = Self.changed(mapA).first?.from ?? heard.from, two = Self.changed(map.map { ($0.clip, $0.at) }).last?.to ?? heard.to
         chop = Self.chopped(mapA, loop?.clip, until: joinB); starts = min(joinB, Self.through(map.map { ($0.clip, $0.at) }))
-        span = (max(0, min(heard.from, one, chop ?? one)), min(joinB, max(heard.to, two)))
+        span = (max(0, min(heard.from, one, chop ?? one)), min(joinB, max(heard.to, two, starts)))
     }
 
     /// the same join for copies of the songs that run `a` and `b` seconds later than the server's
