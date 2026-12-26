@@ -57,7 +57,7 @@ struct LibCover: Hashable, Codable {
 /// one picture of a library tile: a film's or show's scene and title logo, or an album's cover
 struct LibPick: Hashable, Codable { var scene: URL?; var logo: URL?; var poster: URL? }
 
-/// The home page, in the web's order and sizes: libraries, services, genres, continue watching, then Seerr's rows.
+/// The home page, in the web's order and sizes: services, continue watching (seen without scrolling), libraries, then genres.
 struct HomeScreen: View {
     @Environment(Nav.self) private var nav
     @Environment(Session.self) private var session
@@ -68,6 +68,7 @@ struct HomeScreen: View {
     @State private var resume: [Item] = Mem.stale("resume") ?? []
     @State private var covers: [String: LibCover] = Mem.stale("libcovers") ?? [:]
     @State private var loaded = false
+    @State private var resumed = false // what is left to watch has been asked for
     @State private var libsFailed = false
 
     private var libs: [Item] { views.filter { ($0.collectionType ?? "") != "" && $0.collectionType != "playlists" && $0.collectionType != "boxsets" } }
@@ -88,9 +89,14 @@ struct HomeScreen: View {
                     HRowSkeleton(height: 72, width: 72, pad: 28).padding(.top, 10).padding(.bottom, 6)
                 }
 
+                if settings.homeContinue, !resume.isEmpty {
+                    HomeHeader("Continue Watching", top: 26)
+                    HomeRow(height: cw * 0.5625, snap: cw) { ForEach(resume) { c in ContinueCard(it: c, width: cw).offline(Local.has(c)) } }
+                }
+
                 // requests waiting for approval are in the notifications (the bell), not here
                 if settings.homeLibraries {
-                    HomeHeader("Libraries", top: 26)
+                    HomeHeader("Libraries", top: settings.homeContinue && !resume.isEmpty ? 36 : 26)
                     if libs.isEmpty && (!loaded || libsFailed) {
                         LoadGate(failed: libsFailed, retry: { await load(force: true) }) {
                             VStack(spacing: 10) {
@@ -116,11 +122,6 @@ struct HomeScreen: View {
                     HomeRow(height: 112, gap: 10) { ForEach(g) { GenreTile(g: $0) } }.offline(false)
                 }
 
-                if settings.homeContinue, !resume.isEmpty {
-                    HomeHeader("Continue Watching")
-                    HomeRow(height: cw * 0.5625, snap: cw) { ForEach(resume) { c in ContinueCard(it: c, width: cw).offline(Local.has(c)) } }
-                }
-
                 // Trending, Popular Movies and Popular Series live on Search now, not here
 
                 if let h, h.ready != true, h.seerr == false {
@@ -139,13 +140,20 @@ struct HomeScreen: View {
         if force { Mem.clear() }
         async let v = try? Api.views()
         async let hm = Plugin.home()
-        async let rs = try? Api.resume()
+        resumed = false
+        let rs = Task { @MainActor in
+            if let r = try? await Api.resume() { await nav.settled(); resume = r; Mem.set("resume", r) }
+            resumed = true
+        }
         let gotViews = await v
+        // the very first time, with nothing on screen yet: what is left to watch stands over the libraries, so they wait for it a
+        // moment (3 s at most) instead of being pushed down by it
+        if views.isEmpty { for _ in 0..<30 where !resumed { try? await Task.sleep(nanoseconds: 100_000_000) } }
         await nav.settled()
         if let v = gotViews { views = v; Mem.set("views", v) }
         libsFailed = gotViews == nil
         if let hm = await hm { await nav.settled(); home = hm; Mem.set("home", hm) }
-        if let rs = await rs { await nav.settled(); resume = rs; Mem.set("resume", rs) }
+        await rs.value
         loaded = true
         // each library: how many items it holds, a clean cover (the artwork of its newest title), and for films, shows and
         // music the changing mix of pictures (kept 10 minutes, then picked again)
