@@ -53,7 +53,7 @@ enum Tour {
     }
 
     /// Plays chosen songs (JUI_SONGS: ids) from a place (JUI_SEEK) and says where it is; JUI_ACT "second:what" does things on the way
-    /// (seconds since the start; pause, play, next, seek=S, drop: the queue behind the song is cleared). For joins between songs.
+    /// (seconds since the start; pause, play, next, back, seek=S, drop: the queue behind the song is cleared). For joins between songs.
     @MainActor private static func songs(_ player: PlayerModel) async {
         let ids = (env["JUI_SONGS"] ?? "").split(separator: ",").map(String.init)
         guard let got = try? await Api.items(["Ids": ids.joined(separator: ","), "Fields": "AlbumArtist,RunTimeTicks"]) else { return }
@@ -71,6 +71,7 @@ enum Tour {
                 case "pause": player.pause()
                 case "play": player.play()
                 case "next": player.nextSong()
+                case "back": player.previous()
                 case "full": player.showFull = true
                 case "drop": player.clearUpcoming()
                 default: if a.1.hasPrefix("seek=") { player.seek(to: Double(a.1.dropFirst(5)) ?? 0) }
