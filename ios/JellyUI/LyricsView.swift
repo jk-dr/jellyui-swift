@@ -562,7 +562,9 @@ struct LyricsView: View {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(lines.enumerated()), id: \.element.id) { i, l in
                             let isActive = synced && i == idx
-                            let filling = synced && i == clock.fill // still filling after the next line began: lit and full size until done
+                            // still filling after the next line began: lit and full size until done. (A bar that repeats in a join: all of
+                            // its lines, also those between its first and its last)
+                            let filling = synced && clock.fill >= 0 && i >= clock.fill && i < idx
                             let upcoming = synced && i > idx && i <= idx + 2
                             // in focus: the sung line, the next one, and up to two more starting within 2.5 s of it.
                             // before the first line (idx -1) the first line counts as the sung one, so its next line is already sharp
