@@ -37,6 +37,7 @@ SWITCHES = {
     "slowFind": 0,         # seconds the library search takes to answer
     "down": False,         # every connection is dropped without an answer (as if the server were gone)
     "mixslow": 0,          # the first pair: no answer once, then pending this many times
+    "levels": "",          # how the two songs of a join are heard: "", "scratch", "first", "second"
     "mix": True,           # songs can join (/Monarth/Mix); off: a server that doesn't know it
     "audioBps": 0,         # most bytes a second for songs, 0: no limit
     "videoBps": 0,         # the same for films
@@ -1251,6 +1252,16 @@ def _(h, a, b):
         return h.ok({"v": 1, "status": "pending", "retryIn": 2})
     with open(path) as f:
         plan = json.load(f)
+    # how much of each song is heard, and of its voice (here the voices change over a little later). "levels": "scratch": at once;
+    # "first" or "second": only that song's voice is heard until the end or from the start
+    kind = S.sw["levels"]
+    ends = lambda t, at, long=6: max(0.0, min(1.0, 0.5 + (t - at) / long))
+    ts = [i / 2 for i in range(int(plan["joinB"] * 2) + 1)] + [plan["joinB"]]
+    def level(t):
+        x, y = (ends(t, 5.2, 0.8),) * 2 if kind == "scratch" else (ends(t, 4.6), {"first": 0, "second": 1}.get(kind, ends(t, 5.6)))
+        return [t] + [round(v, 3) for v in (1 - x ** 2, 1 - (1 - x) ** 2, 1 - y ** 2, 1 - (1 - y) ** 2)]
+    plan["levels"] = [level(t) for t in ts]
+    plan["levels"][0][1:], plan["levels"][-1][1:] = [1, 0, 1, 0], [0, 1, 0, 1]
     small = path[:-5] + ".m4a"
     if os.path.isfile(small):
         plan["low"] = {"clipBytes": os.path.getsize(small)}

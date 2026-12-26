@@ -21,7 +21,7 @@ tap 975 2050; sleep 1
 shot repeat-one
 tap $MORE; sleep 1
 shot menu
-tap 500 1560                                              # Add to favourites, third in the menu
+tap_text "Add to favourites"
 wait_request FavoriteItems 10
 tap $MORE; sleep 1
 shot menu-favourite

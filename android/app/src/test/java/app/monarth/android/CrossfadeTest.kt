@@ -57,6 +57,39 @@ class CrossfadeTest {
     private fun Joiner.drain(): ShortArray { val o = getOutput().order(ByteOrder.nativeOrder()); val x = ShortArray(o.remaining() / 2); o.asShortBuffer().get(x); o.position(o.limit()); return x }
     private fun joiner() = Joiner().apply { configure(AudioProcessor.AudioFormat(44100, 2, C.ENCODING_PCM_16BIT)); flush() }
 
+    private fun levelled(levels: String) = MixJoin.read("""{"status":"ready","key":"k","clip":"/c.flac","rate":44100,"clipLen":11.2,"outA":25.5,"joinB":10,"inB":9,"switchAt":5,
+        "map":[[1,"A",26],[2,"B",1.0]],"mapA":[[0,25.5],[6,31.5]],"sizeA":1,"sizeB":2$levels}""").first!!
+    private val blend = ""","levels":[[0,1,0,1,0],[1,1,0,1,0],[4,1,0.5,1,0],[6,0.5,1,0,1],[8,0,1,0,1],[10,0,1,0,1]]"""
+    @Test fun `how much of each song is heard`() {
+        for (l in listOf("", blend)) {
+            val j = levelled(l)
+            assertEquals(0.0, j.share(0.0), 1e-9); assertEquals(1.0, j.share(10.0), 1e-9); assertEquals(0.5, j.share(5.0), 1e-6)
+            for (f in listOf<(Double) -> Double>({ j.share(it) }, { j.slowShare(it) })) {
+                val v = (0..200).map { f(it / 20.0) }
+                assertEquals(0.0, v.first(), 1e-9); assertEquals(1.0, v.last(), 1e-9)
+                assert(v.zipWithNext().all { (a, b) -> b >= a - 0.02 && b - a < 0.1 })
+            }
+        }
+        val j = levelled(blend); assertEquals(1.0, j.heardFrom, 1e-9); assertEquals(8.0, j.heardTo, 1e-9); assert(!j.quick)
+        val s = levelled(""","levels":[[0,1,0,1,0],[4.5,1,0,1,0],[5.5,0,1,0,1],[10,0,1,0,1]]""")
+        assertEquals(4.5, s.heardFrom, 1e-9); assertEquals(5.5, s.heardTo, 1e-9); assert(s.quick)
+        val none = levelled(""); assertEquals(0.0, none.heardFrom, 1e-9); assertEquals(10.0, none.heardTo, 1e-9)
+    }
+    @Test fun `words show only while they are heard sung`() {
+        val j = levelled(blend)
+        val sung = MixJoin.sung(listOf(LyricLine("a", t = 26.0, e = 28.0), LyricLine("", t = 28.0, brk = true), LyricLine("b", t = 40.0)))
+        assertEquals(listOf(26.0..28.0, 40.0..44.0), sung)
+        assert(j.sings(sung, false)); assert(!j.sings(listOf(40.0..44.0), false)); assert(!j.sings(emptyList(), true))
+        assertEquals(1.0, j.glow(sung, false, 1.5), 1e-9)
+        assertEquals(0.0, j.glow(sung, false, 5.0), 1e-9)          // half a second after its last word
+        assertEquals(0.0, j.glow(listOf(0.0..60.0), true, 3.0), 1e-9) // sung, but not heard yet
+        assertEquals(1.0, j.glow(listOf(0.0..60.0), true, 7.0), 1e-9)
+    }
+    @Test fun `each songs words stand still where its sound does`() {
+        val j = levelled("")
+        assertEquals(1.0, j.wordsSecond(0.5), 1e-9); assertEquals(26.5, j.wordsFirst(1.0), 1e-9); assertEquals(31.5, j.wordsFirst(8.0), 1e-9)
+    }
+
     @Test fun `finds a place`() {
         val x = noise(9000)
         assertEquals(1234, align(x.copyOfRange(2468, 2468 + 4096), x, 5000, 0))

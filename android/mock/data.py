@@ -230,7 +230,7 @@ class Library:
                 f_ = "short-%02d.mp3" % (t % 10) if k == 1 else "song-%02d.%s" % (song % 24, {5: "flac", 11: "m4a"}.get(song % 24, "mp3"))
                 name = SPECIAL[t] if k == 0 else "Cut %d" % (t + 1) if k == 1 else "%s %s" % (S1[(song * 5) % 16], S2[(song * 7 + k) % 16])
                 who = [a] + ([artist((k + 9) % 25)] if k > 1 and t % 5 == 3 else [])
-                s = self.add(si, name, "Audio", [V["music"], a["Id"], i], tag=None if song % 6 else "p1", MediaType="Audio", Album=n, AlbumId=i, AlbumArtist=a["Name"], AlbumArtists=al["AlbumArtists"],
+                s = self.add(si, name, "Audio", [V["music"], a["Id"], i], tag=None if song % 6 and song != 9 else "p1", MediaType="Audio", Album=n, AlbumId=i, AlbumArtist=a["Name"], AlbumArtists=al["AlbumArtists"],
                              AlbumPrimaryImageTag="p1", Artists=[x["Name"] for x in who], ArtistItems=[{"Name": x["Name"], "Id": x["Id"]} for x in who], ProductionYear=1996 + k, Genres=g,
                              IndexNumber=t % 7 + 1 if k == 2 else t + 1, ParentIndexNumber=t // 7 + 1 if k == 2 else 1, RunTimeTicks=sec * SEC, DateCreated=made, CanDelete=True, PrimaryImageAspectRatio=1,
                              Path="/media/Music/%s/%s/%s.%s" % (a["Name"], n, name, f_.rsplit(".", 1)[1]), _file=f_)

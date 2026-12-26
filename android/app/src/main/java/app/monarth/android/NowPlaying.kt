@@ -129,7 +129,29 @@ private const val FINE = 0.0005f
 // MARK: - Full screen: its state
 
 /** a song's lines as they are up on the screen; `woke`: one more each time the app comes back, for a fresh column */
-private data class Shown(val song: String?, val lines: List<LyricLine>, val woke: Int)
+/** A column of lyrics that is up: one, or in a join both songs' (`side` 1 the one ending, 2 the one coming in). */
+internal data class LyricColumn(val id: String, val song: String?, val lines: List<LyricLine>, val side: Int, val ink: Ink?)
+/** the columns up, and those fading out */
+private class Columns { var last = emptyList<LyricColumn>(); val leaving = androidx.compose.runtime.mutableStateListOf<LyricColumn>(); val quiet = mutableSetOf<String>() }
+/** Follows the join under way: how much of the second song is heard, looked at sixteen times a second. */
+@Composable
+private fun mixShare(on: Boolean): androidx.compose.runtime.State<Float> {
+    val k = remember { androidx.compose.runtime.mutableFloatStateOf(PlayerModel.blendShare().toFloat()) }
+    LaunchedEffect(on) { if (on) while (true) { k.floatValue = PlayerModel.blendShare().toFloat(); delay(60); Front.wait() } }
+    return k
+}
+/** How bright a column's words are in a join: by how much its voice is heard; gone while nobody sings in it. */
+@Composable
+private fun mixGlow(c: LyricColumn): androidx.compose.runtime.State<Float> {
+    val k = remember { Animatable(if (c.side == 2) 0f else 1f) }
+    LaunchedEffect(c.side) {
+        if (c.side == 0) { k.animateTo(1f, tween(500, easing = EaseInOut)); return@LaunchedEffect }
+        val sung = MixJoin.sung(c.lines)
+        // (over half a second or so, however suddenly a voice comes or goes)
+        while (true) { k.snapTo(k.value + (PlayerModel.blendGlow(sung, c.side == 2).toFloat() - k.value) * 0.14f); delay(60); Front.wait() }
+    }
+    return k.asState()
+}
 
 /** Everything that moves on the full screen, in dp. Read while drawing, not while composing. */
 @Stable
@@ -182,6 +204,31 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
 
     private val on: Boolean get() = !coverOnly && !Settings.lyricsHidden
     /** the lyrics can be shown for this song (there are some, or they are on their way) */
+    /** both songs' lyrics while one runs into the other (null: only one is up) */
+    private var duo by mutableStateOf<Triple<PlayerModel.Blend, List<LyricLine>?, List<LyricLine>?>?>(null)
+    /** both are up: from the moment the second one's words can be heard */
+    private var together by mutableStateOf(false)
+    /** waits for that moment */
+    suspend fun follow() {
+        val d = duo ?: return; val sung = MixJoin.sung(d.third ?: return); if (d.second == null) return
+        while (d.first === PlayerModel.blend) { if (PlayerModel.blendGlow(sung, true) > 0) { together = true; return }; delay(100); Front.wait() }
+    }
+    fun pairUp(x: PlayerModel.Blend?) {
+        together = false
+        fun known(s: Item) = (LyricsMemo[s.id] ?: LyricsStore.savedLines(s))?.takeIf { l -> l.any { it.t != null } }?.also { LyricsMemo[s.id] = it }
+        // both songs' lines only when both are sung while they run together; when one of them is, that one's alone; neither: as after any song
+        duo = x?.takeIf { it.a.id != it.b.id && !it.join.quick }?.let { b ->
+            val l = known(b.a); val m = known(b.b)
+            if (l == null || m == null) return@let null
+            val one = b.join.sings(MixJoin.sung(l), false); val two = b.join.sings(MixJoin.sung(m), true)
+            if (one || two) Triple(b, l.takeIf { one }, m.takeIf { two }) else null
+        }
+    }
+    internal fun columns(woke: Int): List<LyricColumn> {
+        val d = duo
+        if (d != null && d.first === PlayerModel.blend && showsLyrics) return listOf(Triple(d.first.a, d.second, 1), Triple(d.first.b, d.third, 2)).mapNotNull { (s, l, side) -> if (l == null || side == 2 && d.second != null && !together) null else LyricColumn("${s.id}|$woke", s.id, l, if (d.second != null && together) side else 0, Pic.square(s, 160)?.let(CoverInk::cached)?.ink) }
+        return if (lines.isEmpty()) emptyList() else listOf(LyricColumn("$lyricsFor|$woke", lyricsFor, lines, 0, null))
+    }
     override val canLyrics: Boolean get() = !Settings.lyricsHidden && (loading || lines.isNotEmpty())
     override val showsLyrics: Boolean get() = on && (loading || lines.isNotEmpty())
     override val atRest: Boolean get() = sheet.value == 0f && !leaving
@@ -390,6 +437,9 @@ fun NowPlaying() = BoxWithConstraints(Modifier.fillMaxSize()) {
     // the song changed: its lines are put up in one update with its name and cover
     LaunchedEffect(it?.id, Net.online) { if (it != null && it.id != st.cur?.id) st.change(it); st.loadSong(it); if (it != null) st.cur = it }
     LaunchedEffect(it == null) { if (it == null) st.close() }
+    val blend = PlayerModel.blend
+    remember(blend) { st.pairUp(blend) }
+    LaunchedEffect(blend) { st.follow() }
     LaunchedEffect(Unit) { LyricsChanged.flow.collect { id -> launch { st.renew(id) } } }
     // the lyrics on or off, by the button or because the next song has none: the cover glides between its places, the rest fades
     LaunchedEffect(showLyrics) { st.follow(showLyrics) }
@@ -398,7 +448,7 @@ fun NowPlaying() = BoxWithConstraints(Modifier.fillMaxSize()) {
     LaunchedEffect(showLyrics) { if (!showLyrics) delay(600); lyricsUp = showLyrics }
     // the colours of the cover for the text and the edges (no cover: Monarth's own dark red, as the backdrop behind them)
     val cover = it?.let { i -> Pic.square(i, 160) }
-    LaunchedEffect(cover) { val l = cover?.let { u -> CoverInk.load(u) } ?: CoverLook.monarth; st.turnTo(l, if (PlayerModel.smoothChange) 500 else 300) }
+    LaunchedEffect(cover) { val l = cover?.let { u -> CoverInk.load(u) } ?: CoverLook.monarth; st.turnTo(l, if (PlayerModel.mixing) 1500 else if (PlayerModel.smoothChange) 500 else 300) }
     LaunchedEffect(PlayerModel.next?.id) { PlayerModel.next?.let { n -> Pic.square(n, 160) }?.let { u -> CoverInk.load(u); CoverColours.load(u) } }
     // nothing is drawn while the app is away, and lines that changed meanwhile would come back half way through their fades: the
     // lyrics are put up afresh, at their place
@@ -449,7 +499,7 @@ fun NowPlaying() = BoxWithConstraints(Modifier.fillMaxSize()) {
             // the phone's layout, in the middle of a wider window; the other layouts place their parts in the whole of it
             val col = if (plan.kind == FullKind.column) Modifier.offset(x = plan.x.dp).width(plan.W.dp).fillMaxHeight() else Modifier.fillMaxSize()
             Box(Modifier.fillMaxSize().then(behind)) {
-                BackdropView(cover, PlayerModel.isPlaying, Modifier.fillMaxSize(), smooth = PlayerModel.smoothChange)
+                BackdropView(cover, PlayerModel.isPlaying, Modifier.fillMaxSize(), smooth = PlayerModel.smoothChange, pair = blend?.let { x -> Pic.square(x.a, 160)?.let { a -> Pic.square(x.b, 160)?.let { a to it } } })
                 if (late) GrainView()
             }
             if (showLyrics || lyricsUp || (st.isCarried && st.canLyrics)) Box(col) { LyricsLayer(st, early, woke, showLyrics, queued) }
@@ -476,13 +526,13 @@ fun NowPlaying() = BoxWithConstraints(Modifier.fillMaxSize()) {
             if (plan.phone) Box(col) { QueueBar(st); CloseQueue(st, full, glass) }
             // no fade on the way to the full queue: the controls slide up and are cut off at the status bar's edge
             Box(if (plan.phone) col.padding(top = g.top.dp).clipToBounds() else Modifier.offset(x = (plan.mid - plan.keysW / 2).dp).width(plan.keysW.dp).fillMaxHeight()) { Controls(st, it, !st.loading && st.lines.isEmpty(), full, showLyrics, queued) }
-            // (it stays in place with no Chromecast about: it does the looking, and shows only once one is found)
-            if (!full) CastButton(Modifier.align(Alignment.TopEnd).padding(top = (g.top + 8).dp, end = 12.dp))
+            // the song's menu: the top right corner, level with the small cover
+            if (!full) Box(Modifier.align(Alignment.TopEnd).padding(top = (g.top + 8).dp, end = 12.dp)) { if (it != null) PlayerMenu(it, { st.look.ink.color() }, true) }
         }
     }
 }
 
-/** with no queue: a faint bar and its name at the very bottom, under the controls. A tap or a pull up opens the queue */
+/** with no queue: a faint bar at the very bottom, under the controls. A tap or a pull up opens the queue */
 @Composable
 private fun androidx.compose.foundation.layout.BoxScope.QueueBar(st: FullState) {
     val on by remember { derivedStateOf { st.qp < 0.3f } }
@@ -490,7 +540,6 @@ private fun androidx.compose.foundation.layout.BoxScope.QueueBar(st: FullState) 
         .tap(on, label = "Show the queue") { st.openQueue() }.size(140.dp, 36.dp), Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Box(Modifier.size(40.dp, 4.dp).drawBehind { drawRoundRect(st.look.ink.color(0.35), cornerRadius = CornerRadius(size.height / 2)) })
-            Txt("Queue", q(12, st.look.ink.color(0.6)), Modifier.heavy(0.8f))
         }
     }
 }
@@ -536,16 +585,43 @@ private fun LyricsLayer(st: FullState, early: Boolean, woke: Int, showLyrics: Bo
         val area = if (phone) Modifier.fillMaxSize().padding(top = (g.top + 76).dp, bottom = (g.foot + g.bottom).dp, end = LYRIC_EDGE)
         // (what animates between songs asks its content to fill the window: the pane keeps its own size)
         else Modifier.fillMaxSize().wrapContentSize(Alignment.TopStart).offset(p.left.dp, p.top.dp).size(p.width.dp, p.height.dp)
-        CompositionLocalProvider(LocalInk provides st.look.ink) {
-            // the last song's lines stay, still, and fade out as the new ones come up: taken away at once, the column was empty for
-            // the moment the new one needed to find its place
-            AnimatedContent(if (early && st.lines.isNotEmpty()) Shown(st.lyricsFor, st.lines, woke) else null, Modifier.fillMaxSize(), contentKey = { s -> s?.let { it.song to it.woke } }, label = "lyrics", transitionSpec = {
-                val a = initialState; val b = targetState
-                if (a != null && b != null && a.song == b.song) EnterTransition.None togetherWith ExitTransition.None
-                else (if (PlayerModel.smoothChange) fadeIn(tween(220, easing = EaseIn)) else EnterTransition.None) togetherWith fadeOut(tween(220, easing = EaseOut)) using null
-            }) { s ->
-                if (s != null) LyricsView(s.lines, s.song, area, unseen = unseen, tappable = showLyrics && !queued && s.song == st.lyricsFor, topInset = if (phone) (-12).dp else 32.dp, bottomInset = ((if (phone) g.H else p.height) * 0.4f).dp, anchor = if (risen) 0.25f else 0.4f)
-                else Box(Modifier.fillMaxSize())
+        val cols = if (early) st.columns(woke) else emptyList()
+        // the last song's lines stay, still, and fade out as the new ones come up: taken away at once, the column was empty for the
+        // moment the new one needed to find its place (the same song's put up afresh: at once)
+        val up = remember { Columns() }
+        if (up.last.map { it.id } != cols.map { it.id }) {
+            val songs = cols.map { it.song }
+            up.leaving.removeAll { l -> l.song in songs }
+            up.leaving.addAll(up.last.filter { l -> l.song !in songs })
+            val before = up.last.map { it.song }; up.quiet.clear()
+            up.quiet += cols.filter { it.song in before || up.last.isEmpty() || it.side == 2 || !PlayerModel.smoothChange }.map { it.id }
+        }
+        up.last = cols
+        for (c in up.leaving.toList() + cols) androidx.compose.runtime.key(c.id) {
+            val gone = c in up.leaving
+            val there = remember { Animatable(if (c.id in up.quiet) 1f else 0f) }
+            LaunchedEffect(gone) { there.animateTo(if (gone) 0f else 1f, tween(220, easing = if (gone) EaseOut else EaseIn)); if (gone) up.leaving.remove(c) }
+            // two songs run into one another: the first one's lines shrink and move to the right half, and the next one's come up as small
+            // in the left, each as bright as its voice is loud. Once it is over the second one's grow to their usual size
+            val split = c.side != 0 && !risen
+            val k = mixGlow(c)
+            val curve = tween<Float>(900, easing = CubicBezierEasing(0.5f, 0f, 0.2f, 1f))
+            val small = animateFloatAsState(if (split) 1f else 0f, curve, label = "small")
+            val right = animateFloatAsState(if (split && c.side == 1) 1f else 0f, curve, label = "right")
+            val hidden = animateFloatAsState(if (risen && c.side != 0 && c.song != PlayerModel.current?.id) 0f else 1f, tween(400, easing = EaseInOut), label = "hidden")
+            Box(Modifier.fillMaxSize().graphicsLayer {
+                // (shrunk towards the start of the sung line)
+                val w = if (phone) this.size.width / 1.dp.toPx() else p.width
+                val x = if (phone) 18f else p.left + 18; val y = if (phone) g.top + 76 + (g.H - g.top - 76 - g.foot - g.bottom) * 0.4f else p.top + p.height * 0.4f
+                scaleX = 1 + ((w / 2 - 24) / (w - 36) - 1) * small.value; scaleY = scaleX
+                translationX = right.value * (w / 2 - 12).dp.toPx()
+                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(x.dp.toPx() / this.size.width.coerceAtLeast(1f), y.dp.toPx() / this.size.height.coerceAtLeast(1f))
+                alpha = there.value * hidden.value * k.value
+            }) {
+                CompositionLocalProvider(LocalInk provides (c.ink ?: st.look.ink)) {
+                    LyricsView(c.lines, c.song, area, unseen = unseen, tappable = !gone && showLyrics && !queued && c.song == st.lyricsFor, topInset = if (phone) (-12).dp else 32.dp, bottomInset = ((if (phone) g.H else p.height) * 0.4f).dp,
+                        anchor = if (risen) 0.25f else 0.4f)
+                }
             }
         }
         // centred on the screen, not the column; and in what is still seen over the risen controls
@@ -660,8 +736,12 @@ private fun Title(text: String, style: TextStyle, modifier: Modifier = Modifier,
 @Composable
 private fun EdgeFades(st: FullState) {
     val a = animateFloatAsState(if (PlayerModel.isPlaying) 1f else 0.4f, tween(700, easing = EaseInOut), label = "edges")
+    // (in a join: from one song's colours to the next one's)
+    val blend = PlayerModel.blend; val mix = mixShare(blend != null)
+    val pair = remember(blend) { blend?.let { x -> Pic.square(x.a, 160)?.let(CoverInk::cached)?.let { a -> Pic.square(x.b, 160)?.let(CoverInk::cached)?.let { a to it } } } }
     Box(Modifier.fillMaxSize().drawBehind {
-        val l = st.look; val k = a.value
+        val was = st.look; val x = pair
+        val l = if (x == null) was else { val m = x.first.to(x.second, mix.value.toDouble()); CoverLook(was.ink, m.top, m.bottom) }; val k = a.value
         fun stops(c: Rgb, up: Boolean) = Array(9) { n -> val i = if (up) 8 - n else n; (if (up) 1 - CoverInk.fadeAt[i] else CoverInk.fadeAt[i]) to c.color(alpha = CoverInk.fadeAlpha[i] * k) }
         drawRect(Brush.verticalGradient(*stops(l.top, false), startY = 0f, endY = size.height * 0.22f), size = Size(size.width, size.height * 0.22f))
         drawRect(Brush.verticalGradient(*stops(l.bottom, true), startY = size.height * 0.62f, endY = size.height), Offset(0f, size.height * 0.62f), Size(size.width, size.height * 0.38f))
@@ -698,7 +778,7 @@ private fun Controls(st: FullState, it: Item?, noLyrics: Boolean, full: Boolean,
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = (18 + foot).dp), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
             // a window with little height: all of them in one row
             if (plan.row) Row(Modifier.widthIn(max = 520.dp).fillMaxWidth().height(54.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                for (b in listOf(shuffle, prev, { play(44.dp) }, next, repeat, lyrics, queue, { if (it != null) PlayerMenu(it, ink, !full) })) Box(Modifier.weight(1f), Alignment.Center) { b() }
+                for (b in listOf(shuffle, prev, { play(44.dp) }, next, repeat, lyrics, queue, { PlayOn(ink, !full) })) Box(Modifier.weight(1f), Alignment.Center) { b() }
             } else {
                 Box(Modifier.fillMaxWidth(), Alignment.Center) {
                     // the three below stand a little further apart
@@ -706,7 +786,7 @@ private fun Controls(st: FullState, it: Item?, noLyrics: Boolean, full: Boolean,
                     // shuffle at the screen's left edge, repeat (off / all / one) at its right
                     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) { shuffle(); Spacer(Modifier.weight(1f)); repeat() }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) { Cell { lyrics() }; Cell { queue() }; if (it != null) Cell { PlayerMenu(it, ink, !full) } }
+                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) { Cell { lyrics() }; Cell { queue() }; Cell { PlayOn(ink, !full) } }
             }
         }
         PlayBar(PlayerModel.duration, { st.look.ink }, Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp).padding(bottom = ((if (plan.row) 75 else 131) + foot).dp))
@@ -728,6 +808,14 @@ private fun ModeButton(d: String, on: Boolean, label: String, st: FullState, ena
         Glyph(22.dp, remember(d) { listOf(Bit(d, 2f)) }, Modifier.graphicsLayer { scaleX = big; scaleY = big }) { st.look.ink.color(if (on) 1.0 else 0.45) }
         Box(Modifier.size(4.dp).drawBehind { if (on) drawCircle(st.look.ink.color()) })
     }
+}
+
+/** Where it plays: a Chromecast once one is found, and until then Android's own list of speakers and headphones. */
+@Composable
+private fun PlayOn(ink: () -> Color, on: Boolean) {
+    val view = LocalView.current
+    CastButton() // (it does the looking, and shows only once one is found)
+    if (!Television.near) Box(Modifier.tap(on, label = "Play on another device") { runCatching { SystemOutputSwitcherDialogController.showDialog(view.context) } }.size(46.dp), Alignment.Center) { Sym(Ic.speakers, 22, ink()) }
 }
 
 /** The song's menu, with where the sound goes. */
@@ -789,15 +877,18 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier) {
     val mix = animateFloatAsState(if (PlayerModel.mixing) 1f else 0f, tween(600), label = "mix")
     val light = remember { mutableStateOf(0f) }
     LaunchedEffect(PlayerModel.mixing) { while (PlayerModel.mixing) androidx.compose.runtime.withFrameNanos { light.value = (it % 1_900_000_000L) / 1.9e9f * 1.8f - 0.4f } }
-    // and the dot flashes softly: only its brightness changes, never its size
+    // and the dot flashes softly: a little fainter and a little larger, and back
     val flash = remember { mutableStateOf(0f) }
     LaunchedEffect(PlayerModel.mixing, playing) {
         flash.value = 0f
-        if (PlayerModel.mixing && playing) { val t0 = androidx.compose.runtime.withFrameNanos { it }; while (true) androidx.compose.runtime.withFrameNanos { flash.value = 0.4f * (1 - kotlin.math.cos((it - t0) / 1e9 * 2 * Math.PI).toFloat()) } }
+        if (PlayerModel.mixing && playing) { val t0 = androidx.compose.runtime.withFrameNanos { it }; while (true) androidx.compose.runtime.withFrameNanos { flash.value = 0.5f * (1 - kotlin.math.cos((it - t0) / 1e9 * 2 * Math.PI).toFloat()) } }
     }
     Column(modifier.fillMaxWidth()) {
         if (mix.value > 0) Box(Modifier.fillMaxWidth().height(0.dp).wrapContentHeight(Alignment.Top, unbounded = true), Alignment.TopCenter) {
-            Txt("Mixing", q(13, ink().color()).copy(letterSpacing = 1.6.sp), Modifier.offset(y = (-18).dp).graphicsLayer { alpha = mix.value }.background(ink().color(0.16), CircleShape).padding(start = 13.6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp).shimmer({ mix.value }, { light.value }).heavy(0.9f))
+            Row(Modifier.offset(y = (-18).dp).graphicsLayer { alpha = mix.value }.background(ink().color(0.16), CircleShape).padding(start = 11.dp, end = 11.dp, top = 5.dp, bottom = 5.dp).shimmer({ mix.value }, { light.value }), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+                Sym(Ic.mix, 16, ink().color())
+                Txt("Mixing", q(13, ink().color()).copy(letterSpacing = 1.6.sp), Modifier.heavy(0.9f))
+            }
         }
         Box(Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 6.dp)
             .semantics { contentDescription = "Song position"; progressBarRangeInfo = ProgressBarRangeInfo(f(), 0f..1f); setProgress { v -> if (len.value > 0) { PlayerModel.seek(v.coerceIn(0f, 1f) * len.value); true } else false } }
@@ -828,13 +919,18 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier) {
                     val a = size.width * (m.from / len.value).coerceIn(0.0, 1.0).toFloat(); val b = size.width * (m.to / len.value).coerceIn(0.0, 1.0).toFloat()
                     val l = min(size.width, max(12.dp.toPx(), b - a)); val s = (if (m.tail) b - l else (a + b - l) / 2).coerceIn(0f, size.width - l)
                     // (what has been played is lighter there, so the light shows on it too)
-                    fill(1f, done, s); fill(1f - 0.45f * g, max(s, done), s + l); done = max(done, s + l)
-                    drawRoundRect(i.color(0.22 * g), Offset(s, y), Size(l, h), r)
-                    if (beam.value >= 0) { val w = max(14.dp.toPx(), l * 0.6f); val at = s - w + (l + 1.8f * w) * beam.value
-                        drawRoundRect(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(i.color(0.0), i.color(0.8 * g), i.color(0.0)), at, at + w), Offset(s, y), Size(l, h), r) }
+                    // (it fades in and out along the bar instead of beginning with an edge, except at the bar's own ends)
+                    val e = min(16.dp.toPx(), l * 0.4f)
+                    fun soft(p: Float) = min(if (s > 1) (p - s) / e else 1f, if (s + l < size.width - 1) (s + l - p) / e else 1f).coerceIn(0f, 1f)
+                    fun along(f: (Float) -> Float) = androidx.compose.ui.graphics.Brush.horizontalGradient(List(33) { n -> i.color(f(s + l * n / 32).coerceIn(0f, 1f).toDouble()) }, s, s + l)
+                    fill(1f, done, s)
+                    if (x > max(s, done)) clipRect(max(s, done), 0f, s + l, size.height) { drawRoundRect(along { 1 - 0.45f * g * soft(it) }, Offset(0f, y), Size(x, h), CornerRadius(min(h, x) / 2, h / 2)) }
+                    done = max(done, s + l)
+                    val w = max(14.dp.toPx(), l * 0.6f); val at = s - w + (l + 1.8f * w) * beam.value + w / 2
+                    clipRect(s, 0f, s + l, size.height) { drawRoundRect(along { p -> g * soft(p) * (0.22f + if (beam.value >= 0) 0.8f * (1 - kotlin.math.abs(p - at) / (w / 2)).coerceAtLeast(0f) else 0f) }, Offset(0f, y), Size(size.width, h), r) }
                 }
                 fill(1f, done, size.width)
-                drawCircle(i.solid, kotlin.math.round(7.dp.toPx()) * thumb.value, Offset(kotlin.math.round(x), size.height / 2), alpha = if (drag != null) 1f else 1f - flash.value * mix.value) // (whole pixels, or its edges seem to pulse)
+                drawCircle(i.solid, kotlin.math.round(7.dp.toPx()) * thumb.value * (if (drag != null) 1f else 1f + 0.1f * flash.value * mix.value), Offset(kotlin.math.round(x), size.height / 2), alpha = if (drag != null) 1f else 1f - 0.25f * flash.value * mix.value) // (whole pixels, or its edges seem to pulse)
             })
         Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp).layout { m, c -> val p = m.measure(c); val up = 6.dp.roundToPx(); layout(p.width, p.height - up) { p.place(0, -up) } }) {
             BasicText(soFar, style = digits, maxLines = 1); Spacer(Modifier.weight(1f)); BasicText(timeText(duration), style = digits, maxLines = 1)

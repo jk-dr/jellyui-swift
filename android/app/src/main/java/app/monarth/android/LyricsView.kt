@@ -428,9 +428,10 @@ fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modif
     val past = synced && idx > first && fill != first
     val moved by remember(scroll) { derivedStateOf { scroll.value > far / 5 } }
     val byHand = (browsing || !synced) && moved
-    val topFade = remember { Animatable(if (past || byHand) 1f else 0f) }
-    LaunchedEffect(past || byHand) {
-        val to = if (past || byHand) 1f else 0f
+    val soft = (past || byHand)
+    val topFade = remember { Animatable(if (soft) 1f else 0f) }
+    LaunchedEffect(soft) {
+        val to = if (soft) 1f else 0f
         if (!byHand && snap && filled != first) topFade.snapTo(to)
         else topFade.animateTo(to, if (past && !byHand) tween(700, 840, EaseInOut) else tween(250, easing = EaseOut))
     }

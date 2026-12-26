@@ -41,7 +41,8 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
     /** where the first song is while the clip plays, clip seconds to its seconds: it may run faster or slower, or repeat its last bar (its
      *  place then jumps back) */ private val mapA: List<Pair<Double, Double>> = emptyList(),
     /** there is a small copy of the clip, for mobile data */ val small: Boolean = false,
-    /** a bar of the first song that goes round until `switchAt` */ val loop: Loop? = null) {
+    /** a bar of the first song that goes round until `switchAt` */ val loop: Loop? = null,
+    /** how much of what is heard comes from each song, and from each voice: [clip second, first, second, first voice, second voice], 0 to 1 */ levels: List<List<Double>> = emptyList()) {
     /** from this second of the clip on; the bar in the song's seconds */
     class Loop(val clip: Double, val from: Double, val to: Double)
     /** clip seconds to the second song's seconds */
@@ -68,7 +69,69 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
         return between(map, t)
     }
 
+    /** the second song's part of what is heard, and how loud the two voices are */
+    private class Share(val clip: Double, val all: Double, val first: Double, val second: Double)
+    private val shares = levels.filter { l -> l.size >= 3 && l.all { it >= 0 } && l[1] + l[2] > 0.02 }
+        .map { l -> val v = if (l.size >= 5) 3 else 1; Share(l[0], l[2] / (l[1] + l[2]), l[v], l[v + 1]) }.sortedBy { it.clip }
+    /** the seconds of the clip in which both songs are heard: a second for a scratch or a spin, longer for a blend */
+    val heardFrom: Double
+    val heardTo: Double
+    init {
+        // from where the second song is first heard to where the first is gone
+        val from = shares.lastOrNull { it.all < 0.04 }?.clip ?: 0.0
+        val to = shares.getOrNull(shares.indexOfLast { it.all < 0.96 } + 1)?.clip ?: joinB
+        heardFrom = if (shares.size > 1) max(0.0, min(from, switchAt - 0.3)) else 0.0
+        heardTo = if (shares.size > 1) min(joinB, max(to, switchAt + 0.3)) else joinB
+    }
+    /** the songs change over at once: nothing is shown of both */
+    val quick: Boolean get() = heardTo - heardFrom < 3
+    /** how much of the second song is heard when the clip is at `t`, 0 to 1. Not said by the server: slowly at first, half at `switchAt`,
+     *  slowly at the end */
+    fun share(t: Double): Double {
+        if (t <= 0) return 0.0
+        if (t >= joinB) return 1.0
+        if (shares.size < 2) { val u = if (t < switchAt) 0.5 * t / switchAt else 0.5 + 0.5 * (t - switchAt) / max(0.001, joinB - switchAt); return u * u * (3 - 2 * u) }
+        val i = shares.indexOfFirst { it.clip > t }
+        if (i == 0) return shares[0].all * t / max(0.001, shares[0].clip)
+        if (i < 0) { val l = shares.last(); return l.all + (1 - l.all) * (t - l.clip) / max(0.001, joinB - l.clip) }
+        val a = shares[i - 1]; val b = shares[i]
+        return a.all + (b.all - a.all) * (t - a.clip) / max(0.0001, b.clip - a.clip)
+    }
+    /** the same for the colours: never quicker than a short fade, even where the songs swap at once */
+    fun slowShare(t: Double): Double { val w = min(if (quick) 0.6 else 2.0, min(t, joinB - t)); return if (w <= 0) share(t) else (-4..4).sumOf { share(t + w * it / 4) } / 9 }
+    /** how loud each voice is, 0 to 1 */
+    private fun voices(t: Double): Pair<Double, Double> {
+        val n = shares.indexOfFirst { it.clip > t }
+        if (shares.size < 2 || n <= 0) { val k = share(t); return 1 - k to k }
+        val a = shares[n - 1]; val b = shares[n]; val u = (t - a.clip) / max(0.0001, b.clip - a.clip)
+        return a.first + (b.first - a.first) * u to a.second + (b.second - a.second) * u
+    }
+    /** whether the song is sung, loud enough to be heard, for a second or more while both run */
+    fun sings(sung: List<ClosedFloatingPointRange<Double>>, second: Boolean): Boolean =
+        generateSequence(heardFrom) { it + 0.25 }.takeWhile { it < heardTo }.count { t ->
+            val v = voices(t); val at = if (second) wordsSecond(t) else wordsFirst(t)
+            (if (second) v.second else v.first) > 0.25 && sung.any { at in it }
+        } >= 4
+    /** how bright a song's words are at `t`: by how much of the voices is its own, and not at all while it is too quiet or nobody sings in it */
+    fun glow(sung: List<ClosedFloatingPointRange<Double>>, second: Boolean, t: Double): Double {
+        val v = voices(t); val mine = if (second) v.second else v.first; val at = if (second) wordsSecond(t) else wordsFirst(t)
+        if (mine <= 0.1 || sung.none { it.start - 1.3 <= at && at <= it.endInclusive + 0.5 }) return 0.0
+        return min(1.0, (mine - 0.1) / 0.25) * Math.pow(mine / (v.first + v.second), 0.6)
+    }
+    /** where each song's words are at `t`: the second is silent before its first point, the first stops or is gone after its last */
+    fun wordsFirst(t: Double) = first(if (mapA.size > 1) min(t, mapA.last().first) else t)
+    fun wordsSecond(t: Double) = second(if (map.size > 1) max(t, map.first().first) else t)
+
     companion object {
+        /** when each line of a song is sung, first word to last */
+        fun sung(lines: List<LyricLine>): List<ClosedFloatingPointRange<Double>> = lines.mapIndexedNotNull { i, l ->
+            val t = l.t
+            if (l.brk || t == null) return@mapIndexedNotNull null
+            val ws = l.words.orEmpty() + l.back.orEmpty()
+            val a = ws.minOfOrNull { it.t } ?: t
+            a..max(a, ws.maxOfOrNull { it.e ?: (it.t + 0.25) } ?: l.e ?: min(lines.getOrNull(i + 1)?.t ?: Double.MAX_VALUE, t + 4))
+        }
+
         /** The server's answer: a join, or null and the seconds to ask again after (0: there is none). */
         fun read(text: String): Pair<MixJoin?, Double> {
             val o = Json.parseToJsonElement(text) as? JsonObject ?: return null to 0.0
@@ -90,7 +153,8 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
                 if (x == null || x.size != 2 || x[0] < 0) null else x[0] to x[1]
             }.sortedBy { it.first }
             val loop = (o["loop"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.doubleOrNull }?.takeIf { it.size == 4 && it[1] > it[0] && it[3] > it[2] }?.let { Loop(it[0], it[2], it[3]) }
-            return MixJoin(key, clip, rate, len, outA, joinB, inB, sw, points, a, b, mapA, o["low"] is JsonObject, loop) to 0.0
+            val levels = (o["levels"] as? JsonArray).orEmpty().mapNotNull { p -> (p as? JsonArray)?.map { (it as? JsonPrimitive)?.doubleOrNull ?: return@mapNotNull null } }
+            return MixJoin(key, clip, rate, len, outA, joinB, inB, sw, points, a, b, mapA, o["low"] is JsonObject, loop, levels) to 0.0
         }
     }
 }

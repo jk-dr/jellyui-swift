@@ -15,13 +15,15 @@ import kotlin.math.sin
  *  of jumping back to their first line with the new song's 0:00. */
 class SongTime(private val song: String?) {
     private var last = PlayerModel.now
-    private val on: Boolean get() = song == null || PlayerModel.current?.id == song
+    private val shown: Boolean get() = song == null || PlayerModel.current?.id == song
+    /** (in a join both songs go on, whichever is the one on the screen) */
+    private val on: Boolean get() = shown || PlayerModel.blend?.let { it.a.id == song || it.b.id == song } == true
     private var lastAhead: Double? = null
     /** the place the words are shown for: a moment ahead of what is heard */
-    val ahead: Double get() { if (on) lastAhead = PlayerModel.ahead(Lyr.ahead); return lastAhead ?: (last + Lyr.ahead) }
+    val ahead: Double get() { val t = PlayerModel.blendPlace(song, Lyr.ahead); if (t != null) lastAhead = t else if (shown) lastAhead = PlayerModel.ahead(Lyr.ahead); return lastAhead ?: (last + Lyr.ahead) }
     /** two songs run into one another: the time can jump back without anyone skipping */
     val mixing: Boolean get() = on && PlayerModel.mixing
-    val loop: Pair<MixJoin.Loop, Boolean>? get() = if (on) PlayerModel.loop(Lyr.ahead) else null
+    val loop: Pair<MixJoin.Loop, Boolean>? get() = if (shown) PlayerModel.loop(Lyr.ahead) else null
     val isPlaying: Boolean get() = on && PlayerModel.isPlaying
     /** (lines left behind keep their brightness: they are not dimmed as paused ones are) */
     val dimmed: Boolean get() = on && !PlayerModel.isPlaying

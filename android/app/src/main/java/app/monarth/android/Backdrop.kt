@@ -69,7 +69,18 @@ private class Lamp(cover: String?) {
     private var last = 0L
     fun step(now: Long, running: Boolean) { val dt = (now - last) / 1e9; if (last != 0L && running && dt < 0.5) t += dt * 0.17; last = now }
     fun amount(now: Long): Float { val m = (((now - (fadeFrom ?: return 1f)) / 1e9) / fadeLen).coerceIn(0.0, 1.0); return (m * m * (3 - 2 * m)).toFloat() }
-    fun colours(now: Long) = Lava.mix(a, b, amount(now))
+    /** a join: the two covers' colours, and those last drawn in it */
+    var both: Pair<FloatArray, FloatArray>? = null
+    private var drawn: FloatArray? = null
+    fun colours(now: Long): FloatArray { val p = both ?: return Lava.mix(a, b, amount(now)); return Lava.mix(p.first, p.second, PlayerModel.blendShare().toFloat()).also { drawn = it } }
+    /** the join is over, or cut short by a skip: on from the colours it had come to */
+    suspend fun land() {
+        val c = drawn; both = null; drawn = null
+        if (c == null || c.contentEquals(b)) return
+        val now = System.nanoTime(); a = c; fadeLen = 0.35; fadeFrom = now
+        delay(450)
+        if (fadeFrom == now) { a = b; fadeFrom = null }
+    }
 
     /** Fades to these colours from whatever is on screen now (a fade under way carries on from where it is): short after a skip. */
     suspend fun show(cols: FloatArray, of: String?, smooth: Boolean) {
@@ -87,9 +98,14 @@ private class Lamp(cover: String?) {
  *  the picture is smooth and cheap. `covered`: hidden behind something opaque: nothing is drawn until it shows again. `smooth`
  *  false: a skip; only a very short fade to the new colours. */
 @Composable
-fun BackdropView(cover: String?, playing: Boolean, modifier: Modifier = Modifier, smooth: Boolean = true, covered: Boolean = false) {
+fun BackdropView(cover: String?, playing: Boolean, modifier: Modifier = Modifier, smooth: Boolean = true, covered: Boolean = false, /** a join: the colours go from the first cover's to the second's by how much of each song is heard */ pair: Pair<String, String>? = null) {
     // the cover's colours are usually known already (the player bar loaded them): the first frame has them, no fade from grey
     val lamp = remember { Lamp(cover) }
+    LaunchedEffect(pair) {
+        if (pair == null) { lamp.land(); return@LaunchedEffect }
+        val x = CoverColours.load(pair.first); val y = CoverColours.load(pair.second)
+        if (x != null && y != null) lamp.both = Lava.palette(x) to Lava.palette(y)
+    }
     LaunchedEffect(cover) {
         if (cover == null) { lamp.show(Lava.monarth, null, smooth); return@LaunchedEffect }
         if (cover == lamp.shown) return@LaunchedEffect

@@ -1,8 +1,8 @@
 # Helpers for the full screen's tests (tests/full-*.sh), after lib.sh and player.sh. The lava behind it never stops moving, so
 # Android gives no screen contents there: everything is found by its place (1080 x 2400, whichever navigation bar the phone has).
 BAR="540 2010"                                            # the player bar over the tab bar
-KEYS=2200                                                 # the row of three under play: lyrics, queue, menu
-LYRICS="288 $KEYS"; QUEUE="540 $KEYS"; MORE="792 $KEYS"
+KEYS=2200                                                 # the row of three under play: lyrics, queue, where it plays; the menu is at the top right
+LYRICS="288 $KEYS"; QUEUE="540 $KEYS"; MORE="988 157"
 
 # full SECONDS SONG...: plays these songs, goes to that second and opens the full screen
 full() {

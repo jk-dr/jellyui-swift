@@ -181,6 +181,7 @@ object PlayerModel {
     private val exoNow: Double get() = made?.let { val t = it.currentPosition / 1000.0; cur?.place(t) ?: t } ?: 0.0
     /** the exact place now, for the lyrics (not state) */
     val now: Double get() {
+        if (atEnd) return if (duration > 0) duration else current?.seconds ?: 0.0
         seekTarget?.let { return it }
         val p = made
         if (p == null || cur == null || !opened) return position
@@ -397,6 +398,8 @@ object PlayerModel {
 
     /** back at the start of the last song, stopped at the end of the queue: pressing play is a new play of it */
     private var parked = false
+    /** and until then the bar stays at the end */
+    private var atEnd = false
 
     fun nextSong(auto: Boolean = false) {
         // (the finished song is loaded again)
@@ -407,7 +410,7 @@ object PlayerModel {
         if (fetchingMore) { pendingEnd = auto; awake(30_000); return }
         val first = if (repeatMode == "all") playableIndex(0, 1) else null
         if (first != null) jump(first, auto)
-        else if (auto) { report("Stopped", ended = true); load(autoplay = false); parked = true } // back at its start, stopped
+        else if (auto) { report("Stopped", ended = true); load(autoplay = false); parked = true; atEnd = true; seeks++ } // back at its start, stopped
         else stop()
     }
 
@@ -435,6 +438,7 @@ object PlayerModel {
         if (cur == null || broke) { load(at = maxOf(0.0, seekTarget ?: position)); return }
         if (seekWhenSaved != null) { stalled = true; tell(); return } // waiting for the place it was sent to: it starts there
         if (pendingStart != null) { loading = true; tell(); return } // still opening part way in: it starts once it is there
+        if (atEnd) { atEnd = false; seeks++ }
         if (parked) { parked = false; startHeard(cur!!); report("Playing") }
         sound()
         tell()
@@ -458,6 +462,7 @@ object PlayerModel {
     }
 
     fun seek(to: Double) {
+        atEnd = false
         val s = maxOf(0.0, to)
         sampleHeard()
         heardT = -1.0 // the next sample starts counting again from wherever the seek lands
@@ -822,7 +827,7 @@ object PlayerModel {
         waitJob?.cancel()
         stalled = false
         warming = false
-        parked = false
+        parked = false; atEnd = false
         gaveUp = 0
         if (autoplay) PlaybackService.start()
         // an online song not downloaded yet: the server says 503 "retry" until its first bytes are in. They are waited for here (about
@@ -905,6 +910,27 @@ object PlayerModel {
     private var staleSong: String? = null
     /** two songs are running into one another right now (the full screen says so) */
     var mixing by mutableStateOf(false); private set
+    /** the two songs of the join under way, for the screen: both songs' lyrics and colours are shown, by how much is heard of each */
+    class Blend(val a: Item, val b: Item, val join: MixJoin)
+    private var blended by mutableStateOf<Blend?>(null)
+    val blend: Blend? get() = if (mixing) blended else null
+    /** the join's clip `d` seconds from now */
+    private fun clipAt(d: Double): Pair<MixJoin, Double>? {
+        val p = made ?: return null; val c = cur ?: return null; val j = c.join ?: return null
+        if (blend == null || seekTarget != null || !opened) return null
+        return j to clock.read(p.currentPosition / 1000.0, System.nanoTime(), p.isPlaying) + JoinedSound.START + d
+    }
+    /** how much of what is heard is the second song's, 0 to 1 */
+    fun blendShare(): Double { if (cur?.join == null || blend == null) return 1.0; val (j, t) = clipAt(0.0) ?: return if (cur?.shown == true) 1.0 else 0.0; return j.slowShare(t) }
+    /** how bright the words of one of its songs are */
+    fun blendGlow(sung: List<ClosedFloatingPointRange<Double>>, second: Boolean): Double { if (blend == null) return if (second) 1.0 else 0.0; val (j, t) = clipAt(0.0) ?: return 0.0; return j.glow(sung, second, t) }
+    /** the place in either song of the join under way, `d` seconds from now */
+    fun blendPlace(song: String?, d: Double): Double? {
+        val x = blend ?: return null
+        if (song == null || x.a.id == x.b.id || song != x.a.id && song != x.b.id) return null
+        val (j, t) = clipAt(d) ?: return null
+        return if (song == x.b.id) j.wordsSecond(t) else j.wordsFirst(t)
+    }
     /** where the song on the screen runs into the next one */
     var mixMark by mutableStateOf<MixMark?>(null); private set
     /** and, while it still comes out of the one before, up to where */
@@ -962,7 +988,7 @@ object PlayerModel {
         }
         cutKey = c.key; prepared = t; joiner.armed = true
         DebugLog.log("mix", "ready: joins at ${join.outA.toInt()} s${if (clip.extension == "m4a") ", small clip" else ""}")
-        mixMark = MixMark(a.id, join.outA, join.lastA, false)
+        mixMark = MixMark(a.id, minOf(join.first(join.heardFrom), join.lastA), join.lastA, false)
     }
 
     /** The server takes a while over a pair it hasn't joined before: the pair after this one is asked for from the start, not once this
@@ -1027,8 +1053,16 @@ object PlayerModel {
         quietly { if (exo.mediaItemCount > 1 && exo.currentMediaItemIndex == 1) exo.removeMediaItem(0) }
         opened = exo.playbackState == Player.STATE_READY
         prune()
-        mixing = true
-        App.main { while (cur === p && exo.currentPosition / 1000.0 < p.join!!.joinB - JoinedSound.START) delay(250); if (cur === p || cur?.join == null) { mixing = false; mixTail = null } }
+        blended = current?.let { Blend(it, p.it, p.join!!) }
+        // the screen shows a mix for as long as two songs are heard at once
+        App.main {
+            val j = p.join!!; fun at() = exo.currentPosition / 1000.0 + JoinedSound.START
+            while (cur === p && at() < j.heardFrom) delay(((j.heardFrom - at()) * 1000).toLong().coerceIn(10, 250))
+            if (cur !== p) return@main
+            mixing = true
+            while (cur === p && at() < j.heardTo) delay(((j.heardTo - at()) * 1000).toLong().coerceIn(10, 250))
+            if (cur === p || cur?.join == null) { mixing = false; mixTail = null }
+        }
         App.main {
             while (cur === p && !p.shown) {
                 val left = p.join!!.switchAt - JoinedSound.START - exo.currentPosition / 1000.0
@@ -1045,7 +1079,7 @@ object PlayerModel {
         heard = minOf(heardDur, heard + restHeard); restHeard = 0.0 // left through a join: its end counts as heard
         if (next?.id != p.it.id) queue = queue.take(index + 1) + p.it + queue.drop(index + 1) // (the queue was changed during the join: it plays on)
         takeOn(p, p.it)
-        p.join?.let { mixTail = MixMark(p.it.id, it.second(0.0), it.inB, true) }
+        p.join?.let { if (exo.currentPosition / 1000.0 + JoinedSound.START < it.heardTo) mixTail = MixMark(p.it.id, it.second(it.heardFrom), it.second(it.heardTo), true) }
     }
 
     /** The song ended and the next one, waiting behind it, is already playing with no gap: it is taken on as the current song.
@@ -1120,7 +1154,7 @@ object PlayerModel {
         }
         val from = maxOf(0, index - 100)
         Prefs.set("pq.index", index - from)
-        Prefs.set("pq.pos", maxOf(0.0, now))
+        Prefs.set("pq.pos", if (atEnd) 0.0 else maxOf(0.0, now))
         if (queueRev == savedRev && from == savedFrom) return
         savedRev = queueRev; savedFrom = from
         val s = Saved(queue.subList(from, minOf(queue.size, from + 500)).toList(), from, more?.source)
