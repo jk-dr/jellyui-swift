@@ -527,5 +527,7 @@ class MixCourse(private val from: Double, private val step: Double, private val 
     val middle = from + step * max(0, v.indexOfFirst { it >= 0.5 })
     /** the cover and the name: they change over in half a second, around that moment */
     fun turn(t: Double) = ((t - middle) / 0.5 + 0.5).coerceIn(0.0, 1.0)
+    /** the same, half way at another moment */
+    fun moved(t: Double) = MixCourse(from + t - middle, step, v)
     fun at(t: Double): Double { val x = (t - from) / step; if (x <= 0) return 0.0; val i = x.toInt(); return if (i + 1 < v.size) v[i] + (v[i + 1] - v[i]) * (x - i) else 1.0 }
 }

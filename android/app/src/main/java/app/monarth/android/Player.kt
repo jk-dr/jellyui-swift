@@ -111,10 +111,13 @@ object PlayerModel {
         val key = "t${++made}"
         /** (a join) its own song is the one on the screen */
         var shown = join == null
+        /** when it becomes that, in the clip: as the cover, the name and the lyrics change over, where that is known (the full screen says it) */
+        var turn: Double? = null
+        val turnAt: Double get() = turn ?: join?.switchAt ?: 0.0
         /** seconds of the song when the player is at `t`: until `shown`, of the song before it */
         fun place(t: Double) = join?.let { if (shown) it.wordsSecond(t + JoinedSound.START) else it.steadyFirst(t + JoinedSound.START) } ?: t
         /** the same `d` seconds on: never past the moment the next song is shown */
-        fun place(t: Double, d: Double) = if (join != null && !shown) join.first(minOf(t + JoinedSound.START + d, join.switchAt - 0.001)) else place(t + d)
+        fun place(t: Double, d: Double) = if (join != null && !shown) join.first(minOf(t + JoinedSound.START + d, turnAt - 0.001)) else place(t + d)
         /** where second `s` of the song is in what plays */
         fun spot(s: Double) = join?.let { s - it.inB + it.joinB - JoinedSound.START } ?: s
         companion object { var made = 0 } }
@@ -932,7 +935,16 @@ object PlayerModel {
         return j to clock.read(p.currentPosition / 1000.0, System.nanoTime(), p.isPlaying) + JoinedSound.START + d
     }
     /** how the screen goes over in the join under way (null: when its songs are sung isn't known) */
-    var course: Pair<Blend, MixCourse>? = null
+    var course: Pair<Blend, MixCourse>? = null; private set
+    /** The full screen says how it goes over. The second song becomes the current one half way: the bar, the times and the notification
+     *  change with the cover, the name and the lyrics. */
+    fun goOver(x: Blend, way: MixCourse) {
+        val c = cur
+        if (c?.join !== x.join) { course = x to way; return }
+        // (it is the current one already: the rest goes over now)
+        if (c.shown) { val t = clipAt(0.0)?.second; course = x to (if (t != null && way.middle > t) way.moved(t) else way) }
+        else { course = x to way; c.turn = way.middle }
+    }
     /** how much of the screen is the second song's, 0 to 1 */
     fun blendShare(d: Double = 0.0): Double {
         val x = blend; if (cur?.join == null || x == null) return 1.0
@@ -1090,13 +1102,13 @@ object PlayerModel {
         p.join?.chop?.let { from -> App.main {
             fun at() = exo.currentPosition / 1000.0 + JoinedSound.START
             while (cur === p && !p.shown && at() < from) delay(((from - at()) * 1000).toLong().coerceIn(10, 250))
-            if (cur === p && !p.shown && old != null) { loopFade = LoopFade(old, ((p.join!!.switchAt - at() - 0.2) * 1000).toInt().coerceIn(400, 1500)); while (cur === p) delay(500); loopFade = null }
+            if (cur === p && !p.shown && old != null) { loopFade = LoopFade(old, ((p.turnAt - at() - 0.2) * 1000).toInt().coerceIn(400, 1500)); while (cur === p) delay(500); loopFade = null }
         } }
         App.main {
             while (cur === p && !p.shown) {
-                val left = p.join!!.switchAt - JoinedSound.START - exo.currentPosition / 1000.0
+                val left = p.turnAt - JoinedSound.START - exo.currentPosition / 1000.0
                 if (left <= 0.01) { showSecond(p); break }
-                delay((left * 1000).toLong().coerceIn(10, 500))
+                delay((left * 1000).toLong().coerceIn(10, 60)) // (the moment can change on the way)
             }
         }
         changed()

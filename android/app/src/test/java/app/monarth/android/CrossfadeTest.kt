@@ -113,6 +113,11 @@ class CrossfadeTest {
         val plain = MixJoin("k", "/c", 44100, 11.0, 50.0, 10.0, 24.0, 5.0, listOf(0.0 to 14.0), 1, 1)
         assertEquals(null, plain.chop); assertEquals(0.0, plain.starts, 1e-9); assertEquals(57.0, plain.steadyFirst(7.0), 1e-9)
     }
+    @Test fun `a course moved to another moment`() {
+        val c = MixCourse(2.0, 1.0, doubleArrayOf(0.0, 0.5, 1.0)); val m = c.moved(7.0)
+        assertEquals(3.0, c.middle, 1e-9); assertEquals(7.0, m.middle, 1e-9)
+        assertEquals(0.5, m.turn(7.0), 1e-9); assertEquals(0.5, m.at(7.0), 1e-9); assertEquals(1.0, m.at(8.5), 1e-9)
+    }
     @Test fun `the lines wait where the song will be sung from`() {
         val lines = (0 until 8).map { LyricLine("line $it", 10.0 + it * 3, words = listOf(LyricWord(10.0 + it * 3, 11.0 + it * 3, "line"))) }
         var at = 14.0; var lead: Double? = 22.0

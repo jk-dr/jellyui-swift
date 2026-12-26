@@ -216,7 +216,11 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
             fun all(s: Item): List<LyricLine>? = (LyricsMemo[s.id] ?: LyricsStore.savedLines(s))?.takeIf { it.isNotEmpty() || !PlayerModel.isNewToServer(s.id) } ?: if (LyricsKnown.none(s)) emptyList() else null
             val l = all(y.a); val m = all(y.b)
             val one = l != null && m != null && l.isEmpty() != m.isEmpty() // (only one of them has lyrics)
-            PlayerModel.course = y to y.join.course(MixJoin.sung(l.orEmpty()), MixJoin.sung(m.orEmpty()), if (one) 0.5 else 2.5)
+            var over = y.join.course(MixJoin.sung(l.orEmpty()), MixJoin.sung(m.orEmpty()), if (one) 0.5 else 2.5)
+            // lyrics that can't be shown together change as the next song becomes the current one: all the rest does then, too
+            fun timed(l: List<LyricLine>?) = l?.any { it.t != null } == true
+            if (!one && !(timed(l) && timed(m)) && !(LyricsKnown.none(y.a) && LyricsKnown.none(y.b))) over = y.join.atSwitch
+            PlayerModel.goOver(y, over)
             if (one && crossing?.blend !== y) {
                 val w = Animatable(if (PlayerModel.blendShare() > 0.5) 1f else 0f); way = w
                 // (a little ahead of the middle: the glide is half way there as the songs are)
@@ -229,8 +233,6 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
             val l = known(b.a); val m = known(b.b)
             if (l == null || m == null) null else Triple(b, l, m)
         }
-        // lyrics that can't be shown together change as the next song becomes the current one: all the rest does then, too
-        if (y != null && duo == null && crossing == null && !(LyricsKnown.none(y.a) && LyricsKnown.none(y.b))) PlayerModel.course = y to y.join.atSwitch
     }
     internal fun columns(woke: Int): List<LyricColumn> {
         val d = duo
