@@ -1156,6 +1156,20 @@ private struct MixGlow: View {
     }
 }
 
+/// The bar's dot. It flashes softly while two songs run into one another: only its brightness changes, never its size.
+private struct BarDot: View {
+    let ink: Ink, flashing: Bool
+    @Environment(\.accessibilityReduceMotion) private var still
+    @State private var dim = false
+    var body: some View {
+        Circle().fill(ink.solid).frame(width: 14, height: 14).opacity(dim ? 0.2 : 1)
+            .onChange(of: flashing && !still, initial: true) { _, on in
+                if on { withAnimation(.easeInOut(duration: 0.5).repeatForever(autoreverses: true)) { dim = true } }
+                else if dim { withAnimation(.easeOut(duration: 0.25)) { dim = false } }
+            }
+    }
+}
+
 /// The web's bar: the time so far, the bar, the length of the song. It fills a frame at a time; dragging scrubs and the song seeks on release.
 struct PlayBar: View {
     let duration: Double
@@ -1228,7 +1242,7 @@ struct PlayBar: View {
                             let s = span(m, g.size.width)
                             MixGlow(ink: ink, width: s.w, playing: pm.isPlaying).offset(x: s.x)
                         }
-                        Circle().fill(ink.solid).frame(width: 14, height: 14).scaleEffect(drag != nil ? 1.25 : 1)
+                        BarDot(ink: ink, flashing: pm.mixing && pm.isPlaying && drag == nil).scaleEffect(drag != nil ? 1.25 : 1)
                             // (whole pixels: between two, its edges are drawn softer and it seems to pulse)
                             .offset(x: ((g.size.width * f - 7) * UIScreen.main.scale).rounded() / UIScreen.main.scale)
                     }.frame(height: compact ? 20 : 40)
