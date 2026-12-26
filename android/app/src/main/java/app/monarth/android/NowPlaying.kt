@@ -686,32 +686,26 @@ private fun Controls(st: FullState, it: Item?, noLyrics: Boolean, full: Boolean,
             val open by remember { derivedStateOf { st.qp > 0.5f } }
             Fs("queueAdd", if (open) "Close queue" else "Open queue", ink, !full) { if (st.qp > 0.5f) st.setQueue(0f, false) else st.openQueue() }
         }
-        val heart = @Composable {
-            val fav = it?.let { i -> Favs.isFav(i) } ?: false
-            Box(Modifier.tap(!full, label = if (fav) "Remove from favourites" else "Add to favourites") { it?.let { i -> Favs.toggle(i) } }.size(46.dp), Alignment.Center) { Glyph(22.dp, if (fav) heartOn else heartOff, color = ink) }
-        }
         val prev = @Composable { Fs("skipPrev", "Previous", ink, !full) { PlayerModel.previous() } }
         val next = @Composable { Fs("skipNext", "Next", ink, !full) { PlayerModel.nextSong() } }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = (18 + foot).dp), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
             // a window with little height: all of them in one row
             if (plan.row) Row(Modifier.widthIn(max = 520.dp).fillMaxWidth().height(54.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                for (b in listOf(shuffle, prev, { play(44.dp) }, next, repeat, lyrics, queue, heart, { if (it != null) PlayerMenu(it, ink, !full) })) Box(Modifier.weight(1f), Alignment.Center) { b() }
+                for (b in listOf(shuffle, prev, { play(44.dp) }, next, repeat, lyrics, queue, { if (it != null) PlayerMenu(it, ink, !full) })) Box(Modifier.weight(1f), Alignment.Center) { b() }
             } else {
                 Box(Modifier.fillMaxWidth(), Alignment.Center) {
-                    // the three sit centred over the four below
+                    // the three sit each over one of the three below
                     Row(Modifier.width(228.dp)) { Cell { prev() }; Cell { play(54.dp) }; Cell { next() } }
                     // shuffle at the screen's left edge, repeat (off / all / one) at its right
                     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) { shuffle(); Spacer(Modifier.weight(1f)); repeat() }
                 }
-                Row(Modifier.width(304.dp)) { Cell { lyrics() }; Cell { queue() }; Cell { heart() }; if (it != null) Cell { PlayerMenu(it, ink, !full) } }
+                Row(Modifier.width(228.dp)) { Cell { lyrics() }; Cell { queue() }; if (it != null) Cell { PlayerMenu(it, ink, !full) } }
             }
         }
         PlayBar(PlayerModel.duration, { st.look.ink }, Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp).padding(bottom = ((if (plan.row) 75 else 131) + foot).dp))
     }
 }
 private val bubble = listOf(Bit(BUBBLE_D, 2f), Bit(WORDS_D, 2f))
-private val heartOff = listOf(Bit(HEART_D, 2f))
-private val heartOn = listOf(Bit(HEART_D), Bit(HEART_D, 2f))
 
 @Composable private fun Cell(c: @Composable () -> Unit) = Box(Modifier.width(76.dp).heightIn(min = 46.dp), Alignment.Center) { c() }
 @Composable

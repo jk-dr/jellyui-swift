@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The buttons and the progress bar: seek, previous starts the song again, next, repeat, shuffle, the heart, the menu.
+# The buttons and the progress bar: seek, previous starts the song again, next, repeat, shuffle, the menu and its favourite.
 . "$(dirname "$0")/../lib.sh"
 . "$(dirname "$0")/../player.sh"
 . "$(dirname "$0")/../full.sh"
@@ -19,9 +19,10 @@ tap 975 2050; sleep 1
 shot repeat-all
 tap 975 2050; sleep 1
 shot repeat-one
-tap $HEART; sleep 1
-wait_request FavoriteItems 10
-shot heart
 tap $MORE; sleep 1
 shot menu
+tap 500 1560                                              # Add to favourites, third in the menu
+wait_request FavoriteItems 10
+tap $MORE; sleep 1
+shot menu-favourite
 assert_no_crash
