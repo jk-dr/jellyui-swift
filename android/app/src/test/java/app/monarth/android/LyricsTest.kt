@@ -70,6 +70,20 @@ class LyricsTest {
         at(30.0); assertEquals(4, c.idx); assertTrue(c.jumped); at(0.6); assertTrue(c.jumped)
     }
 
+    @Test fun aRepeatedBarKeepsTheLinesStill() {
+        val l = Lyr.prep(listOf(LyricLine("a", 1.0, 5.0, listOf(w(1.0, 4.0, "aaaa"))), LyricLine("b", 5.0, 9.0, listOf(w(5.0, 8.0, "bbbb"))), LyricLine("c", 9.2, 12.0, listOf(w(9.2, 12.0, "cccc")))), 0.0)
+        fun run(from: Double, to: Double): Set<Triple<Int, Int, Int>> {
+            var t = from; var on = false
+            val c = LyricsClock({ t }, { true }, { 0.0 }, { 0.04 }, { MixJoin.Loop(0.0, from, to) to on })
+            c.set(l); while (t < to) { c.step(); assertTrue(c.idx < 2 && c.sidx < 2); t += 0.05 } // the line after the bar never comes
+            on = true; val seen = mutableSetOf<Triple<Int, Int, Int>>()
+            repeat(3) { t = from; while (t < to) { c.step(); seen += Triple(c.idx, c.sidx, c.fill); t += 0.05 } }
+            return seen
+        }
+        assertEquals(setOf(Triple(1, 1, -1)), run(6.0, 9.0))
+        assertEquals(setOf(Triple(1, 0, 0)), run(3.0, 6.0))
+    }
+
     @Test fun aLineKeepsFillingUnderTheNext() {
         val two = Lyr.prep(listOf(LyricLine("a", 1.0, 5.0, listOf(w(1.0, 5.0, "aaaa"))), LyricLine("b", 4.0, 6.0, listOf(w(4.0, 6.0, "bbbb")))), 0.0)
         val p = Play(); p.clock.set(two)

@@ -187,6 +187,12 @@ object PlayerModel {
         val t = clock.read(p.currentPosition / 1000.0, System.nanoTime(), p.isPlaying)
         return cur?.place(t) ?: t
     }
+    /** the bar of this song that repeats in the join under way, and whether it is going round (`d` seconds from now) */
+    fun loop(d: Double): Pair<MixJoin.Loop, Boolean>? {
+        val c = cur ?: return null; val p = made ?: return null; val l = c.join?.loop ?: return null
+        if (c.shown || seekTarget != null) return null
+        return l to (p.currentPosition / 1000.0 + JoinedSound.START + d >= l.clip)
+    }
     /** the place in the song `d` seconds from now. In a join that isn't `now` + d: the first song may repeat its last bar */
     fun ahead(d: Double): Double {
         val p = made; val c = cur

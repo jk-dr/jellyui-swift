@@ -21,6 +21,7 @@ class SongTime(private val song: String?) {
     val ahead: Double get() { if (on) lastAhead = PlayerModel.ahead(Lyr.ahead); return lastAhead ?: (last + Lyr.ahead) }
     /** two songs run into one another: the time can jump back without anyone skipping */
     val mixing: Boolean get() = on && PlayerModel.mixing
+    val loop: Pair<MixJoin.Loop, Boolean>? get() = if (on) PlayerModel.loop(Lyr.ahead) else null
     val isPlaying: Boolean get() = on && PlayerModel.isPlaying
     /** (lines left behind keep their brightness: they are not dimmed as paused ones are) */
     val dimmed: Boolean get() = on && !PlayerModel.isPlaying
@@ -28,7 +29,8 @@ class SongTime(private val song: String?) {
 
 /** The sung line and the line to scroll to, changed only at the lines' own starts: nothing is polled frame by frame.
  *  `at`: the place the words are shown for, `wall`: any clock in seconds, `most`: the longest it may sleep. */
-class LyricsClock(private val at: () -> Double, private val playing: () -> Boolean, private val wall: () -> Double, private val most: () -> Double = { 0.25 }) {
+class LyricsClock(private val at: () -> Double, private val playing: () -> Boolean, private val wall: () -> Double, private val most: () -> Double = { 0.25 },
+    /** the bar that repeats in a join, and whether it is going round */ private val loop: () -> Pair<MixJoin.Loop, Boolean>? = { null }) {
     var idx by mutableIntStateOf(-1); private set
     var sidx by mutableIntStateOf(-1); private set
     /** a line before the sung one whose last words are still filling: it stays lit, full size, until they are sung */
@@ -41,13 +43,14 @@ class LyricsClock(private val at: () -> Double, private val playing: () -> Boole
     private var starts = DoubleArray(0)
     private var sstarts = DoubleArray(0)
     private var ends = DoubleArray(0)
+    private var sung = DoubleArray(0)
     private class Pin(val i: Int, val from: Double, val at: Double)
     /** the line that was tapped, and the time the song was sent to (a second before it): it is the sung line from the tap on, so the
      *  line above doesn't light up and the column doesn't move up for that second */
     private var pin: Pin? = null
     fun hold(i: Int, from: Double) { pin = Pin(i, from, wall()); filled = -1 }
 
-    fun set(lines: List<LyricLine>) { starts = Lyr.activeStarts(lines); sstarts = Lyr.scrollStarts(lines); ends = Lyr.ends(lines); step() }
+    fun set(lines: List<LyricLine>) { starts = Lyr.activeStarts(lines); sstarts = Lyr.scrollStarts(lines); ends = Lyr.ends(lines); sung = Lyr.monotone(lines.map { it.t ?: Lyr.NEVER }); step() }
 
     /** Updates the sung line and the scroll target; returns how long (in seconds) to sleep before the next boundary. */
     fun step(): Double {
@@ -56,7 +59,20 @@ class LyricsClock(private val at: () -> Double, private val playing: () -> Boole
         // (over once the song has reached the line, or was moved somewhere else)
         pin?.let { p -> if (i >= p.i || (t < p.from - 0.3 && wall() - p.at > 0.6)) pin = null }
         pin?.let { i = it.i }
-        val s = maxOf(i, if (pin == null) Lyr.indexAt(sstarts, t) else i)
+        var s = maxOf(i, if (pin == null) Lyr.indexAt(sstarts, t) else i)
+        // a bar goes round in a join: its lines stay lit where they are (their words fill again with each repeat), and the line after
+        // it, which is never sung, doesn't come. Sung over two lines, the column stays at the first of them from before the first repeat
+        // on: both are in view
+        if (pin == null) loop()?.let { (l, on) ->
+            val h = Lyr.held(sung, ends, l.from, l.to) ?: return@let
+            if (on || i >= h.last && h.first < h.last) {
+                sidx = h.first
+                if (idx != h.last) { jumped = false; idx = h.last }
+                fill = if (h.first < h.last) h.first else -1
+                return if (playing()) 0.04 else 0.25
+            }
+            i = minOf(i, h.last); s = minOf(s, h.first)
+        }
         val moved = i != idx
         if (moved) { jumped = i < idx || i > idx + 1; idx = i }
         if (s != sidx) sidx = s

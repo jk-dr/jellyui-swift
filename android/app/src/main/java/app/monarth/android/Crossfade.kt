@@ -40,7 +40,10 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
     points: List<Pair<Double, Double>>, val sizeA: Long, val sizeB: Long,
     /** where the first song is while the clip plays, clip seconds to its seconds: it may run faster or slower, or repeat its last bar (its
      *  place then jumps back) */ private val mapA: List<Pair<Double, Double>> = emptyList(),
-    /** there is a small copy of the clip, for mobile data */ val small: Boolean = false) {
+    /** there is a small copy of the clip, for mobile data */ val small: Boolean = false,
+    /** a bar of the first song that goes round until `switchAt` */ val loop: Loop? = null) {
+    /** from this second of the clip on; the bar in the song's seconds */
+    class Loop(val clip: Double, val from: Double, val to: Double)
     /** clip seconds to the second song's seconds */
     private val map = points.filter { it.first < joinB }.sortedBy { it.first } + (joinB to inB)
 
@@ -86,7 +89,8 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
                 val x = (p as? JsonArray)?.map { (it as? JsonPrimitive)?.doubleOrNull ?: return@mapNotNull null }
                 if (x == null || x.size != 2 || x[0] < 0) null else x[0] to x[1]
             }.sortedBy { it.first }
-            return MixJoin(key, clip, rate, len, outA, joinB, inB, sw, points, a, b, mapA, o["low"] is JsonObject) to 0.0
+            val loop = (o["loop"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.doubleOrNull }?.takeIf { it.size == 4 && it[1] > it[0] && it[3] > it[2] }?.let { Loop(it[0], it[2], it[3]) }
+            return MixJoin(key, clip, rate, len, outA, joinB, inB, sw, points, a, b, mapA, o["low"] is JsonObject, loop) to 0.0
         }
     }
 }

@@ -4,14 +4,14 @@
 . "$(dirname "$0")/../lib.sh"
 . "$(dirname "$0")/../player.sh"
 joins() { grep -c "mix. joined" "$LOG" || true; }
-wait_joins() { for _ in $(seq "${2:-60}"); do [ "$(joins)" -lt "$1" ] || return 0; sleep 0.5; done; grep "mix\." "$LOG" | tail -20; fail "join $1 did not come"; }
+wait_joins() { for _ in $(seq "${2:-60}"); do [ "$(joins)" -lt "$1" ] || return 0; sleep 0.5; done; grep "\[mix\]" "$LOG" | tail -20; fail "join $1 did not come"; }
 command -v ffmpeg >/dev/null || { sudo apt-get update -q; sudo apt-get install -yq --no-install-recommends ffmpeg; } >/dev/null 2>&1 || fail "no ffmpeg to compare with"
 fresh
 launch play -e songs "$(songs 4 9 3)" -e seek 13 -e tap 1
 wait_said Playing "^$(song 9) " 60
 sleep 14
 adb exec-out run-as "$PKG" cat files/heard.pcm >"$OUT/heard.pcm"
-grep "mix\." "$LOG" | sed 's/.*mix\./mix/' || true
+grep "\[mix\]" "$LOG" | sed 's/.*\[mix\]/mix/' || true
 python3 "$(dirname "$0")/../heard.py" "$MEDIA" 04 09 "$OUT/heard.pcm" || fail "what was heard is not the join"
 rm -f "$OUT/heard.pcm"
 said Stopped | grep -q "^$(song 4) \(59\|60\) " || { said Stopped; fail "the first song was not told as played to its end"; }
@@ -36,8 +36,8 @@ adb shell svc wifi disable; sleep 4
 launch play -e songs "$(songs 4 9 3)" -e seek 13
 wait_joins $((n + 1))
 adb shell svc wifi enable
-grep "mix\." "$LOG" | sed 's/.*mix\./mix/' | tail -6
-grep "mix\." "$LOG" | tail -6 | grep -q "small clip" || fail "the small clip was not used on mobile data"
-! grep "mix\." "$LOG" | tail -6 | grep -q "isn't in" || fail "the small clip was not found in a song"
+last=$(grep "\[mix\]" "$LOG" | sed 's/.*\[mix\]/mix/' | tail -6); echo "$last"
+case "$last" in *"small clip"*) ;; *) fail "the small clip was not used on mobile data" ;; esac
+case "$last" in *"isn't in"*) fail "the small clip was not found in a song" ;; esac
 wait_said Playing "^$(song 9) " 20
 assert_no_crash

@@ -122,6 +122,16 @@ object Lyr {
     /** when each word-timed line's last word (or backing word) is sung */
     fun ends(lines: List<LyricLine>) = DoubleArray(lines.size) { i -> ((lines[i].words ?: emptyList()) + (lines[i].back ?: emptyList())).maxOfOrNull { it.end } ?: Double.NEGATIVE_INFINITY }
 
+    /** A bar that goes round in a join: the lines it is sung over, first to last. They stay lit and nothing moves until it ends.
+     *  `starts`: when each line is sung (not when it is lit, which is earlier). */
+    fun held(starts: DoubleArray, ends: DoubleArray, from: Double, to: Double): IntRange? {
+        val last = indexAt(starts, to - 0.05)
+        if (last < 0) return null
+        var first = indexAt(starts, from + 0.05).coerceIn(0, last)
+        if (first > 0 && ends.getOrElse(first - 1) { 0.0 } > from + 0.1) first-- // (its last words are in the bar)
+        return maxOf(first, last - 2)..last
+    }
+
     /** index of the last line whose start <= t, or -1 */
     fun indexAt(starts: DoubleArray, t: Double): Int {
         var lo = 0; var hi = starts.size - 1; var idx = -1

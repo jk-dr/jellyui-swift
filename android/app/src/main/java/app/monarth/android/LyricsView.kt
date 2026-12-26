@@ -287,7 +287,7 @@ private fun LyricRow(i: Int, line: LyricLine, row: LyricRows.Row, geo: LyricRows
                     if (drew && gap > 0) delay(20)
                 }
                 // looked at again within 0.15 s whatever happens: a seek can land anywhere
-                else delay((wait.coerceIn(0.01, 0.15) * 1000).toLong())
+                else delay((wait.coerceIn(0.01, if (host.time.mixing) 0.04 else 0.15) * 1000).toLong())
                 moving = m
             }
         }
@@ -347,7 +347,7 @@ fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modif
 
     val time = remember { SongTime(song) }
     val now = remember { { System.nanoTime() / 1e9 } }
-    val clock = remember { LyricsClock({ time.ahead }, { time.isPlaying }, now) { if (time.mixing) 0.04 else 0.25 } }
+    val clock = remember { LyricsClock({ time.ahead }, { time.isPlaying }, now, { if (time.mixing) 0.04 else 0.25 }, { time.loop }) }
     // the sung line now, before the first frame: the screen opens at it
     remember(lines) { clock.set(lines) }
     fun place(i: Int, a: Float = anchor): Int { val r = i.coerceIn(0, lines.size - 1); return (top + geo.at[r] + geo.rows[r].height * a - viewH * a).roundToInt().coerceIn(0, total - viewH) }
