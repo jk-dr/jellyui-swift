@@ -59,7 +59,7 @@ private struct SettingHit: Identifiable {
         .init(label: "Show subtitles", page: .subtitles, words: "mode captions forced"), .init(label: "Subtitle language", page: .subtitles, words: "captions"),
         .init(label: "Text size", page: .subtitles, words: "subtitles font"), .init(label: "Bold text", page: .subtitles, words: "subtitles font"),
         .init(label: "Dark background", page: .subtitles, words: "subtitles box"), .init(label: "Subtitle timing", page: .subtitles, words: "offset delay sync"),
-        .init(label: "Show lyrics", page: .music, words: "hide cover"), .init(label: "Save played songs", page: .music, words: "offline cache"),
+        .init(label: "Show lyrics", page: .music, words: "hide cover"), .init(label: "Crossfade", page: .music, words: "mix blend beat gapless between songs"), .init(label: "Save played songs", page: .music, words: "offline cache"),
         .init(label: "Songs saved ahead", page: .music, words: "queue offline preload"), .init(label: "Save songs on Wi-Fi only", page: .music, words: "mobile data cellular"),
         .init(label: "Download quality", page: .downloads, words: "films episodes size"), .init(label: "Download on Wi-Fi only", page: .downloads, words: "mobile data cellular"),
         .init(label: "Slideshow", page: .photos, words: "delay seconds pictures"),
@@ -478,6 +478,9 @@ private struct MusicPage: View {
     var body: some View {
         SGroup(title: "Full screen player", note: "Off shows the cover instead, for every song.") {
             ToggleRow(label: "Show lyrics", value: Binding(get: { !s.lyricsHidden }, set: { s.lyricsHidden = !$0 }))
+        }
+        SGroup(title: "Between songs", note: Mixes.supported ? "Songs run into one another, on the beat where they fit. Albums played in order stay as they are." : "Your server can't join songs yet.") {
+            ToggleRow(label: "Crossfade", value: $s.crossfade)
         }
         SGroup(title: "Saved songs", note: "Songs you play are kept on this iPhone, so they play offline and use no data the next time.") {
             ToggleRow(label: "Save played songs", value: $s.songCache)

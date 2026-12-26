@@ -45,7 +45,16 @@ final class PlayerModel {
     @ObservationIgnored var video: AVPlayer?
 
     /// a queue player: the next song waits behind the playing one and starts the moment it ends (gapless)
-    @ObservationIgnored private let player = AVQueuePlayer()
+    @ObservationIgnored private var player = AVQueuePlayer()
+    /// two songs joined into one another (Crossfade.swift): waiting for its moment, and the one playing
+    @ObservationIgnored private var mix: Mix?
+    @ObservationIgnored private var riding: Mix?
+    @ObservationIgnored private var mixTask: Task<Void, Never>?
+    @ObservationIgnored private var mixPair: String?
+    /// the first song's item fades out at the join once this is set: what to give it, made when the join is
+    @ObservationIgnored private var mixOut: AVAudioMix?
+    /// the end of a song left through a join: counts as heard once the next is shown
+    @ObservationIgnored private var restHeard = 0.0
     /// the AVPlayerItem of the song playing now, and the next song's, already queued behind it
     @ObservationIgnored private var currentAV: AVPlayerItem?
     @ObservationIgnored private var prepared: (id: String, item: AVPlayerItem)?
@@ -81,17 +90,42 @@ final class PlayerModel {
     var now: Double {
         if let s = seekTarget { return s }
         let t = player.currentTime().seconds
-        return t.isFinite ? t : position
+        return t.isFinite ? place(t) : position
     }
 
     init() {
         // the audio is taken only when something plays (activate): taking it here stopped another app's music at launch
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+        hook()
+        setupRemote()
+        // a play cut short last time (the app was closed mid-song) is reported now
+        if let d = UserDefaults.standard.dictionary(forKey: "scorePending"),
+           let id = d["id"] as? String, let h = d["heard"] as? Double, let dur = d["dur"] as? Double {
+            UserDefaults.standard.removeObject(forKey: "scorePending")
+            Scores.shared.reportPlay(id: id, heard: h, duration: dur)
+        }
+        Scores.shared.refresh(force: true)
+        NotificationCenter.default.addObserver(forName: .songSaved, object: nil, queue: .main) { [weak self] n in
+            let id = n.object as? String
+            MainActor.assumeIsolated { if let id { self?.songSaved(id) } }
+        }
+        // a phone call, Siri or another app taking the audio, and headphones coming out
+        NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
+            MainActor.assumeIsolated { self?.handleInterruption(n) }
+        }
+        NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] n in
+            MainActor.assumeIsolated { self?.handleRouteChange(n) }
+        }
+    }
+
+    /// Listens to the player: at the start, and when a join's own player takes over.
+    private func hook() {
         player.automaticallyWaitsToMinimizeStalling = false // start as soon as the first piece of the song is in
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] t in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                let s = t.seconds
+                let s = self.place(t.seconds)
+                self.mixTick()
                 // (a song that failed reads 0: the place it stopped at is kept for the retry)
                 if s.isFinite && self.seekTarget == nil && !self.holding && self.currentAV?.status != .failed { self.position = s }
                 self.sampleHeard()
@@ -113,25 +147,6 @@ final class PlayerModel {
                 }
                 self.updateNowPlayingPosition()
             }
-        }
-        setupRemote()
-        // a play cut short last time (the app was closed mid-song) is reported now
-        if let d = UserDefaults.standard.dictionary(forKey: "scorePending"),
-           let id = d["id"] as? String, let h = d["heard"] as? Double, let dur = d["dur"] as? Double {
-            UserDefaults.standard.removeObject(forKey: "scorePending")
-            Scores.shared.reportPlay(id: id, heard: h, duration: dur)
-        }
-        Scores.shared.refresh(force: true)
-        NotificationCenter.default.addObserver(forName: .songSaved, object: nil, queue: .main) { [weak self] n in
-            let id = n.object as? String
-            MainActor.assumeIsolated { if let id { self?.songSaved(id) } }
-        }
-        // a phone call, Siri or another app taking the audio, and headphones coming out
-        NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
-            MainActor.assumeIsolated { self?.handleInterruption(n) }
-        }
-        NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] n in
-            MainActor.assumeIsolated { self?.handleRouteChange(n) }
         }
     }
 
@@ -365,6 +380,7 @@ final class PlayerModel {
         endHold()
         stallTask?.cancel()
         stalled = false
+        mixPause()
         player.pause()
     }
 
@@ -389,6 +405,13 @@ final class PlayerModel {
             return
         }
         seekWhenSaved = nil
+        dropMix(); needPrep() // (asked for again from the new place)
+        if riding != nil {
+            // out of the join: the song on the screen goes on from its own file
+            seekStarts += 1; seeks += 1
+            if let it = current, let f = SongCache.shared.cached(it.id) { reopen(at: max(0, s), file: f) } else { load(autoplay: wantsPlay, at: max(0, s)) }
+            return
+        }
         // a song that is streaming can't skip to an exact place (an MP3 lands up to a second off, and the lyrics then run early
         // or late): it carries on from its saved copy, which can. Not saved yet: it moves over as soon as it is.
         if let it = current, onlineNow != it.id, !onFile {
@@ -483,6 +506,7 @@ final class PlayerModel {
         wantsPlay = false
         loading = false
         artworkTask?.cancel(); artworkTask = nil
+        endRide()
         player.pause()
         player.removeAllItems()
         currentAV = nil
@@ -555,7 +579,7 @@ final class PlayerModel {
                         self.land(at: s) // it starts once it is at its place (not a moment of the song's beginning first)
                     }
                     let d = i.duration.seconds
-                    if d.isFinite && d > 0 { self.duration = d }
+                    if d.isFinite && d > 0, self.riding?.item !== i { self.duration = d }
                 }
             }
         }
@@ -685,6 +709,7 @@ final class PlayerModel {
         // failure. Its first bytes are waited for here (about 2-3 s), then it loads as usual and starts at once.
         if !universal, needsWarm(it), let url = source(it, original: false) {
             warmTask?.cancel()
+            endRide()
             player.pause(); player.removeAllItems(); currentAV = nil; prepared = nil; pruneTees()
             duration = it.seconds; position = start; loading = autoplay; wantsPlay = autoplay
             warming = true; warmStart = start; pendingStart = nil
@@ -703,6 +728,7 @@ final class PlayerModel {
         warmTask?.cancel()
         seekTarget = nil
         seekToken += 1 // a move still under way in the item before says nothing about this one (repeat one, moved to its very end)
+        endRide()
         // `universal` here means the second try: the original file as it is
         triedUniversal = universal
         guard let url = source(it, original: universal) else { return }
@@ -741,30 +767,189 @@ final class PlayerModel {
     /// on as the current song. Otherwise (repeat one, the end of the queue, a next song that changed) it goes the usual way.
     private func ended() {
         if repeatMode != "one", let p = prepared, let n = next, p.id == n.id, player.currentItem === p.item {
-            report("Stopped")
-            smoothChange = true
-            index += 1
-            prepared = nil
-            currentAV = p.item
-            p.item.preferredForwardBufferDuration = 0 // playing now: buffer as much as the player likes
-            triedUniversal = false
-            pruneTees()
-            attach(p.item, n)
-            startHeard(n, p.item)
-            duration = n.seconds
-            position = 0
-            SongCache.shared.precache(queue, from: index, notOnServer: discoverIds)
-            if more != nil && queue.count - index <= 5 { topUp() }
-            report("Playing")
-            lastReport = Date()
-            setNowPlaying(n)
-            refreshIfDiscover(n)
-            watchOnline(n)
-            if let nn = next, !isOnline(nn) { Task { _ = await LyricsStore.shared.load(nn) } }
-            prepareNext()
+            endRide()
+            takeOn(n, p.item)
             return
         }
         nextSong(auto: true)
+    }
+
+    /// The next song is the one playing now, with no gap: it becomes the current one. `mixed`: the song before was left through a join.
+    private func takeOn(_ n: Item, _ item: AVPlayerItem, mixed: Bool = false) {
+        report("Stopped", ended: mixed)
+        smoothChange = true
+        if mixed { riding?.shown = true }
+        index += 1
+        prepared = nil
+        currentAV = item
+        item.preferredForwardBufferDuration = 0 // playing now: buffer as much as the player likes
+        triedUniversal = false
+        pruneTees()
+        attach(item, n)
+        startHeard(n, item)
+        duration = n.seconds
+        position = 0
+        SongCache.shared.precache(queue, from: index, notOnServer: discoverIds)
+        if more != nil && queue.count - index <= 5 { topUp() }
+        report("Playing")
+        lastReport = Date()
+        setNowPlaying(n)
+        refreshIfDiscover(n)
+        watchOnline(n)
+        if let nn = next, !isOnline(nn) { Task { _ = await LyricsStore.shared.load(nn) } }
+        prepareNext()
+    }
+
+    // MARK: songs that run into one another (Crossfade.swift)
+
+    /// the place in the song on the screen when the player is at `t`
+    private func place(_ t: Double) -> Double {
+        guard let r = riding else { return t }
+        return r.shown ? r.join.second(t) : r.join.first(t)
+    }
+    /// where a place in the current song is in what plays
+    private func spot(_ s: Double) -> Double { riding.map { $0.join.item(s) } ?? s }
+
+    /// The join between this song and the next is asked for, or one asked for before is dropped, whenever either changes.
+    private func mixSoon() {
+        if let r = riding, !r.shown { return } // one is under way: it plays on
+        var pair: String?
+        if Settings.shared.crossfade, Mixes.supported, repeatMode != "one", let a = current, let b = next, a.id != b.id, !isOnline(a), !isOnline(b), currentAV != nil, !Self.albumOrder(a, b) { pair = a.id + "|" + b.id }
+        if pair == mixPair { return }
+        dropMix()
+        mixPair = pair
+        guard let pair, let a = current, let b = next else { return }
+        mixTask = Task { @MainActor [weak self] in await self?.findMix(a, b, pair) }
+    }
+
+    /// neighbouring tracks of an album, in its order: they stay as they were made
+    private static func albumOrder(_ a: Item, _ b: Item) -> Bool {
+        guard let x = a.albumId, x == b.albumId, let i = a.indexNumber, let j = b.indexNumber else { return false }
+        let d = a.parentIndexNumber ?? 1, e = b.parentIndexNumber ?? 1
+        return d == e ? j == i + 1 : e == d + 1 && j == 1
+    }
+
+    private func findMix(_ a: Item, _ b: Item, _ pair: String) async {
+        func alive() -> Bool { !Task.isCancelled && mixPair == pair && current?.id == a.id }
+        func wait(_ s: Double) async -> Bool { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)); return alive() }
+        while now < 5 || !isPlaying { guard await wait(1) else { return } }
+        var join: MixJoin?
+        while join == nil {
+            guard let p = await Mixes.ask(a.id, b.id), alive() else { return }
+            DebugLog.log("mix", "server: \(p.status)")
+            if p.status == "pending" {
+                guard duration - now > 30, await wait(min(60, max(2, p.retryIn ?? 10))) else { return }
+                continue
+            }
+            guard let j = MixJoin(p) else { return }
+            join = j
+        }
+        guard let j = join, j.outA - now > 6, let clip = await Mixes.file(j, wifiOnly: Settings.shared.songCacheWifi), alive() else { return }
+        while SongCache.shared.cached(b.id) == nil { guard j.outA - now > 6, await wait(2) else { return } }
+        // the join was made from these very files
+        guard let fb = SongCache.shared.cached(b.id), Mixes.size(fb) == j.sizeB else { DebugLog.log("mix", "the next song's saved copy is another file"); return }
+        if let fa = SongCache.shared.cached(a.id), Mixes.size(fa) != j.sizeA { DebugLog.log("mix", "this song's saved copy is another file"); return }
+        if let r = riding, j.outA < r.join.inB + 1 { return }
+        // a stream that was skipped in no longer knows its place exactly
+        guard realign == nil, let av = currentAV, let m = await Mix(a: a.id, b: b, join: j, clip: clip, file: fb), alive(), currentAV === av else { return }
+        if riding == nil {
+            guard let track = try? await av.asset.loadTracks(withMediaType: .audio).first, alive(), currentAV === av else { return }
+            mixOut = Mix.fade(track, at: j.outA)
+        }
+        while m.item.status == .unknown { guard await wait(0.1) else { return } }
+        guard m.item.status == .readyToPlay, realign == nil, j.outA - now > 1 else { m.close(); return }
+        mix = m
+        m.prerolled = await m.player.preroll(atRate: 1)
+        DebugLog.log("mix", "ready: joins at \(Int(j.outA)) s")
+    }
+
+    /// Looked at twice a second: the join's player is set to start at its moment, and the screen moves to the second song at its.
+    private func mixTick() {
+        if let r = riding, !r.shown, r.item.currentTime().seconds >= r.join.switchAt { showSecond(r) }
+        guard let m = mix, let av = currentAV else { return }
+        guard current?.id == m.a, next?.id == m.b.id else { dropMix(); return }
+        let out = spot(m.join.outA), left = out - av.currentTime().seconds
+        if m.armed {
+            if left < 0, left > -Mix.swap, abs(m.off(av, out) ?? 1) > 0.004 { miss(m) }
+            return
+        }
+        guard player.timeControlStatus == .playing, player.rate == 1, seekTarget == nil, pendingStart == nil, realign == nil else { return }
+        if left < 0.3 { DebugLog.log("mix", "too late"); dropMix(); return }
+        guard left < 3, m.prerolled, let clock = av.timebase else { return }
+        m.armed = true
+        if let r = riding { r.fade(at: m.join.outA) } else { av.audioMix = mixOut }
+        m.marks.append(m.player.addBoundaryTimeObserver(forTimes: [NSValue(time: Mix.t(0.2)), NSValue(time: Mix.t(Mix.swap + Mix.blend + 0.05))], queue: .main) { [weak self, weak m] in
+            MainActor.assumeIsolated {
+                guard let self, let m, self.mix === m, m.armed else { return }
+                if m.item.currentTime().seconds < Mix.swap {
+                    guard let av = self.currentAV, let d = m.off(av, self.spot(m.join.outA)) else { return }
+                    DebugLog.log("mix", String(format: "off by %.2f ms", d * 1000))
+                    if abs(d) > 0.004 { self.miss(m) }
+                } else { self.ride(m) }
+            }
+        })
+        m.marks.append(m.player.addBoundaryTimeObserver(forTimes: [NSValue(time: Mix.t(m.join.switchAt))], queue: .main) { [weak self, weak m] in
+            MainActor.assumeIsolated { if let self, let m, self.riding === m, !m.shown { self.showSecond(m) } }
+        })
+        let host = CMClockGetHostTimeClock()
+        m.player.setRate(1, time: .zero, atHostTime: CMSyncConvertTime(Mix.t(out), from: clock, to: host))
+    }
+
+    /// The join didn't start where it should: the song plays on to its end, as without one.
+    private func miss(_ m: Mix) { DebugLog.log("mix", "not in time: the song plays on"); let p = mixPair; dropMix(); mixPair = p }
+
+    private func dropMix() {
+        mixTask?.cancel(); mixTask = nil
+        mixPair = nil
+        if let m = mix { if m.armed || m.wasArmed { if let r = riding { r.fade(at: nil) } else { currentAV?.audioMix = nil } }; m.close() }
+        mix = nil; mixOut = nil
+    }
+    /// what plays is an ordinary song again (or nothing)
+    private func endRide() {
+        dropMix()
+        if let r = riding { for x in r.marks { r.player.removeTimeObserver(x) }; r.marks = [] }
+        riding = nil
+    }
+
+    /// The join's player is the one heard: it is the player from here on. The first song has been left, and counts as heard to its end.
+    private func ride(_ m: Mix) {
+        guard let a = current else { return }
+        sampleHeard()
+        restHeard = max(0, heardDur - now)
+        if let r = riding { for x in r.marks { r.player.removeTimeObserver(x) }; r.marks = [] }
+        mixTask?.cancel(); mixTask = nil; mix = nil; mixOut = nil; mixPair = nil
+        if let o = timeObserver { player.removeTimeObserver(o) }
+        rateObserver = nil
+        player.pause(); player.removeAllItems()
+        player = m.player
+        riding = m
+        prepared = nil
+        currentAV = m.item
+        hook()
+        attach(m.item, a)
+        pruneTees()
+        updateNowPlayingPosition()
+    }
+
+    /// The screen, the lock screen and the lyrics move to the second song.
+    private func showSecond(_ m: Mix) {
+        guard riding === m, !m.shown else { return }
+        if next?.id != m.b.id { queue.insert(m.b, at: min(index + 1, queue.count)) } // (the queue was changed during the join: it plays on)
+        sampleHeard()
+        heard = min(heardDur, heard + restHeard); restHeard = 0
+        takeOn(m.b, m.item, mixed: true)
+        position = now
+        heard = max(0, now) // what sounded before it was shown isn't a part skipped
+        updateNowPlayingPosition()
+    }
+
+    /// Paused around the join: both players stop. Once the clip is running it is what goes on from here.
+    private func mixPause() {
+        guard let m = mix, m.armed else { return }
+        if m.item.currentTime().seconds > 0.02, let av = currentAV, abs(m.off(av, spot(m.join.outA)) ?? 1) < 0.004 { m.loud(); ride(m); return }
+        // it hadn't begun: it waits, and is set again once the song plays on
+        m.unset()
+        Task { @MainActor in let ok = await m.player.preroll(atRate: 1); if self.mix === m { m.prerolled = ok } }
     }
 
     // MARK: kept across launches
@@ -974,6 +1159,7 @@ final class PlayerModel {
         guard let url = file ?? Api.keyed("/Audio/\(it.id)/stream", ["static": true, "lib": lib, "deviceId": Session.shared.deviceId]) else { return }
         let avItem = file.map(Self.fileItem) ?? AVPlayerItem(url: url)
         let old = player.currentItem
+        endRide()
         currentAV = avItem
         triedUniversal = true // already the plain file: a failure goes on to the next song
         attach(avItem, it)
@@ -1083,7 +1269,7 @@ final class PlayerModel {
         recheckNoLyrics()
     }
 
-    private func needPrep() {
+    func needPrep() {
         if prepPending { return }
         prepPending = true
         DispatchQueue.main.async { [weak self] in self?.prepPending = false; self?.prepareNext() }
@@ -1091,6 +1277,8 @@ final class PlayerModel {
 
     /// Queues the next song behind the playing one (from its saved copy when there is one), so it starts the moment this one ends.
     private func prepareNext() {
+        defer { mixSoon() }
+        if let r = riding, !r.shown { return } // (the second song is already in what plays)
         // an unplayable next song (offline, not saved) is not queued: the end of this one then skips ahead to one that is
         // nor an online song not downloaded yet: the server answers its early load with 503, and the player would give up on it;
         // it is loaded when it becomes the current song (load waits for its first bytes)
@@ -1136,7 +1324,7 @@ final class PlayerModel {
         }
         heardT = t
         let d = item.duration.seconds
-        if d.isFinite && d > 0 { heardDur = d }
+        if d.isFinite && d > 0, riding?.item !== item { heardDur = d }
         // kept every 5 s, so a play cut short by the app being closed is still reported at the next launch
         if Date().timeIntervalSince(heardSaved) > 5 {
             heardSaved = Date()
@@ -1157,12 +1345,12 @@ final class PlayerModel {
 
     // MARK: server reports
 
-    private func report(_ kind: String) {
+    private func report(_ kind: String, ended: Bool = false) {
         if kind == "Stopped" { finishHeard() }
         guard let it = current, Session.shared.isSignedIn else { return }
         let path = kind == "Playing" ? "/Sessions/Playing" : kind == "Stopped" ? "/Sessions/Playing/Stopped" : "/Sessions/Playing/Progress"
         // a song that has just started is playing, whatever isPlaying still says from the song before
-        let body: [String: Any] = ["ItemId": it.id, "PositionTicks": Int64(max(0, now) * 10_000_000), "IsPaused": kind == "Playing" ? false : !isPlaying, "CanSeek": true]
+        let body: [String: Any] = ["ItemId": it.id, "PositionTicks": Int64(max(0, ended ? duration : now) * 10_000_000), "IsPaused": kind == "Playing" ? false : !isPlaying, "CanSeek": true]
         if kind == "Playing" { Local.countPlay(it.id) }
         // no connection: a finished song is kept and reported when the server answers again (its play count, last played)
         if !Net.shared.online {
@@ -1285,6 +1473,7 @@ final class PlayerModel {
             resumeAfterInterruption = wantsPlay
             audioOn = false // the system took it
             interrupted = true
+            mixPause()
             player.pause()
         case .ended:
             interrupted = false

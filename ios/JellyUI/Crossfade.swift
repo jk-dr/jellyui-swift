@@ -1,0 +1,162 @@
+import AVFoundation
+
+/// How two songs join, worked out by the server (GET /Monarth/Mix/{A}/{B}): a ready-made clip that begins as the first song and ends
+/// as the second. Its first second is the first song's own sound, its last second the second song's.
+struct MixPlan: Decodable {
+    struct Point: Decodable {
+        var clip: Double, second: Bool, at: Double
+        init(clip: Double, second: Bool, at: Double) { self.clip = clip; self.second = second; self.at = at }
+        init(from d: Decoder) throws { var c = try d.unkeyedContainer(); clip = try c.decode(Double.self); second = try c.decode(String.self) == "B"; at = try c.decode(Double.self) }
+    }
+    var status: String
+    var retryIn: Double?
+    var key: String?, clip: String?
+    var clipLen: Double?, outA: Double?, joinB: Double?, inB: Double?, switchAt: Double?
+    var map: [Point]?
+    var sizeA: Int64?, sizeB: Int64?
+}
+
+/// A plan that can be played: every number is there and makes sense.
+struct MixJoin {
+    let key: String, clip: String
+    let clipLen: Double, outA: Double, joinB: Double, inB: Double, switchAt: Double
+    let map: [MixPlan.Point]
+    let sizeA: Int64, sizeB: Int64
+
+    init?(_ p: MixPlan) {
+        guard p.status == "ready", let key = p.key, key.range(of: "^[A-Za-z0-9_-]{1,80}$", options: .regularExpression) != nil, let clip = p.clip, clip.hasPrefix("/"),
+              let len = p.clipLen, let outA = p.outA, let joinB = p.joinB, let inB = p.inB, let sw = p.switchAt, let a = p.sizeA, let b = p.sizeB,
+              outA > 1, inB >= 0, sw >= 1, sw <= joinB, joinB >= 1.5, len >= joinB + 0.5, len < 120 else { return nil }
+        self.key = key; self.clip = clip; clipLen = len; self.outA = outA; self.joinB = joinB; self.inB = inB; switchAt = sw; sizeA = a; sizeB = b
+        map = (p.map ?? []).filter { $0.second && $0.clip < joinB }.sorted { $0.clip < $1.clip } + [.init(clip: joinB, second: true, at: inB)]
+    }
+
+    /// the first song's place when the clip is at `t`
+    func first(_ t: Double) -> Double { outA + t }
+    /// the second song's place then: straight lines between the points, normal speed outside them
+    func second(_ t: Double) -> Double {
+        guard let f = map.first, let l = map.last else { return inB + t - joinB }
+        if t <= f.clip { return max(0, f.at + t - f.clip) }
+        if t >= l.clip { return l.at + t - l.clip }
+        let i = map.firstIndex { $0.clip > t } ?? map.count - 1, a = map[i - 1], b = map[i]
+        return a.at + (b.at - a.at) * (t - a.clip) / max(0.0001, b.clip - a.clip)
+    }
+    /// where the clip and what follows it is when the second song is at `s` (after the join)
+    func item(_ s: Double) -> Double { s - inB + joinB }
+}
+
+/// Asks for plans and keeps their clips.
+enum Mixes {
+    /// false: this server doesn't join songs (it has no such address)
+    @MainActor static var supported = true
+    private static let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("mixes", isDirectory: true)
+
+    static func ask(_ a: String, _ b: String) async -> MixPlan? {
+        do { return try JSONDecoder().decode(MixPlan.self, from: try await Api.request("/Monarth/Mix/\(a)/\(b)", quiet: true, live: true, keep: false)) }
+        catch let e as ApiError { if e.status == 404 { await MainActor.run { supported = false } }; return nil }
+        catch { if !(error is CancellationError) { DebugLog.log("mix", "no answer: \(error)") }; return nil }
+    }
+
+    /// The clip on the phone. A key never changes what it stands for, so a clip is fetched once.
+    static func file(_ j: MixJoin, wifiOnly: Bool) async -> URL? {
+        let fm = FileManager.default, f = dir.appendingPathComponent(j.key + ".flac")
+        if fm.fileExists(atPath: f.path) { try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: f.path); return f }
+        guard let u = Api.url(j.clip) else { return nil }
+        var r = URLRequest(url: u)
+        r.setValue(await Session.shared.authHeader(), forHTTPHeaderField: "Authorization")
+        if wifiOnly { r.allowsCellularAccess = false; r.allowsExpensiveNetworkAccess = false }
+        guard let (tmp, resp) = try? await Api.session.download(for: r), (resp as? HTTPURLResponse)?.statusCode == 200, !Task.isCancelled else { return nil }
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? fm.moveItem(at: tmp, to: f)
+        prune()
+        return fm.fileExists(atPath: f.path) ? f : nil
+    }
+
+    /// the last 30 are kept
+    private static func prune() {
+        let fm = FileManager.default
+        let all = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        let old = all.map { ($0, (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast) }.sorted { $0.1 > $1.1 }.dropFirst(30)
+        for (u, _) in old { try? fm.removeItem(at: u) }
+    }
+
+    static func size(_ u: URL) -> Int64 { ((try? FileManager.default.attributesOfItem(atPath: u.path)[.size]) as? NSNumber)?.int64Value ?? -1 }
+}
+
+/// A join waiting for its moment, or playing. The clip and the rest of the second song are one item (exact to the sample), played by a
+/// second player that starts at an exact moment: a queue player going from one item to the next leaves 72 ms between them (measured).
+/// Both players play the same sound for the clip's first second, and swap within it.
+@MainActor final class Mix {
+    /// into the clip: where the first song hands over to it, and for how long both sound
+    static let swap = 0.5, blend = 0.05
+
+    let a: String, b: Item, join: MixJoin
+    let item: AVPlayerItem
+    let player = AVQueuePlayer()
+    private let song: AVMutableCompositionTrack, clipTrack: AVMutableCompositionTrack
+    var prerolled = false, armed = false, wasArmed = false
+    /// the second song is the one on the screen
+    var shown = false
+    var marks: [Any] = []
+
+    init?(a: String, b: Item, join j: MixJoin, clip: URL, file: URL) async {
+        func open(_ u: URL) -> AVURLAsset { AVURLAsset(url: u, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]) }
+        let c = open(clip), s = open(file), comp = AVMutableComposition()
+        guard let ct = try? await c.loadTracks(withMediaType: .audio).first, let st = try? await s.loadTracks(withMediaType: .audio).first, let whole = try? await s.load(.duration), let long = try? await c.load(.duration),
+              long.seconds >= j.joinB + 0.4, whole.seconds > j.inB + 2,
+              let k1 = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid), let k2 = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { return nil }
+        // the second song comes in a little early and silent: the first moments of an MP3 entered part way are wrong
+        let early = min(0.3, j.inB)
+        do {
+            try k1.insertTimeRange(CMTimeRange(start: .zero, end: min(long, Self.t(j.clipLen))), of: ct, at: .zero)
+            try k2.insertTimeRange(CMTimeRange(start: Self.t(j.inB - early), end: whole), of: st, at: Self.t(j.joinB - early))
+        } catch { return nil }
+        self.a = a; self.b = b; join = j; clipTrack = k1; song = k2
+        item = AVPlayerItem(asset: comp)
+        item.audioMix = Self.sound(k1, k2, j, silentStart: true, end: nil)
+        player.automaticallyWaitsToMinimizeStalling = false
+        player.insert(item, after: nil)
+    }
+
+    static func t(_ s: Double) -> CMTime { CMTime(value: CMTimeValue((s * 48000).rounded()), timescale: 48000) }
+    private static func over(_ from: Double, _ long: Double) -> CMTimeRange { CMTimeRange(start: t(from), duration: t(long)) }
+
+    /// `end`: where in the item the second song hands over in its turn
+    private static func sound(_ clip: AVMutableCompositionTrack, _ song: AVMutableCompositionTrack, _ j: MixJoin, silentStart: Bool, end: Double?) -> AVAudioMix {
+        let m = AVMutableAudioMix(), c = AVMutableAudioMixInputParameters(track: clip), s = AVMutableAudioMixInputParameters(track: song), meet = over(j.joinB + 0.2, 0.01)
+        if silentStart { c.setVolume(0, at: .zero); c.setVolumeRamp(fromStartVolume: 0, toEndVolume: 1, timeRange: over(swap, blend)) }
+        c.setVolumeRamp(fromStartVolume: 1, toEndVolume: 0, timeRange: meet)
+        s.setVolume(0, at: .zero); s.setVolumeRamp(fromStartVolume: 0, toEndVolume: 1, timeRange: meet)
+        if let end { s.setVolumeRamp(fromStartVolume: 1, toEndVolume: 0, timeRange: over(end + swap, blend)) }
+        m.inputParameters = [c, s]
+        return m
+    }
+    /// the clip is heard from here on, whatever its place
+    func loud() { item.audioMix = Self.sound(clipTrack, song, join, silentStart: false, end: nil) }
+    /// the second song's own hand-over to the song after it, at `s` in the song (nil: none)
+    func fade(at s: Double?) { item.audioMix = Self.sound(clipTrack, song, join, silentStart: false, end: s.map { join.item($0) }) }
+    /// a plain song's hand-over at `s`
+    static func fade(_ track: AVAssetTrack, at s: Double) -> AVAudioMix {
+        let m = AVMutableAudioMix(), p = AVMutableAudioMixInputParameters(track: track)
+        p.setVolumeRamp(fromStartVolume: 1, toEndVolume: 0, timeRange: over(s + swap, blend))
+        m.inputParameters = [p]
+        return m
+    }
+
+    /// how far (seconds) the clip is from where the first song has it now. `out`: the hand-over in the first song's item
+    func off(_ first: AVPlayerItem, _ out: Double) -> Double? {
+        guard let x = first.timebase, let y = item.timebase else { return nil }
+        let host = CMClockGetHostTimeClock(), n = CMClockGetTime(host)
+        return CMSyncConvertTime(n, from: host, to: y).seconds - (CMSyncConvertTime(n, from: host, to: x).seconds - out)
+    }
+
+    /// not at that moment after all: ready to be set again
+    func unset() {
+        for m in marks { player.removeTimeObserver(m) }; marks = []
+        player.pause()
+        if item.currentTime().seconds > 0 { player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) }
+        armed = false; wasArmed = true; prerolled = false
+    }
+
+    func close() { for m in marks { player.removeTimeObserver(m) }; marks = []; player.pause(); player.removeAllItems() }
+}
