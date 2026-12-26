@@ -43,6 +43,12 @@ struct MixJoin {
     let shares: [(clip: Double, all: Double, voices: (Double, Double))]
     /// the seconds of the clip in which both songs are heard: a second for a scratch or a spin, longer for a blend
     let heard: (from: Double, to: Double)
+    /// the seconds of the clip in which anything is done to either song: from where the first one's speed or pitch changes or a bar of it
+    /// goes round, until the second one plays as it always does (never shorter than `heard`)
+    let span: (from: Double, to: Double)
+    private static func changed(_ m: [(clip: Double, at: Double)]) -> [(from: Double, to: Double)] {
+        zip(m, m.dropFirst()).filter { a, b in b.clip > a.clip && abs((b.at - a.at) / (b.clip - a.clip) - 1) > 0.01 }.map { ($0.clip, $1.clip) }
+    }
     /// the songs change over at once: nothing is shown of both
     var quick: Bool { heard.to - heard.from < 3 }
     /// when each line of a song is sung, first word to last
@@ -62,11 +68,11 @@ struct MixJoin {
             return (b ? v.second : v.first) > 0.25 && sung.contains { $0.contains(at) }
         }.count >= 4
     }
-    /// how bright a song's words are at `t`: by how much of the voices is its own, and not at all while it is too quiet or nobody sings in it
+    /// how bright a song's words are at `t`: by how loud its voice is, and not at all while it is too quiet or nobody sings in it
     func glow(_ sung: [ClosedRange<Double>], second b: Bool, _ t: Double) -> Double {
         let v = voices(t), mine = b ? v.second : v.first, at = b ? words(second: t) : words(first: t)
         guard mine > 0.1, sung.contains(where: { $0.lowerBound - 1.3 <= at && at <= $0.upperBound + 0.5 }) else { return 0 }
-        return min(1, (mine - 0.1) / 0.25) * pow(mine / (v.first + v.second), 0.6)
+        return min(1, (mine - 0.1) / 0.25)
     }
     /// how loud each voice is, 0 to 1
     private func voices(_ t: Double) -> (first: Double, second: Double) {
@@ -92,6 +98,8 @@ struct MixJoin {
         let s = shares, from = s.last { $0.all < 0.04 }?.clip ?? 0
         let last = s.lastIndex { $0.all < 0.96 }.map { $0 + 1 } ?? 0, to = s.indices.contains(last) ? s[last].clip : joinB
         heard = s.count > 1 ? (max(0, min(from, sw - 0.3)), min(joinB, max(to, sw + 0.3))) : (0, joinB)
+        let one = Self.changed(mapA).first?.from ?? heard.from, two = Self.changed(map.map { ($0.clip, $0.at) }).last?.to ?? heard.to
+        span = (max(0, min(heard.from, one, loop?.clip ?? one)), min(joinB, max(heard.to, two)))
     }
 
     /// the same join for copies of the songs that run `a` and `b` seconds later than the server's
@@ -100,7 +108,7 @@ struct MixJoin {
         outA = j.outA + a; inB = j.inB + b
         map = j.map.map { .init(clip: $0.clip, second: true, at: $0.at + b) }
         mapA = j.mapA.map { (clip: $0.clip, at: $0.at + a) }; small = j.small
-        loop = j.loop.map { ($0.clip, $0.from + a, $0.to + a) }; shares = j.shares; heard = j.heard
+        loop = j.loop.map { ($0.clip, $0.from + a, $0.to + a) }; shares = j.shares; heard = j.heard; span = j.span
     }
 
     /// the first song's place when the clip is at `t`
@@ -187,21 +195,38 @@ enum Mixes {
 
     /// Where the clip's sound around `at` lies in a song that should have it at `place`: how many seconds later, or nil when it isn't
     /// there. A saved copy can be another file than the server's and still be the same sound (other tags, another cover in it).
-    static func shift(_ clip: URL, at: Double, in song: URL, place: Double) async -> Double? {
-        let rate = 48000.0, n = 4800, reach = 4800
+    /// Looked for close by first, then further away, and at a second spot when the first is unlike the song (an effect that begins early).
+    static func shift(_ clip: URL, at spots: [Double], in song: URL, place: Double, log: String) async -> Double? {
+        var seen = ""
+        for (i, at) in (spots + spots.prefix(1)).enumerated() {
+            let far = i == spots.count
+            let r = await look(clip, at: at, in: song, place: place + at, reach: far ? 24000 : 4800)
+            if let s = r.shift { if i > 0 { DebugLog.log("mix", "\(log): found at \(at) s, \(Int(s * 1000)) ms later") }; return s }
+            seen += String(format: " [%.1f s: %.0f %% unlike, %.0f ms, volume %.2f]", at, r.unlike * 100, r.later * 1000, r.gain)
+        }
+        DebugLog.log("mix", "\(log): no match\(seen)")
+        return nil
+    }
+    private static func look(_ clip: URL, at: Double, in song: URL, place: Double, reach: Int) async -> (shift: Double?, unlike: Double, later: Double, gain: Double) {
+        let rate = 48000.0, n = 4800
         // (the song is entered half a second early: the first moments of an MP3 entered part way are wrong)
         guard let c = await samples(clip, from: at, count: n, rate: rate, early: min(0.3, at)),
-              let s = await samples(song, from: place - Double(reach) / rate, count: n + 2 * reach, rate: rate, early: 0.5) else { return nil }
+              let s = await samples(song, from: place - Double(reach) / rate, count: n + 2 * reach, rate: rate, early: 0.5) else { return (nil, 1, 0, 0) }
         var power: Float = 0, best = Float.infinity, off = 0
         for x in c { power += x * x }
-        guard power > 0.0005 else { return 0 } // (silence is the same anywhere)
+        guard power > 0.0005 else { return (0, 0, 0, 1) } // (silence is the same anywhere)
         for k in 0...(2 * reach) {
             var e: Float = 0, i = 0
             while i < n { let d = s[k + i] - c[i]; e += d * d; i += 2; if e >= best { break } }
             if e < best { best = e; off = k }
         }
         // (the small copy is a little further from the song than the full one)
-        return best * 2 < power * (clip.pathExtension == "m4a" ? 0.12 : 0.02) ? Double(off - reach) / rate : nil
+        let later = Double(off - reach) / rate, limit = clip.pathExtension == "m4a" ? 0.12 : 0.02
+        // (the same sound a little louder or quieter is still the same sound: up to 1.5 dB can't be heard in the short change-over)
+        var both: Float = 0, own: Float = 0
+        for i in 0..<n { both += s[off + i] * c[i]; own += s[off + i] * s[off + i] }
+        let gain = own > 0 ? Double(both / own) : 0, unlike = own > 0 ? 1 - Double(both * both / (own * power)) : 1
+        return (Double(best * 2) < Double(power) * limit || (unlike < limit && abs(gain - 1) < 0.18) ? later : nil, unlike, later, gain)
     }
 
     /// `count` samples (left and right mixed) from a second on

@@ -33,8 +33,35 @@ enum CoverColours {
     }
 }
 
-/// The covers of two songs that run into one another.
-struct CoverPair: Equatable { let a: URL, b: URL }
+/// The covers of two songs that run into one another. `quick`: they change over at once, so the colours just turn into the other's.
+struct CoverPair: Equatable { let a: URL, b: URL; var quick = false }
+
+/// In a join the second song has a background of its own, which comes up over the first one's and covers its words: how far it has come, 0 to 1.
+@MainActor @Observable final class MixSweep {
+    static let shared = MixSweep()
+    var k = 0.0
+}
+/// what lies over (`new`) or under (old) the edge that rises through the screen
+struct SweepMask: View {
+    let new: Bool
+    var body: some View {
+        GeometryReader { g in
+            let H = UIScreen.main.bounds.height, soft = H * 0.26
+            // from just under the screen to just over it
+            let y = (H + soft) * (1 - MixSweep.shared.k) - soft - g.frame(in: .global).minY
+            VStack(spacing: 0) {
+                if !new { Color.black.frame(height: H * 2) }
+                LinearGradient(colors: new ? [.clear, .black] : [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: soft)
+                if new { Color.black.frame(height: H * 2) }
+            }
+            .offset(y: new ? y : y - H * 2)
+        }
+    }
+}
+extension EnvironmentValues {
+    /// a column of lyrics in a join: true for the second song's, false for the first's
+    @Entry var sweep: Bool?
+}
 
 /// The full-screen backdrop: a lava lamp in the cover's colours. It draws the shader on a small view (1/4 of the screen) and stretches it, so the picture is smooth and cheap.
 struct BackdropView: View {
@@ -53,6 +80,9 @@ struct BackdropView: View {
     @State private var b: [Float]
     @State private var fadeFrom: Date?
     @State private var shownCover: URL?
+    /// a join: the first song's lamp stands still, as it was at `t`, while the second one's comes up over it (one lamp is drawn, as always)
+    private struct Sweep { let a: [Float], b: [Float], cover: URL, t: Double }
+    @State private var sweep: Sweep?
 
     // the cover's colours are usually known already (the player bar loaded them): the first frame has them, no fade from grey
     init(cover: URL?, playing: Bool, smooth: Bool = true, covered: Bool = false, pair: CoverPair? = nil) {
@@ -93,30 +123,34 @@ struct BackdropView: View {
             let w = geo.size.width / divisor
             let h = geo.size.height / divisor
             // the blobs drift slowly: 30 frames a second looks the same as 60 and costs the graphics chip half as much
-            TimelineView(.animation(minimumInterval: power.low ? 1.0 / 20.0 : 1.0 / 30.0, paused: Away.shared.on || covered || (!playing && fadeFrom == nil))) { tl in
-                Rectangle()
-                    .fill(Color.black)
-                    .frame(width: w, height: h)
-                    .colorEffect(ShaderLibrary.lava(.float2(w, h),
-                                                    .floatArray(Lava.blobs(clock.step(tl.date, running: playing), aspect: Double(w / max(1, h)))),
-                                                    .floatArray(colours(tl.date))))
-                    .scaleEffect(divisor)
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .clipped()
+            let still = Away.shared.on || covered || (!playing && fadeFrom == nil)
+            TimelineView(.animation(minimumInterval: power.low ? 1.0 / 20.0 : 1.0 / 30.0, paused: still || sweep != nil)) { tl in
+                lamp(w, h, sweep?.t ?? clock.step(tl.date, running: playing), sweep?.a ?? colours(tl.date)).frame(width: geo.size.width, height: geo.size.height).clipped()
+            }
+            if let s = sweep {
+                TimelineView(.animation(minimumInterval: power.low ? 1.0 / 20.0 : 1.0 / 30.0, paused: still)) { tl in
+                    lamp(w, h, clock.step(tl.date, running: playing), s.b).frame(width: geo.size.width, height: geo.size.height).clipped()
+                }
+                .mask { SweepMask(new: true) }
             }
         }
         .ignoresSafeArea()
         .opacity(playing ? 1 : 0.2)
         .animation(.easeInOut(duration: 0.9), value: playing)
         // (over, or cut short by a skip: on from the colours it had come to)
-        .onChange(of: pair) { _, p in if p == nil { land() } }
+        .onChange(of: pair) { _, p in if p == nil || p?.quick == false && sweep != nil { land() } }
         .task(id: pair) {
             guard let pair, let x = await CoverColours.load(pair.a), let y = await CoverColours.load(pair.b), !Task.isCancelled else { return }
-            clock.both = (Lava.palette(x), Lava.palette(y))
+            if pair.quick { clock.both = (Lava.palette(x), Lava.palette(y)) } else { sweep = Sweep(a: Lava.palette(x), b: Lava.palette(y), cover: pair.b, t: clock.t) }
         }
         .task(id: cover) { await change() }
     }
 
+    private func lamp(_ w: CGFloat, _ h: CGFloat, _ t: Double, _ c: [Float]) -> some View {
+        Rectangle().fill(Color.black).frame(width: w, height: h)
+            .colorEffect(ShaderLibrary.lava(.float2(w, h), .floatArray(Lava.blobs(t, aspect: Double(w / max(1, h)))), .floatArray(c)))
+            .scaleEffect(divisor)
+    }
     private func colours(_ now: Date) -> [Float] {
         guard pair != nil, let p = clock.both else { return Lava.mix(a, b, amount(now)) }
         let c = Lava.mix(p.a, p.b, Float(PlayerModel.shared.blendShare()))
@@ -124,6 +158,14 @@ struct BackdropView: View {
         return c
     }
     private func land() {
+        if let s = sweep {
+            // the second song's lamp is the one shown from here on (cut short before it was half way: the first one's)
+            let done = cover == s.cover
+            a = done || MixSweep.shared.k > 0.5 ? s.b : s.a; b = a; fadeFrom = nil
+            if done { shownCover = s.cover } else if shownCover == s.cover { shownCover = nil }
+            sweep = nil
+            return
+        }
         guard let c = clock.drawn else { clock.both = nil; return }
         clock.both = nil; clock.drawn = nil
         a = c; fadeLen = 0.35; fadeFrom = a == b ? nil : Date()

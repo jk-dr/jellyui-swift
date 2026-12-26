@@ -180,6 +180,7 @@ final class Net {
         a.insert(id, at: 0)
         UserDefaults.standard.set(Array(a.prefix(60)), forKey: "keptPlaylists")
     }
+    static func drop(_ id: String) { UserDefaults.standard.set(ids.filter { $0 != id }, forKey: "keptPlaylists") }
     /// the playlist's songs that are on the phone, from its last copy
     static func songs(_ id: String) -> [Item] {
         let all = (Api.saved("/Playlists/\(id)/Items", ["userId": Api.uid, "Fields": "RunTimeTicks,AlbumArtist"]) as ItemsResult?)?.items ?? []

@@ -319,7 +319,7 @@ struct EditScreen: View {
     }
 
     /// at most 2000 points on its longer side: a photo straight from the camera is far larger than any screen shows
-    nonisolated private static func shrink(_ d: Data) async -> UIImage? {
+    nonisolated static func shrink(_ d: Data) async -> UIImage? {
         guard let i = UIImage(data: d) else { return nil }
         let k = min(1, 2000 / max(i.size.width, i.size.height, 1))
         let s = CGSize(width: max(1, i.size.width * k), height: max(1, i.size.height * k))
@@ -453,7 +453,7 @@ struct EditScreen: View {
     }
 }
 
-private struct EditCard: ViewModifier {
+struct EditCard: ViewModifier {
     func body(content: Content) -> some View {
         content.background(Color(hex: 0x161618), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5))

@@ -28,7 +28,7 @@ enum DebugLog {
         queue.async {
             lines.append(String(format: "%7.2f [%@] %@", Date().timeIntervalSince(t0), tag, msg))
             #if DEBUG
-            if Tour.route == "songs" { print(lines.last ?? ""); fflush(stdout) }
+            if ["songs", "playlist-check"].contains(Tour.route ?? "") { print(lines.last ?? ""); fflush(stdout) }
             #endif
             if lines.count > 1500 { lines.removeFirst(lines.count - 1500) }
         }

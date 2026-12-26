@@ -60,39 +60,29 @@ final class PlaylistCache {
         Task { @MainActor in list = await Api.playlists() }
     }
     func reset() { at = .distantPast; load() }
+    /// the ones songs are put on by hand (Favourites follows the hearts)
+    var addable: [Item] { list.filter { !isFavouritesList($0) } }
     /// forget the last account's playlists (on sign out)
     func clear() { list = []; at = .distantPast }
 }
 
 struct AddToPlaylistMenu<Content: View>: View {
-    let ids: [String]
+    let songs: [Item]
     @ViewBuilder var label: () -> Content
-    @State private var naming = false
-    @State private var name = ""
     private let pls = PlaylistCache.shared
 
     var body: some View {
         Menu {
-            Button { naming = true } label: { Label("New playlist…", sym: "plus") }
-            ForEach(pls.list) { p in
+            Button { PlaylistEditor.shared.open(PlaylistTarget(songs: songs)) } label: { Label("New playlist…", sym: "plus") }
+            ForEach(pls.addable) { p in
                 Button { Task { await add(p.id) } } label: { Label(p.title, sym: "music.note.list") }
             }
         } label: { label() }
         .onAppear { pls.load() }
-        .alert("New playlist", isPresented: $naming) {
-            TextField("Name for the playlist", text: $name)
-            Button("Cancel", role: .cancel) { name = "" }
-            Button("Create") {
-                let n = name.trimmingCharacters(in: .whitespaces)
-                name = ""
-                guard !n.isEmpty else { return }
-                Task { await Api.createPlaylist(n, ids); pls.reset() }
-            }
-        }
     }
 
     private func add(_ pid: String) async {
-        await Api.addToPlaylist(pid, ids)
+        await Api.addToPlaylist(pid, songs.map(\.id))
     }
 }
 
@@ -101,43 +91,41 @@ struct ListMenu: View {
     let songs: [Item]
     var favOn: Bool?
     var editId: String? // an album, for administrators
+    var playlist: Item? // a playlist this account may change
     var onFav: () -> Void
     @Environment(PlayerModel.self) private var pm
-    @State private var naming = false
-    @State private var name = ""
     private let pls = PlaylistCache.shared
 
     var body: some View {
         let ids = songs.map { $0.id }
         Menu {
+            if !songs.isEmpty {
             Button { songs.forEach { pm.enqueueLast($0) } } label: { Label("Add all to queue", sym: "text.badge.plus") }
             Menu {
-                Button { naming = true } label: { Label("New playlist…", sym: "plus") }
-                ForEach(pls.list) { p in
+                Button { PlaylistEditor.shared.open(PlaylistTarget(songs: songs)) } label: { Label("New playlist…", sym: "plus") }
+                ForEach(pls.addable) { p in
                     Button { Task { await Api.addToPlaylist(p.id, ids) } } label: { Label(p.title, sym: "music.note.list") }
                 }
             } label: { Label("Add all to playlist", sym: "music.note.list") }
+            }
             if let favOn {
                 Button(action: onFav) { Label(favOn ? "Remove from favourites" : "Add to favourites", sym: favOn ? "heart.slash" : "heart") }
             }
             if let editId, Session.shared.isAdmin, Net.shared.online {
                 Button { Editor.shared.open(editId) } label: { Label("Edit album", sym: "pencil") }
             }
+            if let playlist, Net.shared.online {
+                Button { PlaylistEditor.shared.open(PlaylistTarget(playlist: playlist)) } label: { Label("Edit playlist", sym: "pencil") }
+                if playlist.canDelete != false {
+                    Button(role: .destructive) { Confirm.shared.ask(DeletePlaylist(it: playlist)) } label: { Label("Delete playlist", sym: "trash") }
+                }
+            }
         } label: {
             Icon(name: "moreV", size: 20, color: .pink).frame(width: 44, height: 44).background(Color.surfaceHi, in: Circle())
         }
-        .disabled(songs.isEmpty)
+        .menuOrder(.fixed)
+        .disabled(songs.isEmpty && playlist == nil)
         .onAppear { pls.load() }
-        .alert("New playlist", isPresented: $naming) {
-            TextField("Name for the playlist", text: $name)
-            Button("Cancel", role: .cancel) { name = "" }
-            Button("Create") {
-                let n = name.trimmingCharacters(in: .whitespaces)
-                name = ""
-                guard !n.isEmpty else { return }
-                Task { await Api.createPlaylist(n, ids); pls.reset() }
-            }
-        }
     }
 }
 
@@ -146,12 +134,13 @@ struct ListMenu: View {
 struct SongMenu<Content: View>: View {
     let it: Item
     var player = false
+    var takeOff: (() -> Void)? // on the page of a playlist this account may change
     @ViewBuilder var label: () -> Content
     private let pls = PlaylistCache.shared
 
     var body: some View {
         Menu {
-            SongMenuItems(it: it, player: player)
+            SongMenuItems(it: it, player: player, takeOff: takeOff)
         } label: { label() }
         .menuOrder(.fixed) // opening upwards, iOS would turn it over and put the deletes at the top
         .onAppear { pls.load() }
@@ -163,6 +152,7 @@ struct SongMenu<Content: View>: View {
 struct SongMenuItems: View {
     let it: Item
     var player = false
+    var takeOff: (() -> Void)?
     @Environment(PlayerModel.self) private var pm
     @Environment(Nav.self) private var nav
     private let pls = PlaylistCache.shared
@@ -174,10 +164,12 @@ struct SongMenuItems: View {
         }
         Button { Task { await Plugin.startRadio(it.id) } } label: { Label("Start radio", sym: "dot.radiowaves.left.and.right") }
         Menu {
-            ForEach(pls.list) { p in
+            Button { PlaylistEditor.shared.open(PlaylistTarget(songs: [it])) } label: { Label("New playlist…", sym: "plus") }
+            ForEach(pls.addable) { p in
                 Button { Task { await Api.addToPlaylist(p.id, [it.id]) } } label: { Label(p.title, sym: "music.note.list") }
             }
         } label: { Label("Add to playlist", sym: "music.note.list") }
+        if let takeOff { Button(action: takeOff) { Label("Remove from this playlist", sym: "minus.circle") } }
         let fav = Favs.isFav(it)
         Button { Favs.toggle(it) } label: { Label(fav ? "Remove from favourites" : "Add to favourites", sym: fav ? "heart.slash" : "heart") }
         if !player {
@@ -352,6 +344,7 @@ struct SongRow: View {
     var showArt = true
     var showIndex = true
     var rowBg: Color? = nil // the Favourites page's red rows
+    var takeOff: (() -> Void)?
     var onPlay: (Int) -> Void
     @Environment(PlayerModel.self) private var pm
 
@@ -384,8 +377,8 @@ struct SongRow: View {
             }
             .buttonStyle(PressStyle())
             .opacity(can ? 1 : 0.35) // offline and not saved on the phone: it can't play, and the queue skips it
-            .contextMenu { SongMenuItems(it: it) }
-            SongMenu(it: it) {
+            .contextMenu { SongMenuItems(it: it, takeOff: takeOff) }
+            SongMenu(it: it, takeOff: takeOff) {
                 Icon(name: "moreV", size: 20, color: Color(hex: 0xcfcfcf)).frame(width: 38, height: 38).contentShape(Rectangle())
             }
         }
@@ -635,7 +628,16 @@ struct MusicScreen: View {
             .padding(.top, 11)
             if !toast.isEmpty { Text(toast).font(.q(13)).foregroundStyle(Color.dimText).padding(.horizontal, 28).padding(.top, 8) }
 
-            H2("Playlists").padding(.top, -14)
+            HStack(alignment: .bottom, spacing: 0) {
+                H2("Playlists")
+                if Net.shared.online {
+                    Button { PlaylistEditor.shared.open(PlaylistTarget()) } label: {
+                        HStack(spacing: 6) { Sym("plus", 13); Text("New").font(.q(14)) }.foregroundStyle(Color.pink)
+                            .padding(.horizontal, 14).frame(height: 32).background(Color.surfaceHi, in: Capsule())
+                    }
+                    .buttonStyle(PressStyle()).accessibilityLabel("New playlist").padding(.trailing, 28).padding(.bottom, -4)
+                }
+            }.padding(.top, -14)
             if playlists.isEmpty && (!loadedOnce || topFailed) {
                 LoadGate(failed: topFailed, retry: { await loadTop() }) {
                     HRowSkeleton(height: 150, width: 150, pad: 28).frame(height: MusicTile.height() + 6, alignment: .top).padding(.top, 19)
@@ -702,6 +704,7 @@ struct MusicScreen: View {
         .environment(\.rowsReset, resetRows)
         .task { await loadTop() }
         .onChange(of: Net.shared.online) { _, _ in Task { await loadTop() } }
+        .onReceive(NotificationCenter.default.publisher(for: .playlistChanged)) { _ in Task { await freshPlaylists() } }
         .onReceive(NotificationCenter.default.publisher(for: .songDeleted)) { n in
             guard let id = n.object as? String else { return }
             withAnimation(.easeOut(duration: 0.2)) {
@@ -770,6 +773,11 @@ struct MusicScreen: View {
         enjoy = await en
         if let n = await fc?.totalRecordCount { favCount = n; Mem.set("m.favn", n) }
         loadedOnce = true
+    }
+
+    private func freshPlaylists() async {
+        guard let p = try? await Api.items(["IncludeItemTypes": "Playlist", "Recursive": true, "SortBy": "SortName", "Limit": 30, "Fields": "ChildCount"], live: true) else { return }
+        withAnimation(.easeOut(duration: 0.2)) { playlists = p }; Mem.set("m.pl", p)
     }
 
     private func refresh() async {
@@ -910,6 +918,8 @@ struct ListScreen: View {
     @State private var lookingMore = false
     @State private var error: String?
     @State private var fav: Bool?
+    @State private var mine = false // a playlist this account may change
+    @Environment(\.dismiss) private var dismiss
 
     private static let albumQ = { (id: String) -> [String: Any?] in ["AlbumIds": id, "SortBy": "ParentIndexNumber,IndexNumber,SortName"] }
     // `local=1`: the library's songs only (the YouTube / SoundCloud plugin answers the plain request too, which is slower);
@@ -1010,7 +1020,7 @@ struct ListScreen: View {
                         HStack(spacing: 10) {
                             playButton
                             roundButton("queueAdd", "Add all to queue") { songs.forEach { pm.enqueueLast($0) } }
-                            AddToPlaylistMenu(ids: songs.map { $0.id }) {
+                            AddToPlaylistMenu(songs: songs) {
                                 Icon(name: "playlist", size: 20, color: .pink).frame(width: 44, height: 44).background(Color.surfaceHi, in: Circle())
                             }
                             .disabled(songs.isEmpty).accessibilityLabel("Add all to playlist")
@@ -1023,7 +1033,13 @@ struct ListScreen: View {
                     } else {
                         HStack(spacing: 10) {
                             playButton
-                            ListMenu(songs: songs, favOn: canFav && kind == .album ? isFav : nil, editId: kind == .album && head.type == "MusicAlbum" ? head.id : nil, onFav: { toggleFav(head, isFav) })
+                            if editable {
+                                Button { PlaylistEditor.shared.open(PlaylistTarget(playlist: head)) } label: {
+                                    Icon(name: "edit", size: 20, color: .pink).frame(width: 44, height: 44).background(Color.surfaceHi, in: Circle())
+                                }
+                                .buttonStyle(PressStyle()).accessibilityLabel("Edit playlist")
+                            }
+                            ListMenu(songs: songs, favOn: canFav && kind == .album ? isFav : nil, editId: kind == .album && head.type == "MusicAlbum" ? head.id : nil, playlist: editable ? head : nil, onFav: { toggleFav(head, isFav) })
                         }.padding(.top, 12)
                     }
                 }
@@ -1039,11 +1055,20 @@ struct ListScreen: View {
                 if head == nil { EmptyView() } // the page skeleton above stands for everything
                 else if loading || error != nil {
                     LoadGate(failed: error != nil, retry: { await load() }) { SongColumnSkeleton().padding(.top, 8) }
-                } else { Note("Nothing here yet") }
+                } else {
+                    Note("Nothing here yet")
+                    if editable, let head {
+                        Button { PlaylistEditor.shared.open(PlaylistTarget(playlist: head, adding: true)) } label: {
+                            HStack(spacing: 7) { Sym("plus", 14); Text("Add songs").font(.q(15)) }.foregroundStyle(Color.pink)
+                                .padding(.horizontal, 18).frame(height: 40).background(Color.surfaceHi, in: Capsule())
+                        }
+                        .buttonStyle(PressStyle()).frame(maxWidth: .infinity)
+                    }
+                }
             } else {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(songs.enumerated()), id: \.offset) { i, s in
-                        SongRow(it: s, index: i, showArt: true, showIndex: false, rowBg: favPage ? Color(hex: 0x2a1218) : nil) { pm.play(songs, at: $0) }
+                        SongRow(it: s, index: i, showArt: true, showIndex: false, rowBg: favPage ? Color(hex: 0x2a1218) : nil, takeOff: editable ? { takeOff(s) } : nil) { pm.play(songs, at: $0) }
                     }
                 }
             }
@@ -1070,10 +1095,22 @@ struct ListScreen: View {
             guard let id = n.object as? String else { return }
             withAnimation(.easeOut(duration: 0.2)) { songs.removeAll { $0.id == id } }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .playlistChanged)) { n in
+            guard kind == .playlist, n.object as? String == id else { return }
+            if n.userInfo?["gone"] as? Bool == true { dismiss() } else { Task { await load() } }
+        }
         .onEdited { it in
             songs.replaceEdited(it); albums.replaceEdited(it)
             if it.id == head?.id { Task { await load() } }
         }
+    }
+
+    /// a playlist of this account's own (not Favourites, which follows the hearts, nor a mix), with a connection to change it over
+    private var editable: Bool { mine && kind == .playlist && Net.shared.online && !(head.map(isFavouritesList) ?? true) }
+
+    private func takeOff(_ s: Item) {
+        guard let head else { return }
+        Task { if await Playlists.drop(s, from: head) { withAnimation(.easeOut(duration: 0.2)) { songs.removeAll { $0.playlistItemId == s.playlistItemId } } } }
     }
 
     private func roundButton(_ icon: String, _ label: String, _ action: @escaping () -> Void) -> some View {
@@ -1166,6 +1203,7 @@ struct ListScreen: View {
                     // a playlist that was opened is kept on the phone: its songs are saved for offline
                     KeptPlaylists.add(id)
                     SongCache.shared.keep(songs)
+                    mine = await Playlists.canEdit(id)
                 }
             }
         } catch { self.error = error.localizedDescription }
