@@ -611,6 +611,8 @@ struct Pic_: View {
     /// clear square until it is in. Put in only once loaded, one that came in mid-move took its end place and size at once and was
     /// cut by the moving frame.
     var steady = false
+    /// laid over another picture: nothing at all until its own is in (its grey backing hid the one under it for an instant)
+    var bare = false
     private static let blank = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).image { _ in }
     /// cut to a square, so the shape in the layout never changes as pictures come and go
     private static func square(_ i: UIImage) -> UIImage {
@@ -623,9 +625,10 @@ struct Pic_: View {
     @State private var failed = false
     @State private var retryNow = 0
 
-    init(_ url: URL?, radius: CGFloat = 8, fit: ContentMode = .fill, low: URL? = nil, steady: Bool = false) {
+    init(_ url: URL?, radius: CGFloat = 8, fit: ContentMode = .fill, low: URL? = nil, steady: Bool = false, bare: Bool = false) {
         self.url = url
         self.steady = steady
+        self.bare = bare
         self.low = low
         self.radius = radius
         self.fit = fit
@@ -636,7 +639,7 @@ struct Pic_: View {
 
     var body: some View {
         // a fitted picture (a logo) shows the tile under it; a filled one keeps the dark backing while it loads
-        (fit == .fit ? Color.clear : Theme.surface)
+        (fit == .fit || bare ? Color.clear : Theme.surface)
             .overlay {
                 if steady {
                     let i = image ?? low.flatMap { ImageStore.shared.cached($0) }
@@ -648,6 +651,8 @@ struct Pic_: View {
                     if !steady {
                     Image(uiImage: image).resizable().aspectRatio(contentMode: fit).transition(.opacity)
                     }
+                } else if bare {
+                    EmptyView()
                 } else if failed, let url, ImageStore.shared.isAbsent(url) {
                     // there is no picture (a song without art): a plain note, not the no-network mark
                     GeometryReader { g in

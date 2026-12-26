@@ -217,7 +217,7 @@ struct DeletePlaylist: ConfirmRequest {
     func run() async {
         do {
             _ = try await Api.request("/Items/\(it.id)", method: "DELETE")
-            await MainActor.run { KeptPlaylists.drop(it.id); Playlists.changed(it.id, gone: true); Toast.shared.say("Playlist deleted") }
+            await MainActor.run { KeptPlaylists.drop(it.id); Playlists.changed(it.id, gone: true); NotificationCenter.default.post(name: .songDeleted, object: it.id); Toast.shared.say("Playlist deleted") }
         } catch { await MainActor.run { Confirm.shared.ask(Notice(title: "Couldn’t delete it", message: Playlists.why(error))) } }
     }
 }
@@ -512,6 +512,7 @@ private struct AddSongs: View {
             .scrollDismissesKeyboard(.immediately).scrollIndicators(.hidden)
         }
         .background(Color.bg.ignoresSafeArea())
+        .task { await Scores.shared.loadScores() }
         .task { favs = await Api.favouriteSongs(); if favs?.isEmpty != false { typing = true } }
         .task(id: words) {
             guard !words.isEmpty else { found = []; searched = ""; failed = false; return }
@@ -521,7 +522,7 @@ private struct AddSongs: View {
             struct Found: Decodable { var items: [Item]? }
             let r: Found? = try? await Api.get("/JellyUI/Find", ["q": words, "limit": 80])
             if Task.isCancelled { return }
-            failed = r == nil; found = (r?.items ?? []).filter { $0.type == "Audio" && !$0.isVirtual }; searched = words
+            failed = r == nil; found = Scores.shared.ranked((r?.items ?? []).filter { $0.type == "Audio" && !$0.isVirtual }, words); searched = words
         }
     }
 }

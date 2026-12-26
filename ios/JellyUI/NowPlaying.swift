@@ -641,8 +641,8 @@ struct NowPlaying: View {
                         }
                         // in a join: the second song's comes up over the first's, by how much of it is heard
                         if let b = pm.blend, b.a.id != b.b.id {
-                            Pic_(Pic.square(b.a, 700), radius: 0, low: Pic.square(b.a, 160), steady: true).transition(.identity)
-                            Pic_(Pic.square(b.b, 700), radius: 0, low: Pic.square(b.b, 160), steady: true).modifier(MixPart(part: 2)).transition(.identity)
+                            Pic_(Pic.square(b.a, 700), radius: 0, low: Pic.square(b.a, 160), steady: true, bare: true).transition(.identity)
+                            Pic_(Pic.square(b.b, 700), radius: 0, low: Pic.square(b.b, 160), steady: true, bare: true).modifier(MixPart(part: 2)).transition(.identity)
                         }
                     }
                 } under: {
