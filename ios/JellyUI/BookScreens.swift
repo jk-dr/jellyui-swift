@@ -296,7 +296,7 @@ struct BooksScreen: View {
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(w), spacing: 16, alignment: .top), count: 3), alignment: .leading, spacing: 20) {
                     ForEach(all) { it in
                         Button { nav.go(.book(it.id)) } label: { tile(it, w) }.buttonStyle(PressStyle()).offline(store.has(it.id))
-                            .contextMenu {
+                            .heldMenu {
                                 Button("Read", sym: "book") { Task { await nav.read(it) } }
                                 if store.has(it.id) { Button("Remove download", sym: "trash", role: .destructive) { store.remove(it.id) } }
                                 else if store.getting[it.id] != nil { Button("Stop the download", sym: "stop.circle") { store.stop(it.id) } }

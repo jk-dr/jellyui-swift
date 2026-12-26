@@ -340,7 +340,7 @@ struct SearchScreen: View {
             .opacity(it.type == "Audio" && !Net.playable(it) ? 0.35 : 1)
         }
         .buttonStyle(PressStyle())
-        .contextMenu {
+        .heldMenu {
             if it.type == "Audio" { SongMenuItems(it: it) }
             if clear != nil { Button(role: .destructive) { forget(it) } label: { Label("Remove from recent", sym: "xmark") } }
         }
@@ -543,7 +543,7 @@ struct SearchScreen: View {
                 let it = res.songs[i]
                 HStack(spacing: 4) {
                     row(it, it.artistLine.isEmpty ? "Song" : it.artistLine) { remember(); focused = false; close {}; Scores.shared.markSearched(it.id); pm.playNow(it) }
-                        .contextMenu { SongMenuItems(it: it) }
+                        .heldMenu { SongMenuItems(it: it) }
                     SongMenu(it: it) {
                         Icon(name: "moreV", size: 18, color: Color(hex: 0xcfcfcf)).frame(width: 34, height: 34).background(Color.surfaceHi, in: Circle())
                     }

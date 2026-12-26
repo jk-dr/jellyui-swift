@@ -471,3 +471,25 @@ private struct AddSongs: View {
         }
     }
 }
+
+// MARK: - Holding something for its menu
+
+/// What is held is lifted on a card of its own: most rows and tiles have no background, and the ones under them showed through.
+/// (the view itself is given twice: what a view modifier is handed can't be drawn a second time, and came up empty)
+private struct HeldMenu<V: View, M: View>: View {
+    let view: V, pad: CGFloat
+    @ViewBuilder let menu: () -> M
+    @State private var width: CGFloat = 0
+    @Environment(Nav.self) private var nav
+    @Environment(PlayerModel.self) private var pm
+    var body: some View {
+        view
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            .contextMenu { menu() } preview: {
+                view.environment(nav).environment(pm).frame(width: width > 0 ? width : nil).padding(pad).background(Color(hex: 0x1c1c20))
+            }
+    }
+}
+extension View {
+    func heldMenu<M: View>(_ pad: CGFloat = 12, @ViewBuilder _ menu: @escaping () -> M) -> some View { HeldMenu(view: self, pad: pad, menu: menu) }
+}

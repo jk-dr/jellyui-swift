@@ -36,27 +36,20 @@ enum CoverColours {
 /// The covers of two songs that run into one another. `quick`: they change over at once, so the colours just turn into the other's.
 struct CoverPair: Equatable { let a: URL, b: URL; var quick = false }
 
-/// In a join the second song has a background of its own, which comes up over the first one's and covers its words: how far it has come, 0 to 1.
+/// In a join the second song has a background of its own, which fades in over the first one's and its words: how far it has come, 0 to 1.
 @MainActor @Observable final class MixSweep {
     static let shared = MixSweep()
     var k = 0.0
-}
-/// what lies over (`new`) or under (old) the edge that rises through the screen
-struct SweepMask: View {
-    let new: Bool
-    var body: some View {
-        GeometryReader { g in
-            let H = UIScreen.main.bounds.height, soft = H * 0.26
-            // from just under the screen to just over it
-            let y = (H + soft) * (1 - MixSweep.shared.k) - soft - g.frame(in: .global).minY
-            VStack(spacing: 0) {
-                if !new { Color.black.frame(height: H * 2) }
-                LinearGradient(colors: new ? [.clear, .black] : [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: soft)
-                if new { Color.black.frame(height: H * 2) }
-            }
-            .offset(y: new ? y : y - H * 2)
-        }
+    /// the words of the two songs: the first one's go early and the second one's come late, so they are never both strong
+    static func words(new: Bool, _ k: Double) -> Double {
+        let u = min(1, max(0, new ? (k - 0.35) / 0.65 : 1 - k / 0.65))
+        return u * u * (3 - 2 * u)
     }
+}
+struct SweepMask: View {
+    /// the second song's words, or the first one's; nil: its background
+    let new: Bool?
+    var body: some View { let k = MixSweep.shared.k; Color.black.opacity(new.map { MixSweep.words(new: $0, k) } ?? k) }
 }
 extension EnvironmentValues {
     /// a column of lyrics in a join: true for the second song's, false for the first's
@@ -80,7 +73,7 @@ struct BackdropView: View {
     @State private var b: [Float]
     @State private var fadeFrom: Date?
     @State private var shownCover: URL?
-    /// a join: the first song's lamp stands still, as it was at `t`, while the second one's comes up over it (one lamp is drawn, as always)
+    /// a join: the first song's lamp stands still, as it was at `t`, while the second one's fades in over it (one lamp is drawn, as always)
     private struct Sweep { let a: [Float], b: [Float], cover: URL, t: Double }
     @State private var sweep: Sweep?
 
@@ -131,7 +124,7 @@ struct BackdropView: View {
                 TimelineView(.animation(minimumInterval: power.low ? 1.0 / 20.0 : 1.0 / 30.0, paused: still)) { tl in
                     lamp(w, h, clock.step(tl.date, running: playing), s.b).frame(width: geo.size.width, height: geo.size.height).clipped()
                 }
-                .mask { SweepMask(new: true) }
+                .mask { SweepMask(new: nil) }
             }
         }
         .ignoresSafeArea()

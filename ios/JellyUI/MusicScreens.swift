@@ -377,7 +377,7 @@ struct SongRow: View {
             }
             .buttonStyle(PressStyle())
             .opacity(can ? 1 : 0.35) // offline and not saved on the phone: it can't play, and the queue skips it
-            .contextMenu { SongMenuItems(it: it, takeOff: takeOff) }
+            .heldMenu { SongMenuItems(it: it, takeOff: takeOff) }
             SongMenu(it: it, takeOff: takeOff) {
                 Icon(name: "moreV", size: 20, color: Color(hex: 0xcfcfcf)).frame(width: 38, height: 38).contentShape(Rectangle())
             }
@@ -391,6 +391,23 @@ struct SongRow: View {
 }
 
 /// An album / playlist / artist tile (the web's .mc): a square cover with its name and line under it.
+/// The last tile of the playlists: makes a new one.
+struct CreateTile: View {
+    var size: CGFloat = 150
+    var body: some View {
+        Button { PlaylistEditor.shared.open(PlaylistTarget()) } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                Sym("plus", size * 0.3).foregroundStyle(Color.pink).frame(width: size, height: size)
+                    .background(Color(hex: 0x18181b), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+                Text("Create playlist").font(.q(13)).foregroundStyle(Color(hex: 0xe6e6e6)).lineLimit(1).padding(.top, 10).padding(.horizontal, 2)
+            }
+            .frame(width: size, alignment: .leading)
+        }
+        .buttonStyle(PressStyle())
+    }
+}
+
 struct MusicTile: View {
     @Environment(\.zoomRow) private var zoomRow
     let it: Item
@@ -531,7 +548,7 @@ struct QuickRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressStyle())
-            .contextMenu { SongMenuItems(it: it) }
+            .heldMenu { SongMenuItems(it: it) }
             SongMenu(it: it) {
                 Icon(name: "moreV", size: 22, color: Color(hex: 0xbdbdc2)).frame(width: 40, height: 40).contentShape(Rectangle())
             }
@@ -628,23 +645,14 @@ struct MusicScreen: View {
             .padding(.top, 11)
             if !toast.isEmpty { Text(toast).font(.q(13)).foregroundStyle(Color.dimText).padding(.horizontal, 28).padding(.top, 8) }
 
-            HStack(alignment: .bottom, spacing: 0) {
-                H2("Playlists")
-                if Net.shared.online {
-                    Button { PlaylistEditor.shared.open(PlaylistTarget()) } label: {
-                        HStack(spacing: 6) { Sym("plus", 13); Text("New").font(.q(14)) }.foregroundStyle(Color.pink)
-                            .padding(.horizontal, 14).frame(height: 32).background(Color.surfaceHi, in: Capsule())
-                    }
-                    .buttonStyle(PressStyle()).accessibilityLabel("New playlist").padding(.trailing, 28).padding(.bottom, -4)
-                }
-            }.padding(.top, -14)
+            H2("Playlists").padding(.top, -14)
             if playlists.isEmpty && (!loadedOnce || topFailed) {
                 LoadGate(failed: topFailed, retry: { await loadTop() }) {
                     HRowSkeleton(height: 150, width: 150, pad: 28).frame(height: MusicTile.height() + 6, alignment: .top).padding(.top, 19)
                 }
             }
             // the same room under the title as the song lists, whose first row has its own inner padding (the row's 6 + 19)
-            else { HRow(height: MusicTile.height(), pad: 28) { ForEach(pls) { MusicTile(it: $0) } }.padding(.top, 19) }
+            else { HRow(height: MusicTile.height(), pad: 28) { ForEach(pls) { MusicTile(it: $0) }; if Net.shared.online { CreateTile() } }.padding(.top, 19) }
 
             if !favAlbums.isEmpty {
                 H2("Favourite Albums").padding(.top, -6)
@@ -1284,7 +1292,7 @@ struct DiscoverTile: View {
         }
         .buttonStyle(PressStyle())
         .onAppear { DiscoverWarm.shared.saw(song) }
-        .contextMenu {
+        .heldMenu {
             if let r = song.reason { Text(r) }
             if song.preview != nil {
                 Button { togglePreview() } label: { Label(previewing ? "Stop preview" : "Preview", sym: previewing ? "stop.fill" : "play.circle") }

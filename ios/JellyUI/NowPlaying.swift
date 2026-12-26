@@ -411,7 +411,7 @@ struct NowPlaying: View {
     /// the columns of lyrics up: one, or in a join both songs' (`side` 1 the one ending, 2 the one coming in)
     private struct Column: Identifiable { let id: String, song: String?, lines: [LyricLine], side: Int, ink: Ink? }
     @ViewBuilder private func column(_ c: Column, song: String?, showLyrics: Bool, grabbed: CGFloat) -> some View {
-        // two songs run into one another: their lines lie in the same place, and the second song's background, rising over the first's, covers the old ones
+        // two songs run into one another: their lines lie in the same place, and the second song's background and words fade in over the first's
         LyricsView(lines: c.lines, player: pm, song: c.song, unseen: qp > 1.98 || grabbed > 0.98, topInset: -12, bottomInset: UIScreen.main.bounds.height * 0.4,
                    anchor: qp > 0.5 ? 0.25 : 0.4)
             .modifier(LoopFade(song: c.song))
@@ -1194,8 +1194,7 @@ private struct MixEdges: View {
         ZStack {
             if let p = pair, let a = CoverInk.cached(p.a), let b = CoverInk.cached(p.b) {
                 func mix(_ x: Rgb, _ y: Rgb, _ k: Double) -> Rgb { (x.0 + (y.0 - x.0) * k, x.1 + (y.1 - x.1) * k, x.2 + (y.2 - x.2) * k) }
-                // (the bottom turns first: the new background comes up from there)
-                return AnyView(EdgeFades(look: CoverLook(ink: look.ink, top: mix(a.top, b.top, p.quick ? k : max(0, k * 2 - 1)), bottom: mix(a.bottom, b.bottom, p.quick ? k : min(1, k * 2)))))
+                return AnyView(EdgeFades(look: CoverLook(ink: look.ink, top: mix(a.top, b.top, k), bottom: mix(a.bottom, b.bottom, k))))
             }
             return AnyView(EdgeFades(look: look))
         }.followsMix(pair != nil) { k = $0; MixSweep.shared.k = $0 }
@@ -1543,7 +1542,7 @@ private struct QueueRow: View {
         .background(now ? Color.white.opacity(0.07) : Color.black.opacity(0.001), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .onTapGesture { pm.jump(to: i) }
-        .contextMenu {
+        .heldMenu(8) {
             Button { pm.jump(to: i) } label: { Label("Play from here", sym: "play") }
             Button(role: .destructive) { pm.remove(at: i) } label: { Label("Remove from queue", sym: "minus.circle") }
             Divider()
