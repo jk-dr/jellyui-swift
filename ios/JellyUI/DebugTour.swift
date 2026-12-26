@@ -47,7 +47,36 @@ enum Tour {
             player.play([s] + more.filter { $0.id != s.id })
             if r != "mini" { try? await Task.sleep(for: .seconds(1)); player.showFull = true }
             if r == "queue" { try? await Task.sleep(for: .seconds(2)); NotificationCenter.default.post(name: .tourQueue, object: nil) }
+        case "songs": await songs(player)
         default: break
+        }
+    }
+
+    /// Plays chosen songs (JUI_SONGS: ids) from a place (JUI_SEEK) and says where it is; JUI_ACT "second:what" does things on the way
+    /// (seconds since the start; pause, play, next, seek=S, drop: the queue behind the song is cleared). For joins between songs.
+    @MainActor private static func songs(_ player: PlayerModel) async {
+        let ids = (env["JUI_SONGS"] ?? "").split(separator: ",").map(String.init)
+        guard let got = try? await Api.items(["Ids": ids.joined(separator: ","), "Fields": "AlbumArtist,RunTimeTicks"]) else { return }
+        player.play(ids.compactMap { i in got.first { $0.id == i } })
+        try? await Task.sleep(for: .seconds(2))
+        if let t = env["JUI_SEEK"].flatMap(Double.init) { player.seek(to: t) }
+        var acts = (env["JUI_ACT"] ?? "").split(separator: ",").compactMap { x -> (Double, String)? in let p = x.split(separator: ":"); return p.count == 2 ? (Double(p[0]) ?? 0, String(p[1])) : nil }
+        let t0 = Date()
+        while !Task.isCancelled {
+            let t = Date().timeIntervalSince(t0)
+            if let a = acts.first, t >= a.0 {
+                acts.removeFirst()
+                DebugLog.log("act", a.1)
+                switch a.1 {
+                case "pause": player.pause()
+                case "play": player.play()
+                case "next": player.nextSong()
+                case "drop": player.clearUpcoming()
+                default: if a.1.hasPrefix("seek=") { player.seek(to: Double(a.1.dropFirst(5)) ?? 0) }
+                }
+            }
+            DebugLog.log("at", String(format: "%d %.2f of %.1f %@", player.index, player.now, player.duration, player.isPlaying ? "" : "still"))
+            try? await Task.sleep(for: .milliseconds(250))
         }
     }
 }

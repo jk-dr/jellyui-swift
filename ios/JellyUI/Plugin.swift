@@ -50,6 +50,7 @@ final class Settings {
     var subBackground: Bool { didSet { d.set(subBackground, forKey: "s.subBackground") } }
     var subOffset: Double { didSet { d.set(subOffset, forKey: "s.subOffset") } }
     var lyricsHidden: Bool { didSet { d.set(lyricsHidden, forKey: "s.lyricsHidden") } }
+    var crossfade: Bool { didSet { d.set(crossfade, forKey: "s.crossfade"); if crossfade != oldValue { Task { @MainActor in PlayerModel.shared.needPrep() } } } }
     var songCache: Bool { didSet { d.set(songCache, forKey: "s.songCache") } }
     var songCacheMb: Int { didSet { d.set(songCacheMb, forKey: "s.songCacheMb") } }
     var songCacheWifi: Bool { didSet { d.set(songCacheWifi, forKey: "s.songCacheWifi") } }
@@ -84,6 +85,7 @@ final class Settings {
         subBackground = Self.b("subBackground", false)
         subOffset = UserDefaults.standard.object(forKey: "s.subOffset") as? Double ?? 0
         lyricsHidden = Self.b("lyricsHidden", false)
+        crossfade = Self.b("crossfade", true)
         songCache = Self.b("songCache", true)
         songCacheMb = Self.i("songCacheMb", 5120) // 5 GB unless changed
         songCacheWifi = Self.b("songCacheWifi", true)
@@ -118,6 +120,7 @@ final class Settings {
         subBackground = f.subBackground
         subOffset = f.subOffset
         lyricsHidden = f.lyricsHidden
+        crossfade = f.crossfade
         songCache = f.songCache
         songCacheMb = f.songCacheMb
         songCacheWifi = f.songCacheWifi

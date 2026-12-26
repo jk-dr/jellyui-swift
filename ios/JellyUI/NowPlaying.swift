@@ -598,12 +598,16 @@ struct NowPlaying: View {
                 .environment(\.still, qp < 0.1)
                 .allowsHitTesting(qp > 0.5)
 
-            // with no queue: an up arrow at the very bottom, under the controls, that opens the small queue
-            Button { setQ(1) } label: {
-                Sym("chevron.up", 17).foregroundStyle(look.ink.color().opacity(0.7))
-                    .frame(width: 64, height: 30).contentShape(Rectangle())
+            // with no queue: a faint bar and its name at the very bottom, under the controls. A tap or a pull up opens the queue
+            Button { press { setQ(1) } } label: {
+                VStack(spacing: 5) {
+                    Capsule().fill(look.ink.color().opacity(0.35)).frame(width: 40, height: 4)
+                    Text("Queue").font(.q(12)).foregroundStyle(look.ink.color().opacity(0.6))
+                }
+                .frame(width: 140, height: 34).contentShape(Rectangle())
             }
             .buttonStyle(PressStyle())
+            .simultaneousGesture(zone(H))
             .accessibilityLabel("Show the queue")
             .opacity(Double(max(0, 1 - qp * 3)))
             .allowsHitTesting(qp < 0.3)
@@ -936,6 +940,8 @@ struct NowPlaying: View {
                     if flick { to = up ? min(2, qBase + 1, at.rounded(.up)) : max(0, qBase - 1, at.rounded(.down)) }
                     // one long swipe, from no queue to near the top of the screen: the full queue, not only the next level
                     if qBase == 0, at >= 1.5 || (at > 1.1 && v.location.y < H * 0.25) { to = 2 }
+                    // a really quick swipe up from no queue goes all the way too, however short it was (about 2400 points a second)
+                    if qBase == 0, speed < -600 { to = 2 }
                     // let go while moving back to where it came from: it goes there, at any speed
                     if (at > qBase + 0.02 && speed > 30) || (at < qBase - 0.02 && speed < -30) { to = qBase }
                     // on the way to the full queue and brought back: the small queue, however far down the finger ends
@@ -958,7 +964,7 @@ struct NowPlaying: View {
                         fs(pm.isPlaying || pm.loading || pm.stalled ? "pause" : "play", pm.isPlaying || pm.loading || pm.stalled ? "Pause" : "Play", main: true) { pm.toggle() }
                         fs("skipNext", "Next") { pm.nextSong() }
                     }
-                    .padding(.horizontal, 38) // the three below stand in the same columns
+                    .padding(.horizontal, 38) // the three below stand a little further apart
                     .frame(width: 304)
                     // shuffle at the screen's left edge, repeat (off / all / one) at its right
                     HStack(spacing: 0) {
@@ -983,7 +989,7 @@ struct NowPlaying: View {
                     // (favourites are in the menu)
                     if let it { cell { SongMenu(it: it, player: true) { Icon(name: "moreV", size: 22, color: ink.color()).frame(width: 46, height: 46) } } }
                 }
-                .frame(width: 228) // each under one of the three above
+                .frame(width: 288) // a little further apart than the three above
             }
             // full width, so the shuffle and loop buttons at the screen's edges take taps
             .frame(maxWidth: .infinity)
