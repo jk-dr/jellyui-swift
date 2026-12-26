@@ -33,6 +33,9 @@ enum CoverColours {
     }
 }
 
+/// The covers of two songs that run into one another.
+struct CoverPair: Equatable { let a: URL, b: URL }
+
 /// The full-screen backdrop: a lava lamp in the cover's colours. It draws the shader on a small view (1/4 of the screen) and stretches it, so the picture is smooth and cheap.
 struct BackdropView: View {
     let cover: URL?
@@ -41,6 +44,8 @@ struct BackdropView: View {
     var covered = false
     /// false: a skip; only a very short fade to the new colours
     var smooth = true
+    /// a join: the colours go from the first cover's to the second's by how much of each song is heard
+    var pair: CoverPair?
     private let power = Power.shared
 
     // the lamp's colours (Lava.palette), of the cover shown and of the one fading in
@@ -50,7 +55,8 @@ struct BackdropView: View {
     @State private var shownCover: URL?
 
     // the cover's colours are usually known already (the player bar loaded them): the first frame has them, no fade from grey
-    init(cover: URL?, playing: Bool, smooth: Bool = true, covered: Bool = false) {
+    init(cover: URL?, playing: Bool, smooth: Bool = true, covered: Bool = false, pair: CoverPair? = nil) {
+        self.pair = pair
         self.cover = cover
         self.playing = playing
         self.smooth = smooth
@@ -69,6 +75,9 @@ struct BackdropView: View {
     final class Clock {
         var t = 0.0
         var last: Date?
+        /// the two covers' colours in a join, and the colours last drawn in it
+        var both: (a: [Float], b: [Float])?
+        var drawn: [Float]?
         func step(_ date: Date, running: Bool) -> Double {
             if let l = last, running {
                 let dt = date.timeIntervalSince(l)
@@ -90,7 +99,7 @@ struct BackdropView: View {
                     .frame(width: w, height: h)
                     .colorEffect(ShaderLibrary.lava(.float2(w, h),
                                                     .floatArray(Lava.blobs(clock.step(tl.date, running: playing), aspect: Double(w / max(1, h)))),
-                                                    .floatArray(Lava.mix(a, b, amount(tl.date)))))
+                                                    .floatArray(colours(tl.date))))
                     .scaleEffect(divisor)
                     .frame(width: geo.size.width, height: geo.size.height)
                     .clipped()
@@ -99,7 +108,26 @@ struct BackdropView: View {
         .ignoresSafeArea()
         .opacity(playing ? 1 : 0.2)
         .animation(.easeInOut(duration: 0.9), value: playing)
+        // (over, or cut short by a skip: on from the colours it had come to)
+        .onChange(of: pair) { _, p in if p == nil { land() } }
+        .task(id: pair) {
+            guard let pair, let x = await CoverColours.load(pair.a), let y = await CoverColours.load(pair.b), !Task.isCancelled else { return }
+            clock.both = (Lava.palette(x), Lava.palette(y))
+        }
         .task(id: cover) { await change() }
+    }
+
+    private func colours(_ now: Date) -> [Float] {
+        guard pair != nil, let p = clock.both else { return Lava.mix(a, b, amount(now)) }
+        let c = Lava.mix(p.a, p.b, Float(PlayerModel.shared.blendShare()))
+        clock.drawn = c
+        return c
+    }
+    private func land() {
+        guard let c = clock.drawn else { clock.both = nil; return }
+        clock.both = nil; clock.drawn = nil
+        a = c; fadeLen = 0.35; fadeFrom = a == b ? nil : Date()
+        Task { await settle() }
     }
 
     private func change() async {

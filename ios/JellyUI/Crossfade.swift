@@ -19,6 +19,8 @@ struct MixPlan: Decodable {
     var low: Low?
     /// the first song's bar that goes round: [clip from, clip to, song from, song to]
     var loop: [Double]?
+    /// how much of what is heard comes from each song: [clip second, first, second, first voice, second voice], 0 to 1
+    var levels: [[Double]]?
     struct Low: Decodable { var clipBytes: Int64? }
     var sizeA: Int64?, sizeB: Int64?
 }
@@ -37,6 +39,8 @@ struct MixJoin {
     /// a bar of the first song goes round from this second of the clip on, until `switchAt`
     let loop: (clip: Double, from: Double, to: Double)?
     let sizeA: Int64, sizeB: Int64
+    /// how much of what is heard is the second song's, and of the voices, where the server says it (0 to 1)
+    let shares: [(clip: Double, all: Double, voice: Double)]
 
     init?(_ p: MixPlan) {
         guard p.status == "ready", let key = p.key, key.range(of: "^[A-Za-z0-9_-]{1,80}$", options: .regularExpression) != nil, let clip = p.clip, clip.hasPrefix("/"),
@@ -46,6 +50,10 @@ struct MixJoin {
         map = (p.map ?? []).filter { $0.second && $0.clip < joinB }.sorted { $0.clip < $1.clip } + [.init(clip: joinB, second: true, at: inB)]
         mapA = (p.mapA ?? []).filter { $0.count == 2 && $0[0] >= 0 }.map { (clip: $0[0], at: $0[1]) }.sorted { $0.clip < $1.clip }
         small = p.low != nil
+        shares = (p.levels ?? []).filter { $0.count >= 3 && $0.allSatisfy { $0 >= 0 } && $0[1] + $0[2] > 0.02 }.map { l in
+            let all = l[2] / (l[1] + l[2])
+            return (clip: l[0], all: all, voice: l.count >= 5 && l[3] + l[4] > 0.02 ? l[4] / (l[3] + l[4]) : all)
+        }.sorted { $0.clip < $1.clip }
         if let l = p.loop, l.count == 4, l[1] > l[0], l[3] > l[2] { loop = (l[0], l[2], l[3]) } else { loop = nil }
     }
 
@@ -55,7 +63,7 @@ struct MixJoin {
         outA = j.outA + a; inB = j.inB + b
         map = j.map.map { .init(clip: $0.clip, second: true, at: $0.at + b) }
         mapA = j.mapA.map { (clip: $0.clip, at: $0.at + a) }; small = j.small
-        loop = j.loop.map { ($0.clip, $0.from + a, $0.to + a) }
+        loop = j.loop.map { ($0.clip, $0.from + a, $0.to + a) }; shares = j.shares
     }
 
     /// the first song's place when the clip is at `t`
@@ -76,6 +84,34 @@ struct MixJoin {
         let i = map.firstIndex { $0.clip > t } ?? map.count - 1, a = map[i - 1], b = map[i]
         return a.at + (b.at - a.at) * (t - a.clip) / max(0.0001, b.clip - a.clip)
     }
+    /// how much of the second song is heard when the clip is at `t`, 0 to 1. Not said by the server: slowly at first, half at `switchAt`, slowly at the end
+    func share(_ t: Double, voice: Bool = false) -> Double {
+        if t <= 0 { return 0 }
+        if t >= joinB { return 1 }
+        guard shares.count > 1, let f = shares.first, let l = shares.last else {
+            let u = t < switchAt ? 0.5 * t / switchAt : 0.5 + 0.5 * (t - switchAt) / max(0.001, joinB - switchAt)
+            return u * u * (3 - 2 * u)
+        }
+        func v(_ x: (clip: Double, all: Double, voice: Double)) -> Double { voice ? x.voice : x.all }
+        let i = shares.firstIndex { $0.clip > t }
+        if i == 0 { return v(f) * t / max(0.001, f.clip) }
+        guard let i else { return v(l) + (1 - v(l)) * (t - l.clip) / max(0.001, joinB - l.clip) }
+        let a = shares[i - 1], b = shares[i]
+        return v(a) + (v(b) - v(a)) * (t - a.clip) / max(0.0001, b.clip - a.clip)
+    }
+    /// the same for the colours: never quicker than a slow fade, even where the songs swap at once
+    func slowShare(_ t: Double) -> Double {
+        let w = min(2, t, joinB - t)
+        return w <= 0 ? share(t) : (-4...4).reduce(0) { $0 + share(t + w * Double($1) / 4) } / 9
+    }
+    /// and for the words: by the voices, and while both songs run both are always there to be read
+    func wordShare(_ t: Double) -> Double {
+        let least = 0.12 * max(0, min(1, (t - 0.8) / 1.2, (joinB - t) / 1.5))
+        return max(least, min(1 - least, share(t, voice: true)))
+    }
+    /// where each song's words are at `t`: the second is silent before its first point, the first stops or is gone after its last
+    func words(first t: Double) -> Double { first(mapA.count > 1 ? min(t, max(mapA[mapA.count - 1].clip, 0)) : t) }
+    func words(second t: Double) -> Double { second(map.count > 1 ? max(t, map[0].clip) : t) }
     /// where the clip and what follows it is when the second song is at `s` (after the join)
     func item(_ s: Double) -> Double { s - inB + joinB }
 }

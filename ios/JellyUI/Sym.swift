@@ -27,7 +27,7 @@ private let ours: [String: String] = [
     "photo.on.rectangle": "photos", "folder": "folder", "folder.fill": "folder", "book": "book", "book.fill": "book", "book.closed": "book",
     "play": "play", "play.fill": "play", "pause": "pause", "pause.fill": "pause", "stop.fill": "stop", "forward.fill": "forward",
     "backward.end.fill": "skipPrev", "forward.end.fill": "skipNext", "shuffle": "shuffle", "music.note": "music", "music.note.tv": "musicVideo",
-    "music.note.list": "playlist", "music.quarternote.3": "lyrics", "text.badge.plus": "queueAdd", "text.insert": "playNext",
+    "music.note.list": "playlist", "music.quarternote.3": "lyrics", "mix": "mix", "text.badge.plus": "queueAdd", "text.insert": "playNext",
     "dot.radiowaves.left.and.right": "radio", "speaker.wave.2.fill": "volume",
 ]
 

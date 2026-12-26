@@ -15,14 +15,16 @@ final class SongTime {
     let player: PlayerModel
     private var last = 0.0
     init(_ song: String?, _ player: PlayerModel) { self.song = song; self.player = player; last = player.now }
-    private var on: Bool { song == nil || player.current?.id == song }
-    var now: Double { if on { last = player.now }; return last }
+    private var shown: Bool { song == nil || player.current?.id == song }
+    /// (in a join both songs go on, whichever is the one on the screen)
+    private var on: Bool { shown || (player.blend.map { $0.a.id == song || $0.b.id == song } ?? false) }
+    var now: Double { if let t = player.blendPlace(song, 0) { last = t } else if shown { last = player.now }; return last }
     private var lastAhead: Double?
     /// the place the words are shown for: a moment ahead of what is heard
-    var ahead: Double { if on { lastAhead = player.ahead(Lyr.ahead) }; return lastAhead ?? last + Lyr.ahead }
+    var ahead: Double { if let t = player.blendPlace(song, Lyr.ahead) { lastAhead = t } else if shown { lastAhead = player.ahead(Lyr.ahead) }; return lastAhead ?? last + Lyr.ahead }
     /// two songs run into one another: the time can jump back without anyone skipping
     var mixing: Bool { on && player.mixing }
-    var loop: (from: Double, to: Double, on: Bool)? { on ? player.loop(Lyr.ahead) : nil }
+    var loop: (from: Double, to: Double, on: Bool)? { shown ? player.loop(Lyr.ahead) : nil }
     var isPlaying: Bool { on && player.isPlaying }
     /// (lines left behind keep their brightness: they are not dimmed as paused ones are)
     var dimmed: Bool { on && !player.isPlaying }
@@ -428,12 +430,22 @@ private struct Sung<Content: View>: View {
 
 /// The lyrics column's soft top and bottom: eased curves (no visible band where a straight ramp would end). `top`: the soft top is on.
 private struct LyricsFade: View {
-    let top: Bool
+    let top: Bool, upper: Bool, lower: Bool, glide: Double
     var body: some View {
         LinearGradient(gradient: Self.gradient, startPoint: .top, endPoint: .bottom)
             .overlay(alignment: .top) {
                 // off: the top fifth is filled in
                 GeometryReader { g in Color.black.frame(height: g.size.height * 0.21).opacity(top ? 0 : 1) }
+            }
+            .mask {
+                GeometryReader { g in
+                    let h = g.size.height
+                    VStack(spacing: 0) {
+                        LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: lower ? h * 0.05 : 0)
+                        Color.black
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: h * 0.1)
+                    }.frame(height: h * (upper ? 0.49 : (lower ? 0.5 : 1.1)))
+                }.animation(.timingCurve(0.5, 0, 0.2, 1, duration: glide), value: upper || lower)
             }
     }
 
@@ -519,6 +531,12 @@ struct LyricsView: View {
     var bottomInset: CGFloat = 200
     /// where the sung line rests, down the column (0.4; higher while the small queue covers the lower part)
     var anchor: CGFloat = 0.4
+    /// how long the lines take to a new resting place
+    var glide = 0.27
+    /// only the upper part shows (a join: the next song's lines are under it)
+    var upper = false
+    /// the column stands half its height lower (the next song's, in a join): its edges are soft there too
+    var lower = false
 
     @Environment(\.ink) private var ink
     @State private var clock = LyricsClock()
@@ -532,8 +550,8 @@ struct LyricsView: View {
     @State private var seekedAt = Date.distantPast // a seek (the bar let go, a line tapped, the lock screen) just landed
 
     // written out (not the memberwise one): the private state above would make that initializer private
-    init(lines: [LyricLine], player: PlayerModel, song: String? = nil, unseen: Bool = false, topInset: CGFloat = 40, bottomInset: CGFloat = 200, anchor: CGFloat = 0.4) {
-        self.anchor = anchor
+    init(lines: [LyricLine], player: PlayerModel, song: String? = nil, unseen: Bool = false, topInset: CGFloat = 40, bottomInset: CGFloat = 200, anchor: CGFloat = 0.4, glide: Double = 0.27, upper: Bool = false, lower: Bool = false) {
+        self.anchor = anchor; self.glide = glide; self.upper = upper; self.lower = lower
         self.lines = lines
         self.player = player
         _time = State(initialValue: SongTime(song, player))
@@ -645,7 +663,7 @@ struct LyricsView: View {
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in slide.at(y, own: browsing) }
             .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > 24 } action: { _, on in scrolled = on }
             .mask {
-                LyricsFade(top: past || byHand)
+                LyricsFade(top: (past || byHand) && !lower, upper: upper, lower: lower, glide: glide)
                     // with the first line's own blur (LyricRow); by hand at once, so no line runs over the title
                     .animation(byHand ? .easeOut(duration: 0.25) : (snap && clock.filled != first ? nil : (past ? LyricRow.blurIn : .easeOut(duration: 0.25))), value: past || byHand)
             }
@@ -676,7 +694,7 @@ struct LyricsView: View {
             // the small queue opened or closed: the sung line glides to its new resting place, with the queue's own curve
             .onChange(of: anchor) { _, a in
                 guard synced, clock.sidx >= 0 else { return }
-                withAnimation(.timingCurve(0.5, 0, 0.2, 1, duration: 0.27)) { proxy.scrollTo(clock.sidx, anchor: UnitPoint(x: 0.5, y: a)) }
+                withAnimation(.timingCurve(0.5, 0, 0.2, 1, duration: glide)) { proxy.scrollTo(clock.sidx, anchor: UnitPoint(x: 0.5, y: a)) }
             } // a seek (bar, lock screen, a line) re-syncs the lines at once
             // a seek (a row tap or the bar) while paused: the paused sung row is redrawn, as it is not on a timeline
             // only this tiny view reads the position (it changes twice a second): the column itself is not redrawn for it
