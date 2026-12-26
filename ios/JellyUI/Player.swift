@@ -74,17 +74,15 @@ final class PlayerModel {
     struct LoopFade: Equatable { let song: String, over: Double }
     private(set) var loopFade: LoopFade?
     @ObservationIgnored private var blends: Blend?
-    /// how much of what is heard (`d` seconds from now) is the second song's, 0 to 1
+    /// how the screen goes over in the join under way (nil: when its songs are sung isn't known)
+    @ObservationIgnored var course: (key: String, way: MixCourse)?
+    /// how much of the screen (`d` seconds from now) is the second song's, 0 to 1
     func blendShare(_ d: Double = 0) -> Double {
-        guard blend != nil, let r = riding else { return 1 }
+        guard let x = blend, let r = riding else { return 1 }
         let t = r.item.currentTime().seconds
-        return t.isFinite ? r.join.slowShare(t + d) : 0
-    }
-    /// how much of the lyrics shown are the second song's
-    func blendWords(_ a: [ClosedRange<Double>], _ b: [ClosedRange<Double>]) -> Double {
-        guard blend != nil, let r = riding else { return 1 }
-        let t = r.item.currentTime().seconds
-        return t.isFinite ? r.join.words(a, b, t) : 0
+        guard t.isFinite else { return 0 }
+        if let c = course, c.key == x.key { return c.way.at(t + d) }
+        return MixJoin.eased(r.join.slowShare(t + d))
     }
     /// the place in either song of the join under way, `d` seconds from now
     func blendPlace(_ song: String?, _ d: Double) -> Double? {
@@ -171,6 +169,7 @@ final class PlayerModel {
                 guard let self else { return }
                 let s = self.place(t.seconds)
                 self.mixTick()
+                if self.player.timeControlStatus == .playing, !self.isPlaying { self.checkSoon() }
                 // (a song that failed reads 0: the place it stopped at is kept for the retry)
                 if s.isFinite && self.seekTarget == nil && !self.holding && self.currentAV?.status != .failed { self.position = s }
                 self.sampleHeard()
@@ -404,10 +403,28 @@ final class PlayerModel {
         // a song still being fetched, or waiting out a dropped connection, shows Pause though the player itself is stopped:
         // the tap pauses it (it used to do nothing)
         let on = warming || holding || stalled || pendingStart != nil ? wantsPlay : player.timeControlStatus != .paused
+        DebugLog.log("player", "\(on ? "pause" : "play") pressed at \(Int(now)) s, shown as \(isPlaying ? "playing" : "still")")
         if on { pause() } else { play() }
+    }
+    @ObservationIgnored private var checkTask: Task<Void, Never>?
+    /// The button always shows what the player really does: looked at once more a moment after play or pause, and as the song moves.
+    private func checkShown() {
+        let real = player.timeControlStatus
+        guard real != .waitingToPlayAtSpecifiedRate, !warming, !holding, pendingStart == nil, (real == .playing) != isPlaying else { return }
+        DebugLog.log("player", "shown as \(isPlaying ? "playing" : "still") but wasn't: put right")
+        isPlaying = real == .playing
+        if isPlaying { stalled = false }
+        updateNowPlayingPosition()
+    }
+    private func checkSoon() {
+        checkTask?.cancel()
+        checkTask = Task { @MainActor [weak self] in
+            for _ in 0..<3 { try? await Task.sleep(for: .milliseconds(300)); guard !Task.isCancelled, let self else { return }; self.checkShown() }
+        }
     }
 
     func play() {
+        checkSoon()
         if atEnd { atEnd = false; seeks += 1 }
         wantsPlay = true
         interrupted = false
@@ -421,6 +438,7 @@ final class PlayerModel {
     }
 
     func pause() {
+        checkSoon()
         wantsPlay = false
         if warming { loading = false }
         endHold()
@@ -929,7 +947,7 @@ final class PlayerModel {
         // left both players sounding at once
         m.faded = true
         if let r = riding { r.fade(at: j.outA) } else { av.audioMix = mixOut }
-        m.prerolled = await m.player.preroll(atRate: 1)
+        m.readying = true; m.prerolled = await m.player.preroll(atRate: 1); m.readying = false
         DebugLog.log("mix", "ready: joins at \(Int(j.outA)) s\(clip.pathExtension == "m4a" ? ", small clip" : "")")
         mixMark = MixMark(id: a.id, from: min(j.first(j.span.from), j.lastA), to: j.lastA, tail: false)
     }
@@ -1016,6 +1034,7 @@ final class PlayerModel {
         guard seekTarget == nil, pendingStart == nil else { return }
         if left < 0.3 { DebugLog.log("mix", "too late"); dropMix(); return }
         guard player.timeControlStatus == .playing, player.rate == 1, realign == nil else { return }
+        if !m.prerolled { ready(m) }
         guard left < 3, m.prerolled, let clock = av.timebase else { return }
         m.armed = true
         let s = AVAudioSession.sharedInstance()
@@ -1091,7 +1110,7 @@ final class PlayerModel {
             if loopFade == nil, !r.shown, let a = current { loopFade = LoopFade(song: a.id, over: max(0.4, r.join.switchAt - t - 0.2)) }
         } else if loopFade != nil { loopFade = nil }
         if on, !mixing { mixing = true } else if !on, mixing { mixing = false }
-        if both, blend == nil { MixSweep.shared.k = MixJoin.eased(blends == nil ? 0 : riding?.join.slowShare(t) ?? 0); MixSweep.shared.words = 0; blend = blends } else if !both, blend != nil { blend = nil }
+        if both, blend == nil { MixSweep.shared.k = MixJoin.eased(blends == nil ? 0 : riding?.join.slowShare(t) ?? 0); blend = blends } else if !both, blend != nil { blend = nil }
         if !on, mixTail != nil { mixTail = nil }
     }
 
@@ -1114,8 +1133,26 @@ final class PlayerModel {
         if m.item.currentTime().seconds > 0.02, let av = currentAV, abs(m.off(av, spot(m.join.outA)) ?? 1) < 0.004 { m.loud(); ride(m); return }
         // it hadn't begun: it waits, and is set again once the song plays on
         m.unset()
-        Task { @MainActor in let ok = await m.player.preroll(atRate: 1); if self.mix === m { m.prerolled = ok } }
+        ready(m)
     }
+    /// The join's player gets its first sound in. (Paused and played on quickly, that could fail, and the join was left out.)
+    private func ready(_ m: Mix) {
+        guard !m.readying, !m.armed, m.item.status == .readyToPlay else { return }
+        m.readying = true
+        Task { @MainActor in
+            if m.item.currentTime().seconds > 0 { _ = await m.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) }
+            let ok = await m.player.preroll(atRate: 1)
+            m.readying = false
+            if self.mix === m, !m.armed { m.prerolled = ok }
+        }
+    }
+
+    #if DEBUG
+    /// what each player does, for the tests: the one that counts, and a join's that waits
+    var sounding: String {
+        String(format: "| %.0f %d", player.rate, player.timeControlStatus.rawValue) + (mix.map { String(format: " | mix %.0f %d at %.2f%@", $0.player.rate, $0.player.timeControlStatus.rawValue, $0.item.currentTime().seconds, $0.armed ? " armed" : "") } ?? "") + (riding == nil ? "" : " | riding")
+    }
+    #endif
 
     // MARK: kept across launches
 
