@@ -927,11 +927,13 @@ object PlayerModel {
     /** how the screen goes over in the join under way (null: when its songs are sung isn't known) */
     var course: Pair<Blend, MixCourse>? = null
     /** how much of the screen is the second song's, 0 to 1 */
-    fun blendShare(): Double {
+    fun blendShare(d: Double = 0.0): Double {
         val x = blend; if (cur?.join == null || x == null) return 1.0
-        val (j, t) = clipAt(0.0) ?: return if (cur?.shown == true) 1.0 else 0.0
+        val (j, t) = clipAt(d) ?: return if (cur?.shown == true) 1.0 else 0.0
         return course?.takeIf { it.first === x }?.second?.at(t) ?: MixJoin.eased(j.slowShare(t))
     }
+    /** the same for the cover and the name */
+    fun blendTurn(): Double { val x = blend; val c = course; if (x == null || cur?.join == null || c == null || c.first !== x) return blendShare(); val (_, t) = clipAt(0.0) ?: return blendShare(); return c.second.turn(t) }
     /** the place in either song of the join under way, `d` seconds from now */
     fun blendPlace(song: String?, d: Double): Double? {
         val x = blend ?: return null

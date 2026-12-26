@@ -133,11 +133,11 @@ private const val FINE = 0.0005f
 internal data class LyricColumn(val id: String, val song: String?, val lines: List<LyricLine>, val side: Int, val ink: Ink?)
 /** the columns up, and those fading out */
 private class Columns { var last = emptyList<LyricColumn>(); val leaving = androidx.compose.runtime.mutableStateListOf<LyricColumn>(); val quiet = mutableSetOf<String>() }
-/** Follows the join under way: how much of the screen is the second song's, looked at sixteen times a second (`moving`: at every frame, the cover goes by it). */
+/** Follows the join under way: how much of the screen is the second song's, looked at thirty times a second. */
 @Composable
-private fun mixShare(on: Boolean, moving: Boolean): androidx.compose.runtime.State<Float> {
+private fun mixShare(on: Boolean): androidx.compose.runtime.State<Float> {
     val k = remember { androidx.compose.runtime.mutableFloatStateOf(PlayerModel.blendShare().toFloat()) }
-    LaunchedEffect(on, moving) { if (on) while (true) { k.floatValue = PlayerModel.blendShare().toFloat(); MixSweep.k = k.floatValue; if (moving) androidx.compose.runtime.withFrameNanos { } else delay(60); Front.wait() } }
+    LaunchedEffect(on) { if (on) while (true) { k.floatValue = PlayerModel.blendShare().toFloat(); MixSweep.k = k.floatValue; MixSweep.turn = PlayerModel.blendTurn().toFloat(); delay(32); Front.wait() } }
     return k
 }
 /** Everything that moves on the full screen, in dp. Read while drawing, not while composing. */
@@ -193,18 +193,20 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
     /** the lyrics can be shown for this song (there are some, or they are on their way) */
     /** both songs' lyrics while one runs into the other (null: only one is up) */
     var duo by mutableStateOf<Triple<PlayerModel.Blend, List<LyricLine>, List<LyricLine>>?>(null); private set
-    /** a join between a song with lyrics and one without (`comes`: the second one has them): the cover and the name go from the one place to
-     *  the other as the songs go over, and the lyrics with them */
+    /** a join between a song with lyrics and one without (`comes`: the second one has them): the cover and the name glide from the one
+     *  place to the other half way through, together with the lyrics coming or going (`way`: how far) */
     class Cross(val blend: PlayerModel.Blend, val song: Item, val lines: List<LyricLine>, val comes: Boolean)
     private var crossing by mutableStateOf<Cross?>(null)
+    private var way by mutableStateOf(Animatable(0f))
+    private fun Cross.at() = if (comes) 1 - way.value else way.value
     val cross: Cross? get() = crossing?.takeIf { it.blend === PlayerModel.blend && on && plan.pinned == null }
     /** the cover's place in such a join (held by a finger, it is the finger's) */
-    private fun crossed(): Float? = if (carrying) null else cross?.let { c -> val k = MixJoin.eased(MixSweep.k.toDouble()).toFloat(); if (c.comes) 1 - k else k }
+    private fun crossed(): Float? = if (carrying) null else cross?.at()
     /** what is left of the way when the join is over, or cut short */
     private var rest by mutableStateOf(Animatable(0f))
     fun pairUp(x: PlayerModel.Blend?) {
         if (crossing != null && crossing?.blend !== x) {
-            val c = crossing!!; val k = MixJoin.eased(MixSweep.k.toDouble()).toFloat(); val at = if (c.comes) 1 - k else k
+            val at = crossing!!.at()
             crossing = null
             if (on && !carrying && plan.pinned == null) { val left = Animatable(at - v.value); rest = left; scope.launch { left.animateTo(0f, springy(0.45f, 0.88f, FINE)) } }
         }
@@ -213,8 +215,14 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
             /** its lines, none if it is known to have none; null: not known */
             fun all(s: Item): List<LyricLine>? = (LyricsMemo[s.id] ?: LyricsStore.savedLines(s))?.takeIf { it.isNotEmpty() || !PlayerModel.isNewToServer(s.id) } ?: if (LyricsKnown.none(s)) emptyList() else null
             val l = all(y.a); val m = all(y.b)
-            PlayerModel.course = y to y.join.course(MixJoin.sung(l.orEmpty()), MixJoin.sung(m.orEmpty()))
-            if (l != null && m != null && l.isEmpty() != m.isEmpty()) crossing = Cross(y, if (l.isEmpty()) y.b else y.a, l.ifEmpty { m }, l.isEmpty())
+            val one = l != null && m != null && l.isEmpty() != m.isEmpty() // (only one of them has lyrics)
+            PlayerModel.course = y to y.join.course(MixJoin.sung(l.orEmpty()), MixJoin.sung(m.orEmpty()), if (one) 0.5 else 2.5)
+            if (one && crossing?.blend !== y) {
+                val w = Animatable(if (PlayerModel.blendShare() > 0.5) 1f else 0f); way = w
+                // (a little ahead of the middle: the glide is half way there as the songs are)
+                scope.launch { while (PlayerModel.blend === y && PlayerModel.blendShare(0.15) <= 0.5) delay(40); if (PlayerModel.blend === y) w.animateTo(1f, springy(0.45f, 0.88f, FINE)) }
+            }
+            if (one) crossing = Cross(y, if (l.isEmpty()) y.b else y.a, l!!.ifEmpty { m!! }, l.isEmpty())
         }
         fun known(s: Item) = (LyricsMemo[s.id] ?: LyricsStore.savedLines(s))?.takeIf { l -> l.any { it.t != null } }?.also { LyricsMemo[s.id] = it }
         duo = x?.takeIf { it.a.id != it.b.id }?.let { b ->
@@ -439,7 +447,7 @@ fun NowPlaying() = BoxWithConstraints(Modifier.fillMaxSize()) {
     LaunchedEffect(it?.id, Net.online) { if (it != null && it.id != st.cur?.id) st.change(it); st.loadSong(it); if (it != null) st.cur = it }
     LaunchedEffect(it == null) { if (it == null) st.close() }
     val blend = PlayerModel.blend
-    remember(blend) { st.pairUp(blend); if (blend != null) { MixSweep.k = PlayerModel.blendShare().toFloat() } }
+    remember(blend) { st.pairUp(blend); if (blend != null) { MixSweep.k = PlayerModel.blendShare().toFloat(); MixSweep.turn = PlayerModel.blendTurn().toFloat() } }
     LaunchedEffect(Unit) { LyricsChanged.flow.collect { id -> launch { st.renew(id) } } }
     // the lyrics on or off, by the button or because the next song has none: the cover glides between its places, the rest fades
     LaunchedEffect(showLyrics) { st.follow(showLyrics) }
@@ -715,7 +723,7 @@ private fun ArtStage(st: FullState, song: Item, showLyrics: Boolean) {
             // in a join: the second song's comes up over the first's, by how much of it is heard
             PlayerModel.blend?.takeIf { it.a.id != it.b.id }?.let { b ->
                 Pic_(Pic.square(b.a, 700), Modifier.fillMaxSize(), 0.dp, low = Pic.square(b.a, 160))
-                Pic_(Pic.square(b.b, 700), Modifier.fillMaxSize().graphicsLayer { alpha = MixSweep.k }, 0.dp, low = Pic.square(b.b, 160))
+                Pic_(Pic.square(b.b, 700), Modifier.fillMaxSize().graphicsLayer { alpha = MixSweep.turn }, 0.dp, low = Pic.square(b.b, 160))
             }
         }
     }
@@ -758,7 +766,7 @@ private fun Title(text: String, style: TextStyle, modifier: Modifier = Modifier,
 private fun EdgeFades(st: FullState) {
     val a = animateFloatAsState(if (PlayerModel.isPlaying) 1f else 0.4f, tween(700, easing = EaseInOut), label = "edges")
     // (in a join: from one song's colours to the next one's)
-    val blend = PlayerModel.blend; val mix = mixShare(blend != null, st.cross != null)
+    val blend = PlayerModel.blend; val mix = mixShare(blend != null)
     val pair = remember(blend) { blend?.let { x -> Pic.square(x.a, 160)?.let(CoverInk::cached)?.let { a -> Pic.square(x.b, 160)?.let(CoverInk::cached)?.let { a to it } } } }
     Box(Modifier.fillMaxSize().drawBehind {
         val was = st.look; val x = pair

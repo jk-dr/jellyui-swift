@@ -117,11 +117,11 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
     }
     /** How the screen goes over from the first song to the second, all of it together: lyrics, name, cover and background. By how much is
      *  heard of each while both are sung; it stays with the first while only that one is sung (a pause of up to three seconds is part of it),
-     *  and goes to the second when the first is done, or a bar of it goes round. It never turns back, takes at least two and a half seconds
+     *  and goes to the second when the first is done, or a bar of it goes round. It never turns back, takes at least `over` seconds
      *  (a scratch is over sooner), and is complete when the join is. `a`, `b`: when each is sung (`a` empty: not known). */
-    fun course(a: List<ClosedFloatingPointRange<Double>>, b: List<ClosedFloatingPointRange<Double>>): MixCourse {
+    fun course(a: List<ClosedFloatingPointRange<Double>>, b: List<ClosedFloatingPointRange<Double>>, over: Double = 2.5): MixCourse {
         val from = min(heardFrom, loop?.clip ?: Double.MAX_VALUE); val to = max(heardTo, from + 0.1); val step = 0.05; val n = kotlin.math.ceil((to - from) / step).toInt()
-        val w = max(1, (min(if (quick && loop == null) 0.6 else 2.5, (to - from) / 2) / step).toInt()); val ahead = (3 / step).toInt()
+        val w = max(1, (min(if (quick && loop == null) 0.6 else over, (to - from) / 2) / step).toInt()); val ahead = (3 / step).toInt()
         fun t(i: Int) = from + i * step
         val ones = DoubleArray(n + 1) { glow(a, false, t(it)) }; val twos = DoubleArray(n + 1) { glow(b, true, t(it)) }
         var far = 0.0
@@ -513,5 +513,9 @@ class JoinerChain(private val joiner: Joiner) : androidx.media3.exoplayer.audio.
 
 /** How much of the screen is the second song's as the clip plays, 0 to 1. */
 class MixCourse(private val from: Double, private val step: Double, private val v: DoubleArray) {
+    /** the moment the lyrics are half way over */
+    val middle = from + step * max(0, v.indexOfFirst { it >= 0.5 })
+    /** the cover and the name: they change over in half a second, around that moment */
+    fun turn(t: Double) = ((t - middle) / 0.5 + 0.5).coerceIn(0.0, 1.0)
     fun at(t: Double): Double { val x = (t - from) / step; if (x <= 0) return 0.0; val i = x.toInt(); return if (i + 1 < v.size) v[i] + (v[i + 1] - v[i]) * (x - i) else 1.0 }
 }

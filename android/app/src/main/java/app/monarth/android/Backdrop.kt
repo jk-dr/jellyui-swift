@@ -164,8 +164,10 @@ fun BackdropView(cover: String?, playing: Boolean, modifier: Modifier = Modifier
 /** In a join the lyrics, the name, the cover and the background go over to the second song's together: how far, 0 to 1. */
 object MixSweep {
     var k by androidx.compose.runtime.mutableFloatStateOf(0f)
+    /** the same for the cover and the name, which change over quickly as the lyrics are half way */
+    var turn by androidx.compose.runtime.mutableFloatStateOf(0f)
     /** how bright a song's name is: it fades over the same time as the cover, the old one a little ahead of the new one, so they can be read */
-    fun text(new: Boolean) = (if (new) (k - 0.35f) / 0.65f else (0.65f - k) / 0.65f).coerceIn(0f, 1f)
+    fun text(new: Boolean) = (if (new) (turn - 0.35f) / 0.65f else (0.65f - turn) / 0.65f).coerceIn(0f, 1f)
 }
 
 @RequiresApi(33)
