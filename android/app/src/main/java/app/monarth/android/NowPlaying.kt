@@ -83,6 +83,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -776,7 +777,13 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier) {
     val soFar by remember { derivedStateOf { timeText(drag?.let { it * len.value } ?: if (len.value > 0) min(now.doubleValue, len.value) else now.doubleValue) } }
     val thumb = animateFloatAsState(if (drag != null) 1.25f else 1f, tween(120), label = "thumb")
     val digits = TextStyle(color = ink().color(), fontSize = 11.sp, fontFeatureSettings = "tnum")
-    // while two songs run into one another: its name over the bar, a light running through both
+    // the part of the bar where the songs run into one another is a little brighter, with a soft light running through it
+    val glow = animateFloatAsState(if (PlayerModel.mixMark?.id == PlayerModel.current?.id && PlayerModel.mixMark != null) 1f else 0f, tween(600), label = "glow")
+    val beam = remember { mutableStateOf(-1f) }
+    LaunchedEffect(PlayerModel.mixMark, playing) { // (twenty steps a second are plenty for so small a light, which is there for most of a song)
+        if (playing && PlayerModel.mixMark != null) while (true) { beam.value = (android.os.SystemClock.uptimeMillis() % 2200) / 2200f; delay(50) } else beam.value = -1f
+    }
+    // while two songs run into one another: its name over the bar
     val mix = animateFloatAsState(if (PlayerModel.mixing) 1f else 0f, tween(600), label = "mix")
     val light = remember { mutableStateOf(0f) }
     LaunchedEffect(PlayerModel.mixing) { while (PlayerModel.mixing) androidx.compose.runtime.withFrameNanos { light.value = (it % 1_900_000_000L) / 1.9e9f * 1.8f - 0.4f } }
@@ -784,7 +791,7 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier) {
         if (mix.value > 0) Box(Modifier.fillMaxWidth().height(0.dp).wrapContentHeight(Alignment.Top, unbounded = true), Alignment.TopCenter) {
             Txt("Mixing", q(13, ink().color()), Modifier.offset(y = (-18).dp).graphicsLayer { alpha = mix.value }.background(ink().color(0.16), CircleShape).padding(horizontal = 12.dp, vertical = 5.dp).shimmer({ mix.value }, { light.value }).heavy(0.9f))
         }
-        Box(Modifier.fillMaxWidth().height(40.dp).shimmer({ mix.value }, { light.value }).padding(horizontal = 6.dp)
+        Box(Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 6.dp)
             .semantics { contentDescription = "Song position"; progressBarRangeInfo = ProgressBarRangeInfo(f(), 0f..1f); setProgress { v -> if (len.value > 0) { PlayerModel.seek(v.coerceIn(0f, 1f) * len.value); true } else false } }
             .pointerInput(Unit) {
                 awaitEachGesture {
@@ -806,7 +813,17 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier) {
             }.drawBehind {
                 val h = 6.dp.toPx(); val y = (size.height - h) / 2; val r = CornerRadius(h / 2); val x = size.width * f(); val i = ink()
                 drawRoundRect(i.color(0.3), Offset(0f, y), Size(size.width, h), r)
-                if (x > 0) drawRoundRect(i.color(), Offset(0f, y), Size(x, h), CornerRadius(min(h, x) / 2, h / 2))
+                val m = PlayerModel.mixMark?.takeIf { it.id == PlayerModel.current?.id && len.value > 0 }
+                fun fill(a: Float, from: Float, to: Float) { if (x > 0 && to > from) clipRect(from, 0f, to, size.height) { drawRoundRect(i.color(a.toDouble()), Offset(0f, y), Size(x, h), CornerRadius(min(h, x) / 2, h / 2)) } }
+                if (m == null) fill(1f, 0f, size.width) else {
+                    val a = size.width * (m.from / len.value).coerceIn(0.0, 1.0).toFloat(); val b = size.width * (m.to / len.value).coerceIn(0.0, 1.0).toFloat()
+                    val l = max(12.dp.toPx(), b - a); val s = ((a + b - l) / 2).coerceIn(0f, max(0f, size.width - l)); val g = glow.value
+                    // (what has been played is lighter there, so the light shows on it too)
+                    fill(1f, 0f, s); fill(1f - 0.45f * g, s, s + l); fill(1f, s + l, size.width)
+                    drawRoundRect(i.color(0.22 * g), Offset(s, y), Size(l, h), r)
+                    if (beam.value >= 0) { val w = max(14.dp.toPx(), l * 0.6f); val at = s - w + (l + 1.8f * w) * beam.value
+                        drawRoundRect(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(i.color(0.0), i.color(0.8 * g), i.color(0.0)), at, at + w), Offset(s, y), Size(l, h), r) }
+                }
                 drawCircle(i.solid, kotlin.math.round(7.dp.toPx()) * thumb.value, Offset(kotlin.math.round(x), size.height / 2)) // (whole pixels, or its edges seem to pulse)
             })
         Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp).layout { m, c -> val p = m.measure(c); val up = 6.dp.roundToPx(); layout(p.width, p.height - up) { p.place(0, -up) } }) {

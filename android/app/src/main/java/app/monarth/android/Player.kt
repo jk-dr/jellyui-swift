@@ -883,6 +883,8 @@ object PlayerModel {
     private var staleSong: String? = null
     /** two songs are running into one another right now (the full screen says so) */
     var mixing by mutableStateOf(false); private set
+    /** where the song on the screen runs into the next one (or, just after, where it came out of the one before) */
+    var mixMark by mutableStateOf<MixMark?>(null); private set
 
     /** neighbouring tracks of an album, in its order: they stay as they were made */
     private fun albumOrder(a: Item, b: Item): Boolean {
@@ -898,6 +900,7 @@ object PlayerModel {
         if (c != null && !c.shown) return // one is under way: it plays on
         val a = current; val b = next
         val pair = if (Settings.crossfade && Mixes.supported && repeatMode != "one" && a != null && b != null && a.id != b.id && c != null && !broke && !onTv && !isOnline(a) && !isOnline(b) && !albumOrder(a, b)) "${a.id}|${b.id}" else null
+        if (pair == null && mixMark?.tail == false) mixMark = null
         if (pair == mixPair) return
         dropMix()
         mixPair = pair
@@ -945,6 +948,7 @@ object PlayerModel {
         }
         cutKey = c.key; prepared = t; joiner.armed = true
         DebugLog.log("mix", "ready: joins at ${join.outA.toInt()} s")
+        mixMark = MixMark(a.id, join.outA, join.outA + join.switchAt, false)
         // the server takes a while over a pair it hasn't joined before: the one after this is asked for already
         val after = queue.getOrNull(index + 2)
         if (after == null || isOnline(after) || after.id == b.id || albumOrder(b, after)) return
@@ -956,7 +960,7 @@ object PlayerModel {
     }
 
     private fun dropMix() {
-        mixJob?.cancel(); mixJob = null; mixPair = null
+        mixJob?.cancel(); mixJob = null; mixPair = null; mixMark = null
         val k = cutKey ?: return
         joiner.armed = false; cutKey = null
         if (prepared?.join != null) dropPrepared()
@@ -975,7 +979,7 @@ object PlayerModel {
         opened = exo.playbackState == Player.STATE_READY
         prune()
         mixing = true
-        App.main { while (cur === p && exo.currentPosition / 1000.0 < p.join!!.joinB - JoinedSound.START) delay(250); if (cur === p || cur?.join == null) mixing = false }
+        App.main { while (cur === p && exo.currentPosition / 1000.0 < p.join!!.joinB - JoinedSound.START) delay(250); if (cur === p || cur?.join == null) { mixing = false; if (mixMark?.tail == true) mixMark = null } }
         App.main {
             while (cur === p && !p.shown) {
                 val left = p.join!!.switchAt - JoinedSound.START - exo.currentPosition / 1000.0
@@ -992,6 +996,7 @@ object PlayerModel {
         heard = minOf(heardDur, heard + restHeard); restHeard = 0.0 // left through a join: its end counts as heard
         if (next?.id != p.it.id) queue = queue.take(index + 1) + p.it + queue.drop(index + 1) // (the queue was changed during the join: it plays on)
         takeOn(p, p.it)
+        p.join?.let { mixMark = MixMark(p.it.id, it.second(it.switchAt), it.inB, true) }
     }
 
     /** The song ended and the next one, waiting behind it, is already playing with no gap: it is taken on as the current song.

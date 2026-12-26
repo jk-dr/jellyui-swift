@@ -6,7 +6,6 @@
 joins() { grep -c "mix. joined" "$LOG" || true; }
 wait_joins() { for _ in $(seq "${2:-60}"); do [ "$(joins)" -lt "$1" ] || return 0; sleep 0.5; done; grep "mix\." "$LOG" | tail -20; fail "join $1 did not come"; }
 command -v ffmpeg >/dev/null || { sudo apt-get update -q; sudo apt-get install -yq --no-install-recommends ffmpeg; } >/dev/null 2>&1 || fail "no ffmpeg to compare with"
-command -v ffmpeg >/dev/null || { sudo apt-get update -q; sudo apt-get install -yq --no-install-recommends ffmpeg; } >/dev/null 2>&1 || fail "no ffmpeg to compare with"
 fresh
 launch play -e songs "$(songs 4 9 3)" -e seek 13 -e tap 1
 wait_said Playing "^$(song 9) " 60

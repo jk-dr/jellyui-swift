@@ -33,6 +33,9 @@ import kotlin.math.roundToLong
 
 /** How two songs join, worked out by the server (GET /Monarth/Mix/{A}/{B}): a ready-made clip that begins as the first song and ends
  *  as the second. Its first second is the first song's own sound, its last second the second song's. */
+/** The part of a song that plays while it runs into its neighbour (seconds of the song): marked on the progress bar. */
+data class MixMark(val id: String, val from: Double, val to: Double, val tail: Boolean)
+
 class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Double, val outA: Double, val joinB: Double, val inB: Double, val switchAt: Double,
     points: List<Pair<Double, Double>>, val sizeA: Long, val sizeB: Long) {
     /** clip seconds to the second song's seconds */
