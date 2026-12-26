@@ -461,7 +461,14 @@ object PlayerModel {
         val s = maxOf(0.0, to)
         sampleHeard()
         heardT = -1.0 // the next sample starts counting again from wherever the seek lands
-        dropMix(); needPrep() // (asked for again from the new place)
+        val mark = mixMark
+        dropMix(); needPrep() // (made ready again from the new place)
+        move(s)
+        // it is still coming: its place on the bar stays (it went for as long as the join took to be ready again)
+        if (mark != null && mark.id == current?.id && s < mark.from - 2) mixMark = mark
+    }
+
+    private fun move(s: Double) {
         if (cur?.join != null && !broke) {
             // out of the join: the song on the screen goes on from its own file
             seekStarts++; seeks++
@@ -918,38 +925,27 @@ object PlayerModel {
         val pair = if (Settings.crossfade && Mixes.supported && repeatMode != "one" && a != null && b != null && a.id != b.id && c != null && !broke && !onTv && !isOnline(a) && !isOnline(b) && !albumOrder(a, b)) "${a.id}|${b.id}" else null
         if (pair == null) mixMark = null
         if (pair == mixPair) return
+        val mark = mixMark
         dropMix()
         mixPair = pair
-        if (pair != null) mixJob = App.main { findMix(a!!, b!!, pair) }
+        if (pair != null && mark?.id == a?.id && found.any { it.pair == pair }) mixMark = mark
+        if (pair != null) mixJob = App.main { findMix(a!!, b!!, pair); if (mixPair == pair && prepared?.join == null) mixMark = null } // (none after all)
     }
+
+    /** joins already worked out, the last few: going back in a song, or to the one before, has its join again at once */
+    private class FoundMix(val pair: String, val join: MixJoin, val clip: File, val a: Long, val b: Long)
+    private var found: List<FoundMix> = emptyList()
+    private fun savedSize(id: String) = SongCache.cached(id)?.length() ?: -1L
 
     private suspend fun findMix(a: Item, b: Item, pair: String) {
         staleSong?.let { if (it != a.id) { staleSong = null; SongCache.renew(it) } }
         suspend fun wait(s: Double): Boolean { delay((s * 1000).toLong()); return mixPair == pair }
-        while (now < 5 || !isPlaying) if (!wait(1.0)) return
-        var join: MixJoin? = null
-        while (join == null) {
-            val (j, again) = Mixes.ask(a.id, b.id)
-            if (mixPair != pair) return
-            if (j == null && (again == 0.0 || duration - now <= 30 || !wait(again))) return
-            join = j
-        }
-        val clip = if (join.outA - now > 6) Mixes.file(join) else null
-        if (clip == null || mixPair != pair) return
-        while (SongCache.cached(b.id) == null) if (join.outA - now <= 6 || !wait(2.0)) return
-        // the join was made from these very files
-        // (or from the same sound in another file)
-        suspend fun same(f: File?, at: Double, place: Double) = f != null && withContext(Dispatchers.IO) { sameSound(clip, at, f, place) }
-        val other = SongCache.cached(b.id)?.length() != join.sizeB
-        if (other && !same(SongCache.cached(b.id), join.joinB + 0.2, join.inB + 0.2)) {
-            DebugLog.log("mix", "the next song's saved copy is another file")
-            if (!SongCache.renew(b.id)) return
-            while (SongCache.cached(b.id)?.length() != join.sizeB) if (join.outA - now <= 6 || !wait(1.0)) return
-        }
+        val known = found.lastOrNull { it.pair == pair && it.b >= 0 && it.a == savedSize(a.id) && it.b == savedSize(b.id) && it.clip.exists() }
+        val (join, clip) = known?.let { it.join to it.clip } ?: askMix(a, b, pair) ?: return
+        if (known == null) found = found.filter { it.pair != pair }.takeLast(7) + FoundMix(pair, join, clip, savedSize(a.id), savedSize(b.id))
         val file = SongCache.cached(b.id) ?: return
-        SongCache.cached(a.id)?.let { if (it.length() != join.sizeA && !same(it, 0.4, join.outA + 0.4)) { DebugLog.log("mix", "this song's saved copy is another file"); staleSong = a.id; return } }
         if (mixPair != pair) return
-        while (seekTarget != null || pendingStart != null || !opened) if (!wait(0.5)) return
+        while (seekTarget != null || pendingStart != null || !opened) if (!wait(0.1)) return
         val c = cur ?: return; val p = exo as? ExoPlayer ?: return
         // (a stream that was skipped in no longer knows its place exactly; the sound output is only carried on by sound of the same kind)
         if (realign != null || c.join != null && join.outA < c.join.inB + 1 || p.audioFormat?.let { it.sampleRate == join.rate && it.channelCount == 2 } != true || join.outA - now <= 4) return
@@ -973,6 +969,33 @@ object PlayerModel {
             if (j != null) { Mixes.file(j); return }
             if (again == 0.0 || !wait(again)) return
         }
+    }
+
+    /** The join of a pair from the server, when its sound is that of the two saved songs, and its clip. */
+    private suspend fun askMix(a: Item, b: Item, pair: String): Pair<MixJoin, File>? {
+        suspend fun wait(s: Double): Boolean { delay((s * 1000).toLong()); return mixPair == pair }
+        while (now < 5 || !isPlaying) if (!wait(1.0)) return null
+        var join: MixJoin? = null
+        while (join == null) {
+            val (j, again) = Mixes.ask(a.id, b.id)
+            if (mixPair != pair) return null
+            if (j == null && (again == 0.0 || duration - now <= 30 || !wait(again))) return null
+            join = j
+        }
+        val clip = if (join.outA - now > 6) Mixes.file(join) else null
+        if (clip == null || mixPair != pair) return null
+        while (SongCache.cached(b.id) == null) if (join.outA - now <= 6 || !wait(2.0)) return null
+        // the join was made from these very files
+        // (or from the same sound in another file)
+        suspend fun same(f: File?, at: Double, place: Double) = f != null && withContext(Dispatchers.IO) { sameSound(clip, at, f, place) }
+        val other = SongCache.cached(b.id)?.length() != join.sizeB
+        if (other && !same(SongCache.cached(b.id), join.joinB + 0.2, join.inB + 0.2)) {
+            DebugLog.log("mix", "the next song's saved copy is another file")
+            if (!SongCache.renew(b.id)) return null
+            while (SongCache.cached(b.id)?.length() != join.sizeB) if (join.outA - now <= 6 || !wait(1.0)) return null
+        }
+        SongCache.cached(a.id)?.let { if (it.length() != join.sizeA && !same(it, 0.4, join.outA + 0.4)) { DebugLog.log("mix", "this song's saved copy is another file"); staleSong = a.id; return null } }
+        return if (mixPair == pair) join to clip else null
     }
 
     private fun dropMix() {

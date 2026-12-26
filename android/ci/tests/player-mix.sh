@@ -24,8 +24,16 @@ key MEDIA_PAUSE; sleep 3
 key MEDIA_PLAY
 wait_said Playing "^$(song 3) " 20
 adb shell am force-stop "$PKG"
+# back to the start of the song while its join waits: the join is ready again at once, and comes
+ready() { grep -c "mix. ready" "$LOG" || true; }
+r=$(ready)
 launch play -e songs "$(songs 1 7 8)" -e seek 12
-wait_joins $((n + 2))
+for _ in $(seq 60); do [ "$(ready)" -gt "$r" ] && break; sleep 0.5; done
+r=$(ready); [ "$(joins)" = $((n + 1)) ] || fail "the join came before the song was sent back"
+key MEDIA_PREVIOUS
+for _ in $(seq 8); do [ "$(ready)" -gt "$r" ] && break; sleep 0.5; done
+[ "$(ready)" -gt "$r" ] || { grep "mix. " "$LOG" | tail -8; fail "the join was not ready again after going back"; }
+wait_joins $((n + 2)) 90
 key MEDIA_NEXT
 wait_said Playing "^$(song 7) 0 " 10
 # on mobile data the small copy of the clip is used, and is found in both songs
