@@ -63,11 +63,11 @@ struct MixJoin {
     }
     /// How the screen goes over from the first song to the second, all of it together: lyrics, name, cover and background. By how much is
     /// heard of each while both are sung; it stays with the first while only that one is sung (a pause of up to three seconds is part of
-    /// it), and goes to the second when the first is done, or a bar of it goes round. It never turns back, takes at least two and a half
+    /// it), and goes to the second when the first is done, or a bar of it goes round. It never turns back, takes at least `over`
     /// seconds (a scratch is over sooner), and is complete when the join is. `a`, `b`: when each is sung (`a` empty: not known).
-    func course(_ a: [ClosedRange<Double>], _ b: [ClosedRange<Double>]) -> MixCourse {
+    func course(_ a: [ClosedRange<Double>], _ b: [ClosedRange<Double>], over: Double = 2.5) -> MixCourse {
         let from = min(heard.from, loop?.clip ?? .infinity), to = max(heard.to, from + 0.1), step = 0.05, n = Int(((to - from) / step).rounded(.up))
-        let w = max(1, Int(min(quick && loop == nil ? 0.6 : 2.5, (to - from) / 2) / step)), ahead = Int(3 / step)
+        let w = max(1, Int(min(quick && loop == nil ? 0.6 : over, (to - from) / 2) / step)), ahead = Int(3 / step)
         let ts = (0...n).map { from + Double($0) * step }
         let ones = ts.map { glow(a, second: false, $0) }, twos = ts.map { glow(b, second: true, $0) }
         var far = 0.0
@@ -182,6 +182,10 @@ struct MixJoin {
 /// How much of the screen is the second song's as the clip plays, 0 to 1.
 struct MixCourse {
     let from: Double, step: Double, v: [Double]
+    /// the moment the lyrics are half way over
+    var middle: Double { from + step * Double(v.firstIndex { $0 >= 0.5 } ?? 0) }
+    /// the cover and the name: they change over in half a second, around that moment
+    func turn(_ t: Double) -> Double { min(1, max(0, (t - middle) / 0.5 + 0.5)) }
     func at(_ t: Double) -> Double {
         let x = (t - from) / step
         if x <= 0 { return 0 }
