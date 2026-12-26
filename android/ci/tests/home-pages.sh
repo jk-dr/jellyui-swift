@@ -12,7 +12,7 @@ shot home-later
 swipe 540 1700 540 700 600
 sleep 2
 shot home-scrolled
-scroll_to Action
+swipe 540 1700 540 700 600; sleep 2       # the genres are the last row: at the very end
 tap_text Action
 sleep 0.2
 shot genre-opening
