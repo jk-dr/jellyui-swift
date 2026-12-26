@@ -104,7 +104,7 @@ object Mixes {
 
     suspend fun ask(a: String, b: String): Pair<MixJoin?, Double> = try {
         MixJoin.read(String(Api.request("/Monarth/Mix/$a/$b", quiet = true, keep = false)))
-    } catch (e: CancellationException) { throw e } catch (e: ApiError) { if (e.status == 404) supported = false; null to 0.0 } catch (e: Exception) { null to 0.0 }
+    } catch (e: CancellationException) { throw e } catch (e: ApiError) { if (e.status == 404) { supported = false; null to 0.0 } else null to 10.0 } catch (e: java.io.IOException) { null to 10.0 } catch (e: Exception) { null to 0.0 } // (no answer: asked again)
 
     /** The clip on the phone. A key never changes what it stands for, so a clip is fetched once; the last 100 are kept. */
     suspend fun file(j: MixJoin): File? = withContext(Dispatchers.IO) {

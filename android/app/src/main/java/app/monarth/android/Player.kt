@@ -894,6 +894,7 @@ object PlayerModel {
     // MARK: songs that run into one another (Crossfade.kt)
 
     private var mixJob: Job? = null
+    private var aheadJob: Job? = null
     /** the pair of songs looked at (also one that has no join) */
     private var mixPair: String? = null
     /** the playing song ends early, at its join: its key in the player */
@@ -930,6 +931,7 @@ object PlayerModel {
         mixPair = pair
         if (pair != null && mark?.id == a?.id && found.any { it.pair == pair }) mixMark = mark
         if (pair != null) mixJob = App.main { findMix(a!!, b!!, pair); if (mixPair == pair && prepared?.join == null) mixMark = null } // (none after all)
+        if (pair != null) aheadJob = App.main { mixAhead(b!!, pair) }
     }
 
     /** joins already worked out, the last few: going back in a song, or to the one before, has its join again at once */
@@ -961,13 +963,21 @@ object PlayerModel {
         cutKey = c.key; prepared = t; joiner.armed = true
         DebugLog.log("mix", "ready: joins at ${join.outA.toInt()} s${if (clip.extension == "m4a") ", small clip" else ""}")
         mixMark = MixMark(a.id, join.outA, join.lastA, false)
-        // the server takes a while over a pair it hasn't joined before: the one after this is asked for already
-        val after = queue.getOrNull(index + 2)
-        if (after == null || isOnline(after) || after.id == b.id || albumOrder(b, after)) return
-        repeat(8) {
-            val (j, again) = Mixes.ask(b.id, after.id)
+    }
+
+    /** The server takes a while over a pair it hasn't joined before: the pair after this one is asked for from the start, not once this
+     *  one is ready (a pair that took the whole song then made the next one late too, and so on for good). */
+    private suspend fun mixAhead(b: Item, pair: String) {
+        suspend fun wait(s: Double): Boolean { delay((s * 1000).toLong()); return mixPair == pair }
+        // (just before this pair is: the server takes the newest question first)
+        while (now < 3.5 || !isPlaying) if (!wait(1.0)) return
+        val c = queue.getOrNull(index + 2)
+        if (c == null || isOnline(c) || c.id == b.id || albumOrder(b, c)) return
+        repeat(60) {
+            val (j, again) = Mixes.ask(b.id, c.id)
+            if (mixPair != pair) return
             if (j != null) { Mixes.file(j); return }
-            if (again == 0.0 || !wait(again)) return
+            if (again == 0.0 || !wait(maxOf(9.0, again))) return
         }
     }
 
@@ -979,7 +989,7 @@ object PlayerModel {
         while (join == null) {
             val (j, again) = Mixes.ask(a.id, b.id)
             if (mixPair != pair) return null
-            if (j == null && (again == 0.0 || duration - now <= 30 || !wait(again))) return null
+            if (j == null && (again == 0.0 || duration - now <= 30 || !wait(minOf(20.0, again)))) return null
             join = j
         }
         val clip = if (join.outA - now > 6) Mixes.file(join) else null
@@ -999,7 +1009,7 @@ object PlayerModel {
     }
 
     private fun dropMix() {
-        mixJob?.cancel(); mixJob = null; mixPair = null; mixMark = null
+        mixJob?.cancel(); mixJob = null; aheadJob?.cancel(); aheadJob = null; mixPair = null; mixMark = null
         val k = cutKey ?: return
         joiner.armed = false; cutKey = null
         if (prepared?.join != null) dropPrepared()
@@ -1010,7 +1020,7 @@ object PlayerModel {
     /** What plays has gone over to the join. The song before is still the one on the screen, until the join says otherwise. */
     private fun ride(p: Track) {
         restHeard = maxOf(0.0, heardDur - maxOf(0.0, heardT))
-        mixJob?.cancel(); mixJob = null; mixPair = null; cutKey = null
+        mixJob?.cancel(); mixJob = null; aheadJob?.cancel(); aheadJob = null; mixPair = null; cutKey = null
         prepared = null; cur = p
         broke = false; pendingStart = null; seekTarget = null; seekToken++; realign = null
         clock.reset()

@@ -36,6 +36,7 @@ SWITCHES = {
     "imageLatency": 0,     # ms added to every picture
     "slowFind": 0,         # seconds the library search takes to answer
     "down": False,         # every connection is dropped without an answer (as if the server were gone)
+    "mixslow": 0,          # the first pair: no answer once, then pending this many times
     "mix": True,           # songs can join (/Monarth/Mix); off: a server that doesn't know it
     "audioBps": 0,         # most bytes a second for songs, 0: no limit
     "videoBps": 0,         # the same for films
@@ -1238,6 +1239,13 @@ def _(h, a, b):
     path = os.path.join(ARGS.media or "/none", "mix-%s-%s.json" % (fa, fb))
     if not os.path.isfile(path):
         return h.ok({"v": 1, "status": "none"})
+    if S.sw["mixslow"] and not getattr(S, "slow", None):
+        S.slow = [(a, b), 0]
+    if S.sw["mixslow"] and S.slow[0] == (a, b) and S.slow[1] <= S.sw["mixslow"]:
+        S.slow[1] += 1
+        if S.slow[1] == 1:
+            raise Bad(503)
+        return h.ok({"v": 1, "status": "pending", "retryIn": 2})
     if (a, b) not in S.mixes:
         S.mixes.add((a, b))
         return h.ok({"v": 1, "status": "pending", "retryIn": 2})
