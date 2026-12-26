@@ -86,6 +86,12 @@ enum Tour {
                 let got = try await Playlists.now(id).map(\.id)
                 log("change \(n): \(had.count) -> \(want.count) \(got == want ? "ok" : "WRONG, \(got.count)")")
             }
+            // its picture: the made cover, then one of the user's own, which the made one doesn't take the place of
+            func cover() async -> String { (await PlaylistCover.ask(id)).map { "\($0.look) \($0.isDefault)" } ?? "none" }
+            await PlaylistCover.make(id, look: 7); log("cover made: \(await cover())")
+            let i = UIGraphicsImageRenderer(size: CGSize(width: 60, height: 60)).image { c in UIColor.orange.setFill(); c.fill(CGRect(x: 0, y: 0, width: 60, height: 60)) }
+            try await EditApi.uploadPlaylist(id, jpeg: i.jpegData(compressionQuality: 0.9)!); log("own picture: \(await cover())")
+            await PlaylistCover.make(id, look: 3); log("still own: \(await cover())")
             _ = try await Api.request("/Items/\(id)", method: "DELETE"); log("done")
         } catch { log("FAILED \(error)") }
     }
