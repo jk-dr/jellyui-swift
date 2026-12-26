@@ -220,8 +220,9 @@ enum Mixes {
             while i < n { let d = s[k + i] - c[i]; e += d * d; i += 2; if e >= best { break } }
             if e < best { best = e; off = k }
         }
-        // (the small copy is a little further from the song than the full one)
-        let later = Double(off - reach) / rate, limit = clip.pathExtension == "m4a" ? 0.12 : 0.02
+        // (measured by the server over all its clips: the right place is up to 21 % unlike, as the small copy is coded more coarsely and a
+        // clip at 44.1 kHz can lie between two samples here; a wrong place is 72 % or more)
+        let later = Double(off - reach) / rate, limit = 0.3
         // (the same sound a little louder or quieter is still the same sound: up to 1.5 dB can't be heard in the short change-over)
         var both: Float = 0, own: Float = 0
         for i in 0..<n { both += s[off + i] * c[i]; own += s[off + i] * s[off + i] }

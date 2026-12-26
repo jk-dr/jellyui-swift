@@ -287,7 +287,7 @@ struct DiscoverListRow: View {
                 .opacity(ready ? 1 : 0.5)
             }
             .buttonStyle(PressStyle())
-            .contextMenu { items }
+            .heldMenu { items }
             if ready {
                 Menu { items } label: {
                     Icon(name: "moreV", size: 22, color: Color(hex: 0xbdbdc2)).frame(width: 40, height: 40).contentShape(Rectangle())
@@ -339,7 +339,7 @@ struct DiscoverArtistTile: View {
             }
         }
         .buttonStyle(PressStyle())
-        .contextMenu {
+        .heldMenu {
             Button(role: .destructive) { dismiss() } label: { Label("Not interested", sym: "hand.thumbsdown") }
         }
     }
@@ -376,7 +376,7 @@ struct DiscoverAlbumTile: View {
             }
         }
         .buttonStyle(PressStyle())
-        .contextMenu {
+        .heldMenu {
             if let r = album.reason { Text(r) }
             Button(role: .destructive) { dismiss() } label: { Label("Not interested", sym: "hand.thumbsdown") }
         }
@@ -437,7 +437,7 @@ struct DiscoverSongRow: View {
         .onAppear { DiscoverWarm.shared.saw(song) }
         .contentShape(Rectangle())
         .onTapGesture { if ready { play() } }
-        .contextMenu {
+        .heldMenu {
             if song.preview != nil {
                 Button { togglePreview() } label: { Label(previewing ? "Stop preview" : "Preview", sym: previewing ? "stop.fill" : "play.circle") }
             }

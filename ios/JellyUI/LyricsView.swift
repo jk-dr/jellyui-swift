@@ -428,7 +428,7 @@ private struct Sung<Content: View>: View {
     }
 }
 
-/// The lyrics' fade, and in a join only what the second song's background has not covered yet (or, for the second song, has).
+/// The lyrics' fade, and in a join how much of the song's words is seen under (or over) the second song's background.
 private struct SweptFade: View {
     let top: Bool
     @Environment(\.sweep) private var sweep
