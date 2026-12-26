@@ -54,15 +54,18 @@ struct MarqueeText: View {
         let d = w + GAPX
         let cruise = max(0.01, Double(d / SPEED))
         ZStack(alignment: center && !over ? .center : .leading) {
-            if over {
+            if Away.shared.on {
+                line // out of sight: plain, still text
+            } else if over {
                 // one slide a cycle, handed to the system to draw (no redraw at all during the 3 s hold)
                 HStack(spacing: GAPX) {
                     line.fixedSize()
                     line.fixedSize()
                 }.offset(x: x).id(slide).transition(.identity).frame(width: box, alignment: .leading)
-                .onChange(of: Away.shared.on) { _, away in if away { reset() } } // (a slide under way ends: it isn't drawn on out of sight)
-                .task(id: "\(text)|\(d)|\(hidden || still)") {
-                    if hidden || still { reset(); return }
+                // (out of sight nothing of it may move or be measured again: it went round and round there, building the name anew each
+                // time, until iOS closed the app for it)
+                .task(id: "\(text)|\(Int(d))|\(hidden || still || Away.shared.on)") {
+                    if hidden || still || Away.shared.on { if x != 0 { reset() }; return }
                     while !Task.isCancelled {
                         reset()
                         try? await Task.sleep(nanoseconds: UInt64(HOLD * 1e9))
@@ -81,10 +84,10 @@ struct MarqueeText: View {
         }
         .frame(maxWidth: .infinity, alignment: center ? .center : .leading).clipped()
         .geometryGroup() // a new name put in while the line is moving moves with it, instead of waiting at its end place
-        .background(GeometryReader { g in Color.clear.onAppear { box = g.size.width }.onChange(of: g.size.width) { _, v in box = v } })
+        .background(GeometryReader { g in Color.clear.onAppear { box = g.size.width }.onChange(of: g.size.width) { _, v in if abs(v - box) > 0.6, !Away.shared.on { box = v } }.onChange(of: Away.shared.on) { _, a in if !a, abs(g.size.width - box) > 0.6 { box = g.size.width } } })
         .background(alignment: .leading) {
             Text(text).font(font).lineLimit(1).fixedSize().hidden()
-                .background(GeometryReader { g in Color.clear.onAppear { w = g.size.width }.onChange(of: g.size.width) { _, v in w = v } })
+                .background(GeometryReader { g in Color.clear.onAppear { w = g.size.width }.onChange(of: g.size.width) { _, v in if abs(v - w) > 0.6, !Away.shared.on { w = v } }.onChange(of: Away.shared.on) { _, a in if !a, abs(g.size.width - w) > 0.6 { w = g.size.width } } })
         }
     }
 }
@@ -348,6 +351,7 @@ struct NowPlaying: View {
     /// lyrics turned off with the lyrics button: remembered when the screen is closed and opened again, and from song to song
     @State private var coverOnly = UserDefaults.standard.bool(forKey: "player.coverOnly")
     @State private var look = CoverLook()
+    @State private var tint = EdgeTint(PlayerModel.shared.current.flatMap { Pic.square($0, 160) })
     @State private var leaving = false
     @State private var placesOpen = false // the album and artists of the song, listed at its name
     /// when a finger last moved the sheet or the queue. The buttons ride along under it, so letting go counted as a tap on the
@@ -527,7 +531,7 @@ struct NowPlaying: View {
         ZStack {
             Color(hex: 0x0a0a0c)
             // the backdrop is there from the first frame (it came in late and faded up from black)
-            BackdropView(cover: cover, playing: pm.isPlaying, smooth: pm.smoothChange, pair: pair).allowsHitTesting(false)
+            BackdropView(cover: cover, playing: pm.isPlaying, smooth: pm.smoothChange, pair: pair, tint: tint).allowsHitTesting(false)
             if late, let g = Grain.image { Image(uiImage: g).resizable(resizingMode: .tile).allowsHitTesting(false) }
 
             // the lyrics column: 76 under the safe area, 222 above the bottom; the sung line rests in its middle
@@ -593,7 +597,7 @@ struct NowPlaying: View {
                 .allowsHitTesting(!showLyrics).accessibilityHidden(showLyrics)
             }
 
-            MixEdges(look: look, pair: pair, on: pm.blend != nil).opacity(pm.isPlaying ? 1 : 0.4).animation(.easeInOut(duration: 0.7), value: pm.isPlaying)
+            MixEdges(tint: tint, on: pm.blend != nil).opacity(pm.isPlaying ? 1 : 0.4).animation(.easeInOut(duration: 0.7), value: pm.isPlaying)
 
             // the strip down the right edge: a swipe up there raises the queue a level (closed -> small -> full), down lowers it or closes the screen.
             // It reaches down to the risen controls, so it works over the small queue too (the shrunk cover no longer covers the right side).
@@ -677,10 +681,7 @@ struct NowPlaying: View {
             // the fade under the risen controls (the cover's bottom colour), half strength. Always there, at nothing while the queue
             // is closed: put in only once the queue opened, it snapped into view
             do {
-                let c = look.bottom
-                LinearGradient(stops: [.init(color: Color(red: c.0 * 0.62 / 255, green: c.1 * 0.62 / 255, blue: c.2 * 0.62 / 255).opacity(0), location: 0),
-                                       .init(color: Color(red: c.0 * 0.62 / 255, green: c.1 * 0.62 / 255, blue: c.2 * 0.62 / 255), location: 150 / (g.lift + 294 + bottom))],
-                               startPoint: .top, endPoint: .bottom)
+                TintedFoot(tint: tint, at: 150 / (g.lift + 294 + bottom))
                     .frame(height: g.lift + 294 + bottom).frame(maxHeight: .infinity, alignment: .bottom)
                     .opacity(0.5 * Double(min(1, qp))).offset(y: 24 * (1 - min(1, qp)))
                     .allowsHitTesting(false)
@@ -1188,7 +1189,7 @@ private struct AirPlayButton: UIViewRepresentable {
 
 /// The web's fades over the top and the bottom of the screen: the cover's own edge colours, strong at the edge, clear toward the middle.
 struct EdgeFades: View {
-    let look: CoverLook
+    let top: Rgb, bottom: Rgb
     var body: some View {
         let H = UIScreen.main.bounds.height
         func stops(_ c: Rgb, reversed: Bool) -> [Gradient.Stop] {
@@ -1198,8 +1199,8 @@ struct EdgeFades: View {
             return s
         }
         return ZStack {
-            LinearGradient(stops: stops(look.top, reversed: false), startPoint: .top, endPoint: .bottom).frame(height: H * 0.22).frame(maxHeight: .infinity, alignment: .top)
-            LinearGradient(stops: stops(look.bottom, reversed: true), startPoint: .top, endPoint: .bottom).frame(height: H * 0.38).frame(maxHeight: .infinity, alignment: .bottom)
+            LinearGradient(stops: stops(top, reversed: false), startPoint: .top, endPoint: .bottom).frame(height: H * 0.22).frame(maxHeight: .infinity, alignment: .top)
+            LinearGradient(stops: stops(bottom, reversed: true), startPoint: .top, endPoint: .bottom).frame(height: H * 0.38).frame(maxHeight: .infinity, alignment: .bottom)
         }.allowsHitTesting(false)
     }
 }
@@ -1231,18 +1232,32 @@ private struct MixFade: ViewModifier {
     }
 }
 
-/// The colours at the top and bottom edge, running from one song's to the next one's in a join.
+/// The colours at the top and bottom edge: they change as the backdrop does, with the song and in a join.
 private struct MixEdges: View {
-    let look: CoverLook, pair: CoverPair?, on: Bool
+    let tint: EdgeTint, on: Bool
     var body: some View {
-        let k = MixSweep.shared.k
-        ZStack {
-            if let p = pair, let a = CoverInk.cached(p.a), let b = CoverInk.cached(p.b) {
-                func mix(_ x: Rgb, _ y: Rgb, _ k: Double) -> Rgb { (x.0 + (y.0 - x.0) * k, x.1 + (y.1 - x.1) * k, x.2 + (y.2 - x.2) * k) }
-                return AnyView(EdgeFades(look: CoverLook(ink: look.ink, top: mix(a.top, b.top, k), bottom: mix(a.bottom, b.bottom, k))))
-            }
-            return AnyView(EdgeFades(look: look))
-        }.followsMix(on) { MixSweep.shared.k = $0; MixSweep.shared.turn = $1 }
+        Tinted(tint: tint) { EdgeFades(top: $0.top, bottom: $0.bottom) }
+            .followsMix(on) { MixSweep.shared.k = $0; MixSweep.shared.turn = $1 }
+    }
+}
+/// under the risen controls
+private struct TintedFoot: View {
+    let tint: EdgeTint, at: CGFloat
+    var body: some View {
+        Tinted(tint: tint) { e in
+            let c = Color(red: e.bottom.0 * 0.62 / 255, green: e.bottom.1 * 0.62 / 255, blue: e.bottom.2 * 0.62 / 255)
+            LinearGradient(stops: [.init(color: c.opacity(0), location: 0), .init(color: c, location: at)], startPoint: .top, endPoint: .bottom)
+        }
+    }
+}
+private struct Tinted<Content: View>: View {
+    let tint: EdgeTint
+    @ViewBuilder let content: (EdgeTint.Edges) -> Content
+    var body: some View {
+        let p = tint.pair, k = p == nil ? 0 : MixSweep.shared.k
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: tint.from == nil || p != nil || Away.shared.on)) { c in
+            content(p.map { $0.a.to($0.b, k) } ?? tint.at(max(c.date, Date())))
+        }
     }
 }
 

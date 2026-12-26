@@ -11,6 +11,8 @@ import SwiftUI
 @Observable final class Away {
     static let shared = Away()
     fileprivate(set) var on = false
+    /// it is out of sight and still kept the processor busy: the player's screens are taken down until it is back
+    fileprivate(set) var bare = false
 }
 
 /// An endless movement: started when the view comes, taken away with the app out of sight, started afresh when it is back.
@@ -32,20 +34,26 @@ extension View { func endless(_ a: Animation, _ move: @escaping (Bool) -> Void) 
     static func start() {
         let nc = NotificationCenter.default
         nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in away = true; Away.shared.on = true; watch() }
-        nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in away = false; Away.shared.on = false }
+        nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in away = false; Away.shared.on = false; if Away.shared.bare { Away.shared.bare = false } }
     }
-    /// the log says so when the app is busy out of sight
+    /// The log says so when the app is busy out of sight. iOS closes an app that is at 80 % for 48 seconds, so well before that
+    /// whatever is being drawn is taken down.
     nonisolated private static func watch() {
         func used() -> Double { var u = rusage(); getrusage(RUSAGE_SELF, &u); return Double(u.ru_utime.tv_sec + u.ru_stime.tv_sec) + Double(u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6 }
-        func look(_ was: Double, _ at: Date) {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 15) {
+        var most = 0.6
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["JUI_BUSY"] != nil { most = -1 } // (a test: always too busy)
+        #endif
+        func look(_ was: Double, _ at: Date, _ n: Int) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + (n < 4 ? 5 : 15)) {
                 guard away else { return }
                 let u = used(), s = Date().timeIntervalSince(at)
+                if s > 1, (u - was) / s > most, !Away.shared.bare { DebugLog.log("app", "too busy: the player's screens are taken down"); Away.shared.bare = true }
                 if s > 1, (u - was) / s > 0.3 { DebugLog.log("app", "busy in the background: \(Int((u - was) / s * 100))% over \(Int(s)) s") }
-                look(u, Date())
+                look(u, Date(), n + 1)
             }
         }
-        look(used(), Date())
+        look(used(), Date(), 0)
     }
     static func wait() async {
         guard away else { return }

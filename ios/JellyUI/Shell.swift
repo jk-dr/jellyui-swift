@@ -203,7 +203,7 @@ struct RootView: View {
         }
         // the lyrics' font, drawn once (unseen) at launch, so the first full-screen open isn't the one that loads it
         .background { Text("Aa").font(.lato(30)).opacity(0.01).frame(width: 1, height: 1).allowsHitTesting(false).accessibilityHidden(true) }
-        .overlay { if p.showFull { NowPlaying().ignoresSafeArea() } }
+        .overlay { if p.showFull, !Away.shared.bare { NowPlaying().ignoresSafeArea() } }
         .overlay { NotificationsLayer() }
         .overlay {
             ZStack {
@@ -356,7 +356,7 @@ struct PageEnd: View {
 private struct MiniSlot: View {
     @Environment(PlayerModel.self) private var player
     var body: some View {
-        if player.current != nil { MiniPlayer().padding(.bottom, 6) }
+        if player.current != nil, !Away.shared.bare { MiniPlayer().padding(.bottom, 6) }
     }
 }
 
