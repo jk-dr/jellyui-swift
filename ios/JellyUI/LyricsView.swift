@@ -428,13 +428,6 @@ private struct Sung<Content: View>: View {
     }
 }
 
-/// The lyrics' fade, and in a join how much of the song's words is seen under (or over) the second song's background.
-private struct SweptFade: View {
-    let top: Bool
-    @Environment(\.sweep) private var sweep
-    var body: some View { if let sweep { LyricsFade(top: top).mask { SweepMask(new: sweep) } } else { LyricsFade(top: top) } }
-}
-
 /// The lyrics column's soft top and bottom: eased curves (no visible band where a straight ramp would end). `top`: the soft top is on.
 private struct LyricsFade: View {
     let top: Bool
@@ -501,6 +494,9 @@ private struct SeekWatch: View {
 
 /// How far the lines have slid by themselves in the last fifth of a second (nothing is redrawn for it).
 @MainActor
+/// where the column of lyrics is scrolled to, as last laid out
+private final class Spot { var y: CGFloat? }
+
 private final class Slide {
     private var past: [(at: Double, y: CGFloat)] = []
     func at(_ y: CGFloat, own: Bool) {
@@ -537,6 +533,7 @@ struct LyricsView: View {
     @State private var seekTick = 0
     @State private var placed = false
     @State private var openedAt = Date.distantPast // just opened: put at the sung line, never slid to it
+    @State private var spot = Spot()
     @State private var scrolled = false // moved off the top (for the soft top while the person scrolls)
     @State private var browsing = false // the person is scrolling the lyrics: every row is drawn
     @State private var seekedAt = Date.distantPast // a seek (the bar let go, a line tapped, the lock screen) just landed
@@ -655,9 +652,10 @@ struct LyricsView: View {
                 }
             }
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in slide.at(y, own: browsing) }
-            .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > 24 } action: { _, on in scrolled = on }
+            // (the first value isn't reported as a change: `spot` always knows where the lines are)
+            .onScrollGeometryChange(for: Bool.self) { spot.y = $0.contentOffset.y; return $0.contentOffset.y > 24 } action: { _, on in scrolled = on }
             .mask {
-                SweptFade(top: past || byHand)
+                LyricsFade(top: past || byHand)
                     // with the first line's own blur (LyricRow); by hand at once, so no line runs over the title
                     .animation(byHand ? .easeOut(duration: 0.25) : (snap && clock.filled != first ? nil : (past ? LyricRow.blurIn : .easeOut(duration: 0.25))), value: past || byHand)
             }
@@ -703,12 +701,13 @@ struct LyricsView: View {
     }
 
     /// the lines lie at the top though a line well down is sung (and nobody moved them)
-    private var atTop: Bool { !browsing && !scrolled && clock.sidx >= 5 && lines.contains { $0.t != nil } }
+    private var atTop: Bool { !browsing && (spot.y ?? 100) <= 24 && clock.sidx >= 5 && lines.contains { $0.t != nil } }
     /// For the first moments on the screen: lines found at the top are put at the sung one, until they stay there.
     private func rescue(_ proxy: ScrollViewProxy) {
         Task { @MainActor in
             for _ in 0..<12 {
                 try? await Task.sleep(for: .milliseconds(150))
+                if let y = spot.y, scrolled != (y > 24) { scrolled = y > 24 }
                 guard atTop, Date() > hold else { continue }
                 DebugLog.log("lyrics", "at the top, line \(clock.sidx) is sung: put there again")
                 var t = Transaction(); t.disablesAnimations = true

@@ -406,7 +406,7 @@ struct NowPlaying: View {
     }
 
     /// both songs' lyrics while one runs into the other
-    private struct Duo { let blend: PlayerModel.Blend, a: [LyricLine]?, b: [LyricLine]? }
+    private struct Duo { let blend: PlayerModel.Blend, a: [LyricLine], b: [LyricLine] }
     @State private var duo: Duo?
     /// the columns of lyrics up: one, or in a join both songs' (`side` 1 the one ending, 2 the one coming in)
     private struct Column: Identifiable { let id: String, song: String?, lines: [LyricLine], side: Int, ink: Ink? }
@@ -414,11 +414,10 @@ struct NowPlaying: View {
         // two songs run into one another: their lines lie in the same place, and the second song's background and words fade in over the first's
         LyricsView(lines: c.lines, player: pm, song: c.song, unseen: qp > 1.98 || grabbed > 0.98, topInset: -12, bottomInset: UIScreen.main.bounds.height * 0.4,
                    anchor: qp > 0.5 ? 0.25 : 0.4)
-            .modifier(LoopFade(song: c.song))
-            .modifier(MixFade(side: c.side, lines: c.lines, hidden: qp > 0.5 && c.song != song))
+            .modifier(LoopFade(song: c.side == 0 ? c.song : nil))
+            .modifier(MixFade(side: c.side, hidden: qp > 0.5 && c.song != song))
             .allowsHitTesting(c.song == song)
             .environment(\.ink, c.ink ?? look.ink)
-            .environment(\.sweep, swept(c.song))
             .transaction(value: showLyrics) { $0.animation = nil } // it fades in at its place, it doesn't scroll there
             // (and a fresh one on coming back to the app) a new song gets a new column: it starts at its own first line, with no glide from the last song's place
             // the last song's lines stay, still, and fade out as the new ones come up: taken away at once, the column
@@ -436,30 +435,22 @@ struct NowPlaying: View {
             .allowsHitTesting(qp < 1.2)
             .zIndex(4)
     }
-    private func swept(_ song: String?) -> Bool? {
-        guard let b = pm.blend, !b.join.quick, b.a.id != b.b.id, let song else { return nil }
-        return song == b.b.id ? true : song == b.a.id ? false : nil
-    }
     private var columns: [Column] {
         if let d = duo, d.blend == pm.blend, showsLyrics {
-            let both = d.a != nil && d.b != nil
-            return [(d.blend.a, d.a, 1), (d.blend.b, d.b, 2)].compactMap { s, l, side in
-                guard let l else { return nil }
-                return Column(id: "\(s.id)|\(woke)", song: s.id, lines: l, side: both ? side : 0, ink: Pic.square(s, 160).flatMap { CoverInk.cached($0)?.ink })
+            return [(d.blend.a, d.a, 1), (d.blend.b, d.b, 2)].map { s, l, side in
+                Column(id: "\(s.id)|\(woke)", song: s.id, lines: l, side: side, ink: Pic.square(s, 160).flatMap { CoverInk.cached($0)?.ink })
             }
         }
         return lines.isEmpty ? [] : [Column(id: "\(lyricsFor ?? "")|\(woke)", song: lyricsFor, lines: lines, side: 0, ink: nil)]
     }
     private func pairUp() {
-        guard let b = pm.blend, b.a.id != b.b.id, !b.join.quick else { duo = nil; return }
+        guard let b = pm.blend, b.a.id != b.b.id, !b.join.quick || b.join.loop != nil else { duo = nil; return }
         func known(_ s: Item) -> [LyricLine]? {
             guard let l = LyricsMemo.map[s.id] ?? LyricsStore.savedLines(s), l.contains(where: { $0.t != nil }) else { return nil }
             LyricsMemo.map[s.id] = l; return l
         }
-        // (both songs' lines only when both are sung while they run together; when one of them is, that one's alone; neither: as after any song)
         guard let x = known(b.a), let y = known(b.b) else { duo = nil; return }
-        let one = b.join.sings(MixJoin.sung(x), second: false), two = b.join.sings(MixJoin.sung(y), second: true)
-        duo = one || two ? Duo(blend: b, a: one ? x : nil, b: two ? y : nil) : nil
+        duo = Duo(blend: b, a: x, b: y)
     }
     /// the covers of the two songs, whose colours run into one another
     private var pair: CoverPair? { pm.blend.flatMap { x in Pic.square(x.a, 160).flatMap { a in Pic.square(x.b, 160).map { CoverPair(a: a, b: $0, quick: x.join.quick) } } } }
@@ -773,6 +764,17 @@ struct NowPlaying: View {
             cur = c
         }
         .onChange(of: pm.blend, initial: true) { _, _ in pairUp() }
+        .task(id: duo?.blend.key) {
+            guard let d = duo else { return }
+            let a = MixJoin.sung(d.a), b = MixJoin.sung(d.b), s = MixSweep.shared
+            // (over half a second or so, however suddenly a voice comes or goes)
+            while !Task.isCancelled, pm.blend == d.blend {
+                let w = s.words + (pm.blendWords(a, b) - s.words) * 0.35
+                if abs(w - s.words) > 0.002 { withAnimation(.linear(duration: 0.2)) { s.words = w } }
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                await Front.wait()
+            }
+        }
         .task(id: "\(it?.id ?? "")|\(Net.shared.online)") { await loadSong(it) }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             var t = Transaction(); t.disablesAnimations = true
@@ -1163,41 +1165,28 @@ private struct LoopFade: ViewModifier {
     }
 }
 
-/// In a join: how bright a song's lyrics are, by how much its voice is heard; gone while nobody sings in it. (Its own small view: the
-/// lines aren't gone through again each time.)
+/// In a join: how much of the lyrics shown are this song's; both songs' always make up one whole, so the screen is never without any.
 private struct MixFade: ViewModifier {
-    let side: Int, lines: [LyricLine], hidden: Bool
-    @State private var k: Double?
+    let side: Int, hidden: Bool
     func body(content: Content) -> some View {
-        content.opacity(side == 0 ? 1 : k ?? (side == 1 ? 1 : 0)).animation(.easeInOut(duration: 0.5), value: side == 0)
+        let w = side == 0 ? 0 : MixSweep.shared.words
+        content.opacity(side == 0 ? 1 : side == 2 ? w : 1 - w).animation(.easeInOut(duration: 0.5), value: side == 0)
             .opacity(hidden ? 0 : 1).animation(.easeInOut(duration: 0.4), value: hidden)
-            .task(id: side) {
-                guard side != 0 else { k = nil; return }
-                let sung = MixJoin.sung(lines)
-                var at = k ?? (side == 1 ? 1 : 0)
-                while !Task.isCancelled {
-                    // (over half a second or so, however suddenly a voice comes or goes)
-                    at += (PlayerModel.shared.blendGlow(sung, second: side == 2) - at) * 0.4
-                    if abs(at - (k ?? -1)) > 0.002 { withAnimation(.linear(duration: 0.2)) { k = at } }
-                    try? await Task.sleep(nanoseconds: 200_000_000)
-                    await Front.wait()
-                }
-            }
     }
 }
 
 /// The colours at the top and bottom edge, running from one song's to the next one's in a join.
 private struct MixEdges: View {
     let look: CoverLook, pair: CoverPair?
-    @State private var k = 0.0
     var body: some View {
+        let k = MixSweep.shared.k
         ZStack {
             if let p = pair, let a = CoverInk.cached(p.a), let b = CoverInk.cached(p.b) {
                 func mix(_ x: Rgb, _ y: Rgb, _ k: Double) -> Rgb { (x.0 + (y.0 - x.0) * k, x.1 + (y.1 - x.1) * k, x.2 + (y.2 - x.2) * k) }
                 return AnyView(EdgeFades(look: CoverLook(ink: look.ink, top: mix(a.top, b.top, k), bottom: mix(a.bottom, b.bottom, k))))
             }
             return AnyView(EdgeFades(look: look))
-        }.followsMix(pair != nil) { k = $0; MixSweep.shared.k = $0 }
+        }.followsMix(pair != nil) { MixSweep.shared.k = MixJoin.eased($0) }
     }
 }
 
