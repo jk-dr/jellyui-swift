@@ -61,7 +61,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env: # (the older graphics driver is quicker, but dies of the full screen player)
-      GPU: ${{ (contains(matrix.group, 'full') || matrix.group == 'extras' || matrix.group == 'release') && 'swangle_indirect' || 'swiftshader_indirect' }}
+      GPU: ${{ (contains(matrix.group, 'full') || matrix.group == 'player' || matrix.group == 'extras' || matrix.group == 'release') && 'swangle_indirect' || 'swiftshader_indirect' }}
     strategy:
       fail-fast: false
       matrix: # one simulated phone per group: the tests whose names start with one of these

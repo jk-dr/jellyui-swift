@@ -14,10 +14,10 @@ tap 540 300; sleep 1
 typed "c"; sleep 3
 shot phone-first
 was=$(at_text "A Clock for Winter"); [ -n "$was" ] || fail "the saved film did not show before the server answered"
-[ -z "$(at_text "TV Shows")" ] || fail "the server had answered already"
+[ -z "$(at_text "Copper Wolves")" ] || fail "the server had answered already"
 sleep 13
 shot server-too
-[ -n "$(at_text "TV Shows")" ] || fail "the server's finds did not show"
+[ -n "$(at_text "Copper Wolves")" ] || fail "the server's finds did not show"
 now=$(at_text "A Clock for Winter"); [ "$was" = "$now" ] || fail "the saved film moved: $was, then $now"
 server_set '{"slowFind": 0}'
 server_set '{"down": true}'
