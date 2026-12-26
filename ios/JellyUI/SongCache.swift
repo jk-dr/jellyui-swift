@@ -61,6 +61,12 @@ final class SongCache {
     private var teeing = Set<String>()
     private let monitor = NWPathMonitor()
     private var onWifi = true
+    var wifiNow: Bool {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["JUI_DATA"] != nil { return false }
+        #endif
+        lock.lock(); defer { lock.unlock() }; return onWifi
+    }
 
     init() {
         let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
