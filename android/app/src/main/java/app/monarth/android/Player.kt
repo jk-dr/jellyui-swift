@@ -25,7 +25,11 @@ import androidx.media3.datasource.FileDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.source.ClippingMediaSource
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
@@ -104,7 +108,15 @@ object PlayerModel {
     private val ui = Handler(Looper.getMainLooper())
 
     /** One song in the player: what it is played from, and what goes with it. */
-    private class Track(val it: Item, val url: String, val file: File?, val tee: StreamTee?, val gate: Gate?) { val key = "t${++made}"; companion object { var made = 0 } }
+    private class Track(val it: Item, val url: String, val file: File?, val tee: StreamTee?, val gate: Gate?, /** it runs out of the song before it (Crossfade.kt) */ val join: MixJoin? = null, val clip: File? = null) {
+        val key = "t${++made}"
+        /** (a join) its own song is the one on the screen */
+        var shown = join == null
+        /** seconds of the song when the player is at `t`: until `shown`, of the song before it */
+        fun place(t: Double) = join?.let { if (shown) it.second(t + JoinedSound.START) else it.first(t + JoinedSound.START) } ?: t
+        /** where second `s` of the song is in what plays */
+        fun spot(s: Double) = join?.let { s - it.inB + it.joinB - JoinedSound.START } ?: s
+        companion object { var made = 0 } }
     private var cur: Track? = null
     private var prepared: Track? = null
     private val tracks = mutableListOf<Track>()
@@ -119,7 +131,14 @@ object PlayerModel {
     private var phone: ExoPlayer? = null
     private val exo: Player get() = made ?: build().also { made = it; phone = it }
     private val onTv: Boolean get() = made is TvPlayer
-    private fun build(): ExoPlayer = ExoPlayer.Builder(App.ctx).setLooper(Looper.getMainLooper())
+    private val joiner = Joiner()
+    /** (a test listens to what goes out) */
+    fun tap(f: ((ShortArray, Int) -> Unit)?) { joiner.tap = f }
+    private val sound = object : DefaultRenderersFactory(App.ctx) {
+        override fun buildAudioSink(c: android.content.Context, float: Boolean, params: Boolean): AudioSink =
+            DefaultAudioSink.Builder(c).setEnableFloatOutput(float).setEnableAudioOutputPlaybackParameters(params).setAudioProcessorChain(JoinerChain(joiner)).build()
+    }
+    private fun build(): ExoPlayer = ExoPlayer.Builder(App.ctx, sound).setLooper(Looper.getMainLooper())
         .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true) // calls and other apps
         .setHandleAudioBecomingNoisy(true) // headphones out: the sound must not carry on out of the phone's speaker
         .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -158,13 +177,14 @@ object PlayerModel {
         override fun onEvents(p: Player, e: Player.Events) { if (quiet == 0) changed() }
     }
 
-    private val exoNow: Double get() = made?.let { it.currentPosition / 1000.0 } ?: 0.0
+    private val exoNow: Double get() = made?.let { val t = it.currentPosition / 1000.0; cur?.place(t) ?: t } ?: 0.0
     /** the exact place now, for the lyrics (not state) */
     val now: Double get() {
         seekTarget?.let { return it }
         val p = made
         if (p == null || cur == null || !opened) return position
-        return clock.read(p.currentPosition / 1000.0, System.nanoTime(), p.isPlaying)
+        val t = clock.read(p.currentPosition / 1000.0, System.nanoTime(), p.isPlaying)
+        return cur?.place(t) ?: t
     }
 
     init {
@@ -428,6 +448,14 @@ object PlayerModel {
         val s = maxOf(0.0, to)
         sampleHeard()
         heardT = -1.0 // the next sample starts counting again from wherever the seek lands
+        dropMix(); needPrep() // (asked for again from the new place)
+        if (cur?.join != null && !broke) {
+            // out of the join: the song on the screen goes on from its own file
+            seekStarts++; seeks++
+            val f = current?.let { SongCache.cached(it.id) }
+            if (f != null) reopen(s, f) else load(autoplay = wantsPlay, at = s)
+            return
+        }
         // The song isn't there yet: still being fetched (warming), waiting to be tried again (holding), stopped by an error, or still
         // opening. The place is kept and shown, and the song opens at it.
         val opening = cur != null && !opened
@@ -579,19 +607,21 @@ object PlayerModel {
 
     private fun media(t: Track): MediaSource {
         val from = DataSource.Factory {
-            when { t.file != null -> FileDataSource(); t.tee != null -> TeeDataSource(t.tee)
+            when { t.join != null -> JoinedSource(t.join, t.clip!!, t.file!!); t.file != null -> FileDataSource(); t.tee != null -> TeeDataSource(t.tee)
                 else -> OkHttpDataSource.Factory(songClient).createDataSource().let { d -> t.gate?.let { GatedDataSource(d, it) } ?: d } }
         }
         // a saved song is opened with exact timing: without it a skip in an MP3 lands up to a second from the time shown, and the
         // lyrics (which follow that time) are out for the rest of the song
         val ex = DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true).setDisableArtworkMetadata(true)
-        if (t.file != null) ex.setMp3ExtractorFlags(Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING)
+        if (t.file != null && t.join == null) ex.setMp3ExtractorFlags(Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING)
         val again = object : DefaultLoadErrorHandlingPolicy(2) {
             override fun getRetryDelayMsFor(i: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
                 if (t.tee != null || t.file != null || i.exception is HttpDataSource.InvalidResponseCodeException) C.TIME_UNSET else super.getRetryDelayMsFor(i)
         }
-        val m = MediaItem.Builder().setMediaId(t.key).setUri(t.file?.let { Uri.fromFile(it) } ?: Uri.parse(t.url)).build()
-        return ProgressiveMediaSource.Factory(from, ex).setLoadErrorHandlingPolicy(again).createMediaSource(m)
+        val m = MediaItem.Builder().setMediaId(t.key).setUri(if (t.join != null) Uri.parse("join:${t.key}") else t.file?.let { Uri.fromFile(it) } ?: Uri.parse(t.url)).build()
+        val src = ProgressiveMediaSource.Factory(from, ex).setLoadErrorHandlingPolicy(again).createMediaSource(m)
+        // (its end can be moved while it plays: see cut)
+        return if (Settings.crossfade && Mixes.supported) ClippingMediaSource.Builder(src).setEnableClippingInMediaPeriod(true).setAllowUnseekableMedia(true).build() else src
     }
 
     /** The song into the player, opened at a place. */
@@ -625,13 +655,13 @@ object PlayerModel {
         tracks.removeAll { t -> (t !== cur && t !== prepared).also { gone -> if (gone) { t.gate?.open(); t.tee?.cancel() } } }
     }
 
-    private fun empty() { quietly { made?.pause(); made?.stop(); made?.clearMediaItems() }; cur = null; prepared = null; opened = false; broke = false; prune() }
+    private fun empty() { dropMix(); quietly { made?.pause(); made?.stop(); made?.clearMediaItems() }; cur = null; prepared = null; opened = false; broke = false; prune() }
 
     /** The song is ready: at its start, at the place it was opened at, or after a seek. */
     private fun ready() {
         val first = !opened
         opened = true; loading = false; failedInARow = 0
-        exo.duration.let { if (it != C.TIME_UNSET && it > 0) duration = it / 1000.0 }
+        exo.duration.let { if (it != C.TIME_UNSET && it > 0 && cutKey == null) cur?.let { c -> if (c.shown) duration = c.place(it / 1000.0) } }
         val s = pendingStart ?: seekTarget
         if (s == null) { if (first) tell(); return }
         if (pendingStart != null) { pendingStart = null; seekToken++ }
@@ -667,6 +697,16 @@ object PlayerModel {
      *  won't play is tried another way, then passed over. `lost`: nothing more came. */
     private fun failed(t: Track, e: PlaybackException?, lost: Boolean = false) {
         val it = t.it
+        if (t === cur && !holding && (t.join != null || cutKey != null && opened && e != null)) {
+            // a join that won't play: the song on the screen goes on by itself, and this pair isn't tried again
+            DebugLog.log("mix", "failed: ${e?.errorCodeName} ${e?.cause ?: ""}")
+            val at = maxOf(0.0, seekTarget ?: exoNow); val pair = mixPair
+            dropMix(); mixPair = pair
+            quietly { exo.stop() }
+            val f = current?.let { SongCache.cached(it.id) }
+            if (f != null) reopen(at, f) else load(autoplay = wantsPlay, at = at)
+            return
+        }
         if (holding || current?.id != it.id || t !== cur) return
         val at = maxOf(0.0, seekTarget ?: if (opened) exoNow else position)
         // the end of a song that is all in: it is the next one, waiting behind it, that would not open
@@ -757,6 +797,7 @@ object PlayerModel {
 
     private fun load(universal: Boolean = false, autoplay: Boolean = true, at: Double = 0.0) {
         val it = current ?: return
+        dropMix()
         endHold()
         waitJob?.cancel()
         stalled = false
@@ -830,14 +871,122 @@ object PlayerModel {
         if (n != null && !isOnline(n)) App.main { attempt { LyricsStore.load(n) } }
     }
 
+    // MARK: songs that run into one another (Crossfade.kt)
+
+    private var mixJob: Job? = null
+    /** the pair of songs looked at (also one that has no join) */
+    private var mixPair: String? = null
+    /** the playing song ends early, at its join: its key in the player */
+    private var cutKey: String? = null
+    /** the end of a song left through a join: counts as heard once the next is shown */
+    private var restHeard = 0.0
+
+    /** neighbouring tracks of an album, in its order: they stay as they were made */
+    private fun albumOrder(a: Item, b: Item): Boolean {
+        if (a.albumId == null || a.albumId != b.albumId) return false
+        val i = a.indexNumber ?: return false; val j = b.indexNumber ?: return false
+        val d = a.parentIndexNumber ?: 1; val e = b.parentIndexNumber ?: 1
+        return if (d == e) j == i + 1 else e == d + 1 && j == 1
+    }
+
+    /** The join between this song and the next is asked for, or one asked for before is dropped, whenever either changes. */
+    private fun mixSoon() {
+        val c = cur
+        if (c != null && !c.shown) return // one is under way: it plays on
+        val a = current; val b = next
+        val pair = if (Settings.crossfade && Mixes.supported && repeatMode != "one" && a != null && b != null && a.id != b.id && c != null && !broke && !onTv && !isOnline(a) && !isOnline(b) && !albumOrder(a, b)) "${a.id}|${b.id}" else null
+        if (pair == mixPair) return
+        dropMix()
+        mixPair = pair
+        if (pair != null) mixJob = App.main { findMix(a!!, b!!, pair) }
+    }
+
+    private suspend fun findMix(a: Item, b: Item, pair: String) {
+        suspend fun wait(s: Double): Boolean { delay((s * 1000).toLong()); return mixPair == pair }
+        while (now < 5 || !isPlaying) if (!wait(1.0)) return
+        var join: MixJoin? = null
+        while (join == null) {
+            val (j, again) = Mixes.ask(a.id, b.id)
+            if (mixPair != pair) return
+            if (j == null && (again == 0.0 || duration - now <= 30 || !wait(again))) return
+            join = j
+        }
+        val clip = if (join.outA - now > 6 && (!Net.metered || !Settings.songCacheWifi)) Mixes.file(join) else null
+        if (clip == null || mixPair != pair) return
+        while (SongCache.cached(b.id) == null) if (join.outA - now <= 6 || !wait(2.0)) return
+        // the join was made from these very files
+        val file = SongCache.cached(b.id)
+        if (file == null || file.length() != join.sizeB) { DebugLog.log("mix", "the next song's saved copy is another file"); return }
+        SongCache.cached(a.id)?.let { if (it.length() != join.sizeA) { DebugLog.log("mix", "this song's saved copy is another file"); return } }
+        while (seekTarget != null || pendingStart != null || !opened) if (!wait(0.5)) return
+        val c = cur ?: return; val p = exo as? ExoPlayer ?: return
+        // (a stream that was skipped in no longer knows its place exactly; the sound output is only carried on by sound of the same kind)
+        if (realign != null || c.join != null && join.outA < c.join.inB + 1 || p.audioFormat?.let { it.sampleRate == join.rate && it.channelCount == 2 } != true || join.outA - now <= 4) return
+        dropPrepared()
+        val i = p.currentMediaItemIndex; val m = p.getMediaItemAt(i)
+        if (m.mediaId != c.key) return
+        val end = ((c.spot(join.outA) + JoinedSound.CUT) * 1_000_000).toLong()
+        val t = Track(b, "", file, null, null, join, clip).also { tracks += it }
+        quietly {
+            p.replaceMediaItem(i, m.buildUpon().setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setEndPositionUs(end).build()).build())
+            p.addMediaSource(media(t))
+        }
+        cutKey = c.key; prepared = t; joiner.armed = true
+        DebugLog.log("mix", "ready: joins at ${join.outA.toInt()} s")
+    }
+
+    private fun dropMix() {
+        mixJob?.cancel(); mixJob = null; mixPair = null
+        val k = cutKey ?: return
+        joiner.armed = false; cutKey = null
+        if (prepared?.join != null) dropPrepared()
+        // the playing song has its whole length again
+        (made as? ExoPlayer)?.let { p -> for (i in 0 until p.mediaItemCount) { val m = p.getMediaItemAt(i); if (m.mediaId == k) quietly { p.replaceMediaItem(i, m.buildUpon().setClippingConfiguration(MediaItem.ClippingConfiguration.UNSET).build()) } } }
+    }
+
+    /** What plays has gone over to the join. The song before is still the one on the screen, until the join says otherwise. */
+    private fun ride(p: Track) {
+        restHeard = maxOf(0.0, heardDur - maxOf(0.0, heardT))
+        mixJob?.cancel(); mixJob = null; mixPair = null; cutKey = null
+        prepared = null; cur = p
+        broke = false; pendingStart = null; seekTarget = null; seekToken++; realign = null
+        clock.reset()
+        quietly { if (exo.mediaItemCount > 1 && exo.currentMediaItemIndex == 1) exo.removeMediaItem(0) }
+        opened = exo.playbackState == Player.STATE_READY
+        prune()
+        App.main {
+            while (cur === p && !p.shown) {
+                val left = p.join!!.switchAt - JoinedSound.START - exo.currentPosition / 1000.0
+                if (left <= 0.01) { showSecond(p); break }
+                delay((left * 1000).toLong().coerceIn(10, 500))
+            }
+        }
+        changed()
+    }
+
+    /** The screen, the notification and the lyrics move to the second song. */
+    private fun showSecond(p: Track) {
+        if (cur !== p || p.shown) return
+        heard = minOf(heardDur, heard + restHeard); restHeard = 0.0 // left through a join: its end counts as heard
+        if (next?.id != p.it.id) queue = queue.take(index + 1) + p.it + queue.drop(index + 1) // (the queue was changed during the join: it plays on)
+        takeOn(p, p.it)
+    }
+
     /** The song ended and the next one, waiting behind it, is already playing with no gap: it is taken on as the current song.
      *  Otherwise (repeat one, a next song that changed) it goes the usual way. */
     private fun movedOn(p: Track) {
+        if (p.join != null) { ride(p); return }
         val n = next
         if (repeatMode == "one" || n == null || n.id != p.it.id) { nextSong(auto = true); return }
+        takeOn(p, n)
+    }
+
+    private fun takeOn(p: Track, n: Item) {
+        val mixed = p.join != null
         report("Stopped", ended = true)
         smoothChange = true
         endHold(); waitJob?.cancel()
+        p.shown = true
         index += 1
         prepared = null
         cur = p
@@ -851,8 +1000,9 @@ object PlayerModel {
         triedUniversal = false
         prune()
         startHeard(p)
-        duration = exo.duration.takeIf { it != C.TIME_UNSET && it > 0 }?.let { it / 1000.0 } ?: n.seconds
-        position = 0.0
+        duration = exo.duration.takeIf { it != C.TIME_UNSET && it > 0 }?.let { p.place(it / 1000.0) } ?: n.seconds
+        position = if (mixed) now else 0.0
+        if (mixed) heard = position // what sounded before it was shown isn't a part skipped
         SongCache.precache(queue, index, discoverIds)
         if (more != null && queue.size - index <= 5) topUp()
         report("Playing")
@@ -1021,7 +1171,8 @@ object PlayerModel {
         val it = current ?: return
         realign = null
         val url = Api.keyed("/Audio/${it.id}/stream", mapOf("static" to true, "lib" to if (it.id in savedOnline) 1 else null, "deviceId" to Session.deviceId)) ?: return
-        val old = heardKey == cur?.key
+        val old = heardKey == cur?.key || cur?.join != null && heardId == it.id
+        dropMix()
         val x = track(it, url, file, tee = false)
         waitJob?.cancel()
         triedUniversal = true // already the plain file: a failure goes on to the next song
@@ -1118,7 +1269,7 @@ object PlayerModel {
     // MARK: the next song, ready behind this one
 
     private var prepPending = false
-    private fun needPrep() {
+    fun needPrep() {
         if (prepPending) return
         prepPending = true
         ui.post { prepPending = false; prepareNext(); tell() }
@@ -1133,6 +1284,8 @@ object PlayerModel {
 
     /** Queues the next song behind the playing one (from its saved copy when there is one), so it starts the moment this one ends. */
     private fun prepareNext() {
+        if (cur?.shown == false) return // (the next song is already in what plays)
+        mixSoon()
         // an unplayable next song (offline, not saved) is not queued: the end of this one then skips ahead to one that is; nor an online
         // song not downloaded yet: the server answers its early load with 503; it is loaded when it becomes the current song
         val want = if (repeatMode == "one") null else next?.takeIf { Net.playable(it) && !needsWarm(it) }
@@ -1181,7 +1334,7 @@ object PlayerModel {
         val t = p.currentPosition / 1000.0
         if (heardT >= 0 && p.playWhenReady) { val d = t - heardT; if (d > 0 && d <= 1.5) heard += d }
         heardT = t
-        if (p.duration != C.TIME_UNSET && p.duration > 0) heardDur = p.duration / 1000.0
+        if (cutKey == null && cur?.join == null && p.duration != C.TIME_UNSET && p.duration > 0) heardDur = p.duration / 1000.0
         // kept every 5 s, so a play cut short by the app being closed is still reported at the next launch
         if (clockMs() - heardSaved > 5000) { heardSaved = clockMs(); Prefs.set("scorePending", "$heardId|$heard|$heardDur") }
     }

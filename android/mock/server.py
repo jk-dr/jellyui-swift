@@ -1222,7 +1222,7 @@ def _(h, k):
     h.picture("art" + k, k, 1000, 1000, "")
 
 
-@on("/Monarth/Mix/Clip/([\\w-]+)\\.flac")
+@on("/Monarth/Mix/Clip/([\w-]+)\.flac")
 def _(h, k):
     h.file(k + ".flac", "audio/flac")
 
@@ -1232,7 +1232,7 @@ def _(h, a, b):
     """how two songs join: pending the first time, then the plan make_mix.py wrote beside their files"""
     if not S.sw["mix"]:
         raise Bad(404)
-    fa, fb = (re.sub(r"\\D", "", ((S.lib.items.get(x) or {}).get("_file") or "").split(".")[0]) for x in (a, b))
+    fa, fb = (re.sub(r"\D", "", ((S.lib.items.get(x) or {}).get("_file") or "").split(".")[0]) for x in (a, b))
     path = os.path.join(ARGS.media or "/none", "mix-%s-%s.json" % (fa, fb))
     if not os.path.isfile(path):
         return h.ok({"v": 1, "status": "none"})

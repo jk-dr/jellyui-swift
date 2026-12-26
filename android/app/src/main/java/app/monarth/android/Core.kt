@@ -170,7 +170,7 @@ object Api {
     private val JSON = "application/json".toMediaType()
 
     fun url(path: String, query: Map<String, Any?> = emptyMap()): String? = httpUrl(path, query)?.toString()
-    private fun httpUrl(path: String, query: Map<String, Any?>): HttpUrl? {
+    fun httpUrl(path: String, query: Map<String, Any?>): HttpUrl? {
         val b = (Session.server + path).toHttpUrlOrNull()?.newBuilder() ?: return null
         for (k in query.keys.sorted()) { val v = query[k]?.toString() ?: continue; if (v.isNotEmpty()) b.addQueryParameter(k, v) }
         return b.build()

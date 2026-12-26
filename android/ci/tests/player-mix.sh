@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Songs that run into one another: what is heard is exactly the join the server made, the next song is shown and told at its moment;
+# a pause in a join carries on from there, and skipping in one starts the next song.
+. "$(dirname "$0")/../lib.sh"
+. "$(dirname "$0")/../player.sh"
+joins() { grep -c "mix. joined" "$LOG" || true; }
+wait_joins() { for _ in $(seq "${2:-60}"); do [ "$(joins)" -lt "$1" ] || return 0; sleep 0.5; done; grep "mix\." "$LOG" | tail -20; fail "join $1 did not come"; }
+fresh
+launch play -e songs "$(songs 4 9 3)" -e seek 13 -e tap 1
+wait_said Playing "^$(song 9) " 60
+sleep 14
+adb exec-out run-as "$PKG" cat files/heard.pcm >"$OUT/heard.pcm"
+grep "mix\." "$LOG" | sed 's/.*mix\./mix/' || true
+python3 "$(dirname "$0")/../heard.py" "$MEDIA" 04 09 "$OUT/heard.pcm" || fail "what was heard is not the join"
+rm -f "$OUT/heard.pcm"
+said Stopped | grep -q "^$(song 4) \(59\|60\) " || { said Stopped; fail "the first song was not told as played to its end"; }
+shot second-song
+n=$(joins)
+launch play -e songs "$(songs 9 3 1)" -e seek 14
+wait_joins $((n + 1))
+key MEDIA_PAUSE; sleep 3
+[ "$(said Playing | grep -c "^$(song 3) ")" = 0 ] || fail "the next song was shown while paused"
+key MEDIA_PLAY
+wait_said Playing "^$(song 3) " 20
+adb shell am force-stop "$PKG"
+launch play -e songs "$(songs 1 7 8)" -e seek 12
+wait_joins $((n + 2))
+key MEDIA_NEXT
+wait_said Playing "^$(song 7) 0 " 10
+assert_no_crash

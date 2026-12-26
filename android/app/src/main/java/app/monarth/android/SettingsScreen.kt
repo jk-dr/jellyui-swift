@@ -128,7 +128,7 @@ internal class SettingHit(val label: String, val page: SettingsPage, val words: 
             SettingHit("Show subtitles", SettingsPage.subtitles, "mode captions forced"), SettingHit("Subtitle language", SettingsPage.subtitles, "captions"),
             SettingHit("Text size", SettingsPage.subtitles, "subtitles font"), SettingHit("Bold text", SettingsPage.subtitles, "subtitles font"),
             SettingHit("Dark background", SettingsPage.subtitles, "subtitles box"), SettingHit("Subtitle timing", SettingsPage.subtitles, "offset delay sync"),
-            SettingHit("Show lyrics", SettingsPage.music, "hide cover"), SettingHit("Save played songs", SettingsPage.music, "offline cache"),
+            SettingHit("Show lyrics", SettingsPage.music, "hide cover"), SettingHit("Crossfade", SettingsPage.music, "mix blend beat gapless between songs"), SettingHit("Save played songs", SettingsPage.music, "offline cache"),
             SettingHit("Songs saved ahead", SettingsPage.music, "queue offline preload"), SettingHit("Save songs on Wi-Fi only", SettingsPage.music, "mobile data cellular"),
             SettingHit("Download quality", SettingsPage.downloads, "films episodes size"), SettingHit("Download on Wi-Fi only", SettingsPage.downloads, "mobile data cellular"),
             SettingHit("Slideshow", SettingsPage.photos, "delay seconds pictures"),
@@ -408,6 +408,9 @@ private fun SubtitlesPage() {
 @Composable
 private fun MusicPage() {
     SGroup("Full screen player", "Off shows the cover instead, for every song.") { row { ToggleRow("Show lyrics", !Settings.lyricsHidden) { Settings.lyricsHidden = !it } } }
+    SGroup("Between songs", if (Mixes.supported) "Songs run into one another, on the beat where they fit. Albums played in order stay as they are." else "Your server can't join songs yet.") {
+        row { ToggleRow("Crossfade", Settings.crossfade) { Settings.crossfade = it; PlayerModel.needPrep() } }
+    }
     SGroup("Saved songs", "Songs you play are kept on this phone, so they play offline and use no data the next time.") {
         row { ToggleRow("Save played songs", Settings.songCache) { Settings.songCache = it } }
         if (Settings.songCache) {

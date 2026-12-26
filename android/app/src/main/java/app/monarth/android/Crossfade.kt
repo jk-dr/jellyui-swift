@@ -1,0 +1,374 @@
+package app.monarth.android
+
+import android.media.AudioFormat
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.net.Uri
+import androidx.media3.common.C
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
+import androidx.media3.datasource.BaseDataSource
+import androidx.media3.datasource.DataSpec
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import okhttp3.Request
+import java.io.File
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+
+/** How two songs join, worked out by the server (GET /Monarth/Mix/{A}/{B}): a ready-made clip that begins as the first song and ends
+ *  as the second. Its first second is the first song's own sound, its last second the second song's. */
+class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Double, val outA: Double, val joinB: Double, val inB: Double, val switchAt: Double,
+    points: List<Pair<Double, Double>>, val sizeA: Long, val sizeB: Long) {
+    /** clip seconds to the second song's seconds */
+    private val map = points.filter { it.first < joinB }.sortedBy { it.first } + (joinB to inB)
+
+    /** the first song's place when the clip is at `t` */
+    fun first(t: Double) = outA + t
+    /** the second song's place then: straight lines between the points, normal speed outside them */
+    fun second(t: Double): Double {
+        val f = map.first(); val l = map.last()
+        if (t <= f.first) return max(0.0, f.second + t - f.first)
+        if (t >= l.first) return l.second + t - l.first
+        val i = map.indexOfFirst { it.first > t }; val a = map[i - 1]; val b = map[i]
+        return a.second + (b.second - a.second) * (t - a.first) / max(0.0001, b.first - a.first)
+    }
+
+    companion object {
+        /** The server's answer: a join, or null and the seconds to ask again after (0: there is none). */
+        fun read(text: String): Pair<MixJoin?, Double> {
+            val o = Json.parseToJsonElement(text) as? JsonObject ?: return null to 0.0
+            fun n(k: String) = (o[k] as? JsonPrimitive)?.doubleOrNull
+            fun s(k: String) = (o[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            if (s("status") == "pending") return null to (n("retryIn") ?: 10.0).coerceIn(2.0, 60.0)
+            if (s("status") != "ready") return null to 0.0
+            val key = s("key")?.takeIf { Regex("[A-Za-z0-9_-]{1,80}").matches(it) }; val clip = s("clip")?.takeIf { it.startsWith("/") }
+            val len = n("clipLen"); val outA = n("outA"); val joinB = n("joinB"); val inB = n("inB"); val sw = n("switchAt"); val rate = n("rate")?.toInt()
+            val a = o["sizeA"]?.jsonPrimitive?.longOrNull; val b = o["sizeB"]?.jsonPrimitive?.longOrNull
+            if (key == null || clip == null || len == null || outA == null || joinB == null || inB == null || sw == null || rate == null || a == null || b == null) return null to 0.0
+            if (outA <= 1 || inB < 0 || sw < 1 || sw > joinB || joinB < 1.5 || len < joinB + 0.5 || len >= 120 || rate !in 8000..192_000) return null to 0.0
+            val points = (o["map"] as? JsonArray).orEmpty().mapNotNull { p ->
+                val x = p as? JsonArray ?: return@mapNotNull null
+                if (x.size < 3 || x[1].jsonPrimitive.content != "B") null else (x[0].jsonPrimitive.doubleOrNull ?: return@mapNotNull null) to (x[2].jsonPrimitive.doubleOrNull ?: return@mapNotNull null)
+            }
+            return MixJoin(key, clip, rate, len, outA, joinB, inB, sw, points, a, b) to 0.0
+        }
+    }
+}
+
+/** Asks for joins and keeps their clips. */
+object Mixes {
+    /** false: this server doesn't join songs (it has no such address) */
+    var supported = true
+        private set
+    private val dir get() = File(App.ctx.cacheDir, "mixes")
+
+    suspend fun ask(a: String, b: String): Pair<MixJoin?, Double> = try {
+        MixJoin.read(String(Api.request("/Monarth/Mix/$a/$b", quiet = true, keep = false)))
+    } catch (e: CancellationException) { throw e } catch (e: ApiError) { if (e.status == 404) supported = false; null to 0.0 } catch (e: Exception) { null to 0.0 }
+
+    /** The clip on the phone. A key never changes what it stands for, so a clip is fetched once; the last 30 are kept. */
+    suspend fun file(j: MixJoin): File? = withContext(Dispatchers.IO) {
+        val f = File(dir, j.key + ".flac")
+        if (f.isFile) { f.setLastModified(System.currentTimeMillis()); return@withContext f }
+        val part = File(dir, j.key + ".part")
+        try {
+            val u = Api.httpUrl(j.clip, emptyMap()) ?: return@withContext null
+            dir.mkdirs()
+            songClient.newCall(Request.Builder().url(u).header("Authorization", Session.authHeader()).build()).execute().use { r ->
+                if (r.code != 200) return@withContext null
+                part.outputStream().use { o -> r.body.byteStream().copyTo(o) }
+            }
+            if (!part.renameTo(f)) return@withContext null
+            dir.listFiles().orEmpty().sortedByDescending { it.lastModified() }.drop(30).forEach { it.delete() }
+            f
+        } catch (e: IOException) { part.delete(); null }
+    }
+}
+
+/** Where `ref` (left and right in turn) is found in `hay`: the frame it starts at, looked for from 0 to `most`, or null when nothing
+ *  there is like it. Silence matches anywhere: `guess` then. */
+fun align(ref: ShortArray, hay: ShortArray, most: Int, guess: Int): Int? {
+    val n = ref.size / 2; val last = min(most, hay.size / 2 - n)
+    if (last < 0) return null
+    var loud = 0L
+    for (i in 0 until n) loud += abs(ref[2 * i].toInt()) + abs(ref[2 * i + 1].toInt())
+    if (loud < 8L * n) return guess.coerceIn(0, last) // (quieter than 4 steps of 32768)
+    var best = Long.MAX_VALUE; var at = 0
+    for (p in 0..last) {
+        var e = 0L; var i = 0
+        while (i < n) { e += abs(ref[2 * i] - hay[2 * (p + i)]) + abs(ref[2 * i + 1] - hay[2 * (p + i) + 1]); if (e >= best) break; i++ }
+        if (e < best) { best = e; at = p }
+    }
+    return at.takeIf { best < loud / 4 }
+}
+
+/** A sound file turned into plain samples, 16 bits, left and right, one piece after the other from its start. */
+class Pcm(file: File) : AutoCloseable {
+    private val ex = MediaExtractor()
+    private val codec: MediaCodec
+    val rate: Int
+    private var channels: Int
+    private var encoding = AudioFormat.ENCODING_PCM_16BIT
+    val seconds: Double
+    private var fed = false; private var done = false
+    private val info = MediaCodec.BufferInfo()
+
+    init {
+        var c: MediaCodec? = null
+        try {
+            ex.setDataSource(file.path)
+            val k = (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME).orEmpty().startsWith("audio/") } ?: throw IOException("no sound in it")
+            ex.selectTrack(k)
+            val f = ex.getTrackFormat(k)
+            rate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE); channels = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            seconds = if (f.containsKey(MediaFormat.KEY_DURATION)) f.getLong(MediaFormat.KEY_DURATION) / 1e6 else 0.0
+            f.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+            c = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME)!!)
+            c.configure(f, null, null, 0); c.start()
+            codec = c
+        } catch (e: Exception) { runCatching { c?.release() }; ex.release(); throw if (e is IOException) e else IOException(e) }
+    }
+
+    /** the next piece; null at the end */
+    fun read(): ShortArray? {
+        try {
+            var idle = 0
+            while (!done) {
+                if (!fed) {
+                    val i = codec.dequeueInputBuffer(0)
+                    if (i >= 0) {
+                        val n = ex.readSampleData(codec.getInputBuffer(i)!!, 0)
+                        if (n < 0) { codec.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM); fed = true }
+                        else { codec.queueInputBuffer(i, 0, n, ex.sampleTime, 0); ex.advance() }
+                    }
+                }
+                val o = codec.dequeueOutputBuffer(info, 10_000)
+                if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val f = codec.outputFormat
+                    channels = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    if (f.containsKey(MediaFormat.KEY_PCM_ENCODING)) encoding = f.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                } else if (o >= 0) {
+                    idle = 0
+                    val out = codec.getOutputBuffer(o)!!.order(ByteOrder.nativeOrder())
+                    out.position(info.offset); out.limit(info.offset + info.size)
+                    val x = both(out)
+                    codec.releaseOutputBuffer(o, false)
+                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) done = true
+                    if (x.isNotEmpty()) return x
+                } else if (++idle > 500) throw IOException("the decoder stopped")
+            }
+            return null
+        } catch (e: IllegalStateException) { throw IOException(e) }
+    }
+
+    private fun both(b: ByteBuffer): ShortArray {
+        val wide = when (encoding) { AudioFormat.ENCODING_PCM_16BIT -> 2; AudioFormat.ENCODING_PCM_24BIT_PACKED -> 3; AudioFormat.ENCODING_PCM_FLOAT, AudioFormat.ENCODING_PCM_32BIT -> 4; else -> throw IOException("samples of kind $encoding") }
+        val n = b.remaining() / (wide * channels); val from = b.position()
+        return ShortArray(n * 2) { k ->
+            val p = from + ((k / 2) * channels + if (channels > 1) k % 2 else 0) * wide
+            when (encoding) {
+                AudioFormat.ENCODING_PCM_16BIT -> b.getShort(p)
+                AudioFormat.ENCODING_PCM_24BIT_PACKED -> b.getShort(p + 1)
+                AudioFormat.ENCODING_PCM_32BIT -> b.getShort(p + 2)
+                else -> (b.getFloat(p) * 32768).roundToInt().coerceIn(-32768, 32767).toShort()
+            }
+        }
+    }
+
+    override fun close() { runCatching { codec.stop() }; codec.release(); ex.release() }
+}
+
+/** The clip from `START` on, then the rest of the second song, as one run of samples: the join between them is made here, where the clip
+ *  and the song hold the same sound. */
+class JoinedSound(private val join: MixJoin, private val clip: File, private val song: File) : AutoCloseable {
+    private var a: Pcm? = null
+    private var b: Pcm? = null
+    private var ready = ArrayDeque<ShortArray>()
+    private val rate = join.rate
+    private fun at(s: Double) = (s * rate).roundToLong().toInt()
+
+    fun read(): ShortArray? {
+        ready.removeFirstOrNull()?.let { return it }
+        if (b == null) { open(); return ready.removeFirstOrNull() }
+        return b!!.read()
+    }
+
+    private fun open() {
+        // the whole clip (it is short), up to a little past the join
+        val p = Pcm(clip).also { a = it }
+        if (p.rate != rate) throw IOException("the clip is ${p.rate} a second, not $rate")
+        val end = at(join.joinB + 0.4); val c = ShortArray(end * 2); var n = 0
+        while (n < end) { val x = p.read() ?: break; val k = min(x.size / 2, end - n); x.copyInto(c, n * 2, 0, k * 2); n += k }
+        p.close(); a = null
+        val meet = at(join.joinB + 0.2)
+        if (n < meet + REF) throw IOException("the clip is too short")
+        // the song from its start: entered part way, an MP3 lands a little off and its first moments are wrong
+        val s = Pcm(song); b = s
+        if (s.rate != rate) throw IOException("the song is ${s.rate} a second, not $rate")
+        val slack = at(0.1); val from = at(join.inB + 0.2) - slack // where the clip's `meet` should be, less the slack
+        val need = slack * 2 + REF; val hay = ShortArray(need * 2); var seen = 0; var have = 0; var over: ShortArray? = null
+        while (have < need) {
+            val x = s.read() ?: throw IOException("the song is too short")
+            val f = x.size / 2; val skip = (from - seen).coerceIn(0, f); seen += f
+            val k = min(f - skip, need - have)
+            if (k > 0) { x.copyInto(hay, have * 2, skip * 2, (skip + k) * 2); have += k }
+            if (skip + k < f && have == need) over = x.copyOfRange((skip + k) * 2, x.size)
+        }
+        val i = align(c.copyOfRange(meet * 2, (meet + REF) * 2), hay, slack * 2, slack) ?: slack.also { DebugLog.log("mix", "the clip's end isn't in the song") }
+        DebugLog.log("mix", "the song is found ${i - slack} samples from where it should be")
+        ready += c.copyOfRange(at(START) * 2, meet * 2)
+        val rest = hay.copyOfRange(i * 2, hay.size)
+        for (k in 0 until FADE) for (e in 0..1) rest[2 * k + e] = (c[2 * (meet + k) + e] + (rest[2 * k + e] - c[2 * (meet + k) + e]) * k / FADE).toShort()
+        ready += rest
+        over?.let { ready += it }
+    }
+
+    /** how many samples there will be, about */
+    fun frames(): Long { val s = Pcm(song).use { it.seconds }; return max(0L, ((join.joinB - START + s - join.inB) * rate).roundToLong()) }
+    override fun close() { a?.close(); b?.close() }
+
+    companion object {
+        /** second of the clip it starts at, and where the first song is cut, in seconds after its hand-over: both within the clip's first
+         *  second, which is the first song's own sound */
+        const val START = 0.45; const val CUT = 0.7
+        const val REF = 2048; const val FADE = 384
+    }
+}
+
+/** JoinedSound as a WAV file the player reads (only from its start on: a skip leaves the join, see PlayerModel.seek). */
+class JoinedSource(private val join: MixJoin, private val clip: File, private val song: File) : BaseDataSource(false) {
+    private var sound: JoinedSound? = null
+    private var piece = ByteBuffer.allocate(0)
+    private var left = 0L
+    private var uri: Uri? = null
+
+    override fun open(d: DataSpec): Long {
+        uri = d.uri
+        transferInitializing(d)
+        val s = JoinedSound(join, clip, song).also { sound = it }
+        val bytes = s.frames() * 4
+        piece = header(join.rate, bytes)
+        left = 44 + bytes
+        var skip = d.position
+        while (skip > 0) { if (!piece.hasRemaining() && !more()) break; val k = min(skip, piece.remaining().toLong()).toInt(); piece.position(piece.position() + k); skip -= k; left -= k }
+        transferStarted(d)
+        return left
+    }
+    private fun more(): Boolean {
+        val x = sound?.read() ?: return false
+        piece = ByteBuffer.allocate(x.size * 2).order(ByteOrder.LITTLE_ENDIAN).apply { asShortBuffer().put(x) }
+        return true
+    }
+    override fun read(to: ByteArray, at: Int, n: Int): Int {
+        if (n == 0) return 0
+        if (left <= 0) return C.RESULT_END_OF_INPUT
+        while (!piece.hasRemaining()) if (!more()) return C.RESULT_END_OF_INPUT
+        val k = min(min(n, piece.remaining()).toLong(), left).toInt()
+        piece.get(to, at, k); left -= k
+        bytesTransferred(k)
+        return k
+    }
+    override fun getUri(): Uri? = uri
+    override fun close() { uri = null; sound?.let { it.close(); sound = null; transferEnded() } }
+
+    companion object {
+        fun header(rate: Int, bytes: Long): ByteBuffer = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray()); putInt((36 + bytes).toInt()); put("WAVEfmt ".toByteArray()); putInt(16); putShort(1); putShort(2); putInt(rate); putInt(rate * 4); putShort(4); putShort(16)
+            put("data".toByteArray()); putInt(bytes.toInt()); flip()
+        }
+    }
+}
+
+/** The last step before the sound output. While a join is waiting it holds back the first song's last moments; when the joined sound
+ *  begins, it finds that very place in it and carries on from there. Where a decoder ends a song that is cut (to the nearest
+ *  frame, with silence or without) then doesn't matter. The rest of the time everything passes through. */
+class Joiner : BaseAudioProcessor() {
+    @Volatile var armed = false
+    /** samples of the joined sound left out at its start: the output adds them to its clock */
+    @Volatile var skipped = 0L
+        private set
+    /** (a test listens to what goes out) */
+    @Volatile var tap: ((ShortArray, Int) -> Unit)? = null
+    private var held = ShortArray(0)
+    private var waiting = false
+    private var start = ShortArray(0)
+
+    override fun onConfigure(f: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat =
+        if (f.encoding == C.ENCODING_PCM_16BIT && f.channelCount == 2) f else AudioProcessor.AudioFormat.NOT_SET
+
+    override fun queueInput(b: ByteBuffer) {
+        if (!b.hasRemaining()) return
+        val x = ShortArray(b.remaining() / 2); b.order(ByteOrder.nativeOrder()).asShortBuffer().get(x); b.position(b.limit())
+        if (waiting) { start += x; if (start.size / 2 >= window()) splice(); return }
+        if (!armed) { if (held.isEmpty()) out(x) else { out(held + x); held = ShortArray(0) }; return }
+        val all = held + x; val go = max(0, all.size - HOLD * 2)
+        held = all.copyOfRange(go, all.size)
+        if (go > 0) out(all.copyOf(go))
+    }
+
+    /** the most of the joined sound that is looked through, with the piece looked for after it */
+    private fun window() = (inputAudioFormat.sampleRate * SEARCH).toInt() + JoinedSound.REF
+
+    private fun splice() {
+        waiting = false; armed = false
+        val rate = inputAudioFormat.sampleRate; val n = held.size / 2; val most = min((rate * SEARCH).toInt(), start.size / 2 - JoinedSound.REF)
+        val i = if (n < JoinedSound.REF || most < 0) null else align(held.copyOf(JoinedSound.REF * 2), start, most, ((JoinedSound.CUT - JoinedSound.START) * rate).toInt() - n)
+        if (i == null) { DebugLog.log("mix", "the song's end isn't in the clip"); out(held + start) }
+        else {
+            val rest = start.copyOfRange(i * 2, start.size)
+            for (k in 0 until min(JoinedSound.FADE, rest.size / 2)) for (e in 0..1) rest[2 * k + e] = (held[2 * k + e] + (rest[2 * k + e] - held[2 * k + e]) * k / JoinedSound.FADE).toShort()
+            skipped = i.toLong()
+            DebugLog.log("mix", "joined $i samples in")
+            out(rest)
+        }
+        held = ShortArray(0); start = ShortArray(0)
+    }
+
+    private fun out(x: ShortArray) {
+        if (x.isEmpty()) return
+        tap?.invoke(x, inputAudioFormat.sampleRate)
+        val o = if (hasPendingOutput()) { val old = getOutput(); val copy = ByteArray(old.remaining()); old.get(copy); replaceOutputBuffer(copy.size + x.size * 2).apply { put(copy) } } else replaceOutputBuffer(x.size * 2)
+        o.order(ByteOrder.nativeOrder())
+        for (v in x) o.putShort(v)
+        o.flip()
+    }
+
+    override fun onQueueEndOfStream() {
+        ended = true
+        if (waiting) { splice(); return }
+        if (armed && held.isNotEmpty()) waiting = true else if (held.isNotEmpty()) { out(held); held = ShortArray(0) }
+    }
+    override fun onFlush(m: AudioProcessor.StreamMetadata) {
+        skipped = 0
+        start = ShortArray(0)
+        // (the song ended: what was held back is for the joined sound that comes next. Any other flush is a skip.)
+        if (!ended || !armed) waiting = false
+        if (!waiting) held = ShortArray(0)
+        ended = false
+    }
+    private var ended = false
+    override fun onReset() { waiting = false; held = ShortArray(0); start = ShortArray(0); skipped = 0 }
+
+    companion object { const val HOLD = 6144; const val SEARCH = 0.25 }
+}
+
+/** The player's sound path with a Joiner in it. */
+class JoinerChain(private val joiner: Joiner) : androidx.media3.exoplayer.audio.DefaultAudioSink.DefaultAudioProcessorChain(joiner) {
+    override fun getSkippedOutputFrameCount(): Long = super.getSkippedOutputFrameCount() + joiner.skipped
+}

@@ -32,6 +32,8 @@ object Tour {
         plainGlass = i.hasExtra("plain"); fold = i.getStringExtra("fold")
         route = i.getStringExtra("route"); server = i.getStringExtra("server"); user = i.getStringExtra("user") ?: ""; pass = i.getStringExtra("pass") ?: ""
         songs = i.getStringExtra("songs")?.split(",") ?: emptyList(); more = i.getStringExtra("more"); seek = i.getStringExtra("seek")?.toDoubleOrNull() ?: 0.0; show = i.getStringExtra("show")
+        if (i.hasExtra("tap")) PlayerModel.tap(java.io.File(App.ctx.filesDir, "heard.pcm").outputStream().let { f ->
+            { x, _ -> f.write(java.nio.ByteBuffer.allocate(x.size * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply { asShortBuffer().put(x) }.array()) } })
     }
     suspend fun signIn() {
         val s = server

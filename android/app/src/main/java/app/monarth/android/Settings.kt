@@ -26,6 +26,7 @@ object Settings {
     var subBackground by Pref("s.subBackground", false)
     var subOffset by Pref("s.subOffset", 0.0)
     var lyricsHidden by Pref("s.lyricsHidden", false)
+    var crossfade by Pref("s.crossfade", true)
     var songCache by Pref("s.songCache", true)
     var songCacheMb by Pref("s.songCacheMb", 5120)
     var songCacheWifi by Pref("s.songCacheWifi", true)
@@ -45,7 +46,7 @@ object Settings {
         maxBitrate = 120_000_000; dataBitrate = 4_000_000; skipBack = 10; skipFwd = 30
         segIntro = "ask"; segOutro = "ask"; segRecap = "none"; segPreview = "none"
         subMode = "default"; subLang = ""; subSize = 20; subBold = false; subBackground = false; subOffset = 0.0
-        lyricsHidden = false; songCache = true; songCacheMb = 5120; songCacheWifi = true; songAhead = 2
+        lyricsHidden = false; crossfade = true; songCache = true; songCacheMb = 5120; songCacheWifi = true; songAhead = 2
         dlBitrate = 0; dlWifiOnly = true; slideDelay = 5
         Prefs.d.edit { Prefs.d.all.keys.filter { it.startsWith("s.") }.forEach { remove(it) } }
     }
