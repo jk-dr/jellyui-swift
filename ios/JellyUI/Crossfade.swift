@@ -31,6 +31,13 @@ struct MixJoin {
         map = (p.map ?? []).filter { $0.second && $0.clip < joinB }.sorted { $0.clip < $1.clip } + [.init(clip: joinB, second: true, at: inB)]
     }
 
+    /// the same join for copies of the songs that run `a` and `b` seconds later than the server's
+    init(_ j: MixJoin, a: Double, b: Double) {
+        key = j.key; clip = j.clip; clipLen = j.clipLen; joinB = j.joinB; switchAt = j.switchAt; sizeA = j.sizeA; sizeB = j.sizeB
+        outA = j.outA + a; inB = j.inB + b
+        map = j.map.map { .init(clip: $0.clip, second: true, at: $0.at + b) }
+    }
+
     /// the first song's place when the clip is at `t`
     func first(_ t: Double) -> Double { outA + t }
     /// the second song's place then: straight lines between the points, normal speed outside them
@@ -80,6 +87,45 @@ enum Mixes {
         for (u, _) in old { try? fm.removeItem(at: u) }
     }
 
+    /// Where the clip's sound around `at` lies in a song that should have it at `place`: how many seconds later, or nil when it isn't
+    /// there. A saved copy can be another file than the server's and still be the same sound (other tags, another cover in it).
+    static func shift(_ clip: URL, at: Double, in song: URL, place: Double) async -> Double? {
+        let rate = 48000.0, n = 4800, reach = 4800
+        // (the song is entered half a second early: the first moments of an MP3 entered part way are wrong)
+        guard let c = await samples(clip, from: at, count: n, rate: rate, early: min(0.3, at)),
+              let s = await samples(song, from: place - Double(reach) / rate, count: n + 2 * reach, rate: rate, early: 0.5) else { return nil }
+        var power: Float = 0, best = Float.infinity, off = 0
+        for x in c { power += x * x }
+        guard power > 0.0005 else { return 0 } // (silence is the same anywhere)
+        for k in 0...(2 * reach) {
+            var e: Float = 0, i = 0
+            while i < n { let d = s[k + i] - c[i]; e += d * d; i += 2; if e >= best { break } }
+            if e < best { best = e; off = k }
+        }
+        return best * 2 < power * 0.02 ? Double(off - reach) / rate : nil
+    }
+
+    /// `count` samples (left and right mixed) from a second on
+    private static func samples(_ u: URL, from: Double, count: Int, rate: Double, early: Double) async -> [Float]? {
+        let a = AVURLAsset(url: u, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        guard from >= 0, let t = try? await a.loadTracks(withMediaType: .audio).first, let r = try? AVAssetReader(asset: a) else { return nil }
+        let o = AVAssetReaderTrackOutput(track: t, outputSettings: [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false, AVLinearPCMIsBigEndianKey: false])
+        let start = max(0, from - early)
+        r.timeRange = CMTimeRange(start: Mix.t(start), duration: Mix.t(from - start + Double(count) / rate + 0.2))
+        r.add(o)
+        guard r.startReading() else { return nil }
+        var out = [Float](), first: Double?
+        while let b = o.copyNextSampleBuffer() {
+            guard let d = CMSampleBufferGetDataBuffer(b) else { continue }
+            if first == nil { first = CMSampleBufferGetPresentationTimeStamp(b).seconds }
+            let len = CMBlockBufferGetDataLength(d); var y = [Float](repeating: 0, count: len / 4)
+            CMBlockBufferCopyDataBytes(d, atOffset: 0, dataLength: len, destination: &y); out += y
+        }
+        guard let f = first else { return nil }
+        let i = Int(((from - f) * rate).rounded())
+        return i >= 0 && out.count >= i + count ? Array(out[i..<(i + count)]) : nil
+    }
+
     static func size(_ u: URL) -> Int64 { ((try? FileManager.default.attributesOfItem(atPath: u.path)[.size]) as? NSNumber)?.int64Value ?? -1 }
 }
 
@@ -118,7 +164,7 @@ enum Mixes {
         player.insert(item, after: nil)
     }
 
-    static func t(_ s: Double) -> CMTime { CMTime(value: CMTimeValue((s * 48000).rounded()), timescale: 48000) }
+    nonisolated static func t(_ s: Double) -> CMTime { CMTime(value: CMTimeValue((s * 48000).rounded()), timescale: 48000) }
     private static func over(_ from: Double, _ long: Double) -> CMTimeRange { CMTimeRange(start: t(from), duration: t(long)) }
 
     /// `end`: where in the item the second song hands over in its turn
