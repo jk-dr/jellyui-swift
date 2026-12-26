@@ -26,6 +26,7 @@ final class SongTime {
     var mixing: Bool { on && player.mixing }
     var loop: (from: Double, to: Double, on: Bool)? { shown ? player.loop(Lyr.ahead) : nil }
     var isPlaying: Bool { on && player.isPlaying }
+    var lead: Double? { player.lead(song) }
     /// (lines left behind keep their brightness: they are not dimmed as paused ones are)
     var dimmed: Bool { on && !player.isPlaying }
 }
@@ -50,11 +51,13 @@ final class LyricsClock {
     /// the line that was tapped, and the time the song was sent to (a second before it): it is the sung line from the tap on, so the
     /// line above doesn't light up and the column doesn't move up for that second
     @ObservationIgnored private var pin: (i: Int, from: Double, at: Date)?
+    /// a song coming in cut up: the line it will really be sung from, where the lines wait until it is
+    @ObservationIgnored private var wait: Int?
     func hold(_ i: Int, from: Double) { pin = (i, from, Date()); filled = -1 }
 
     func run(starts: [Double], sstarts: [Double], ends: [Double], sung: [Double], player: SongTime) {
         task?.cancel()
-        self.ends = ends; self.sung = sung
+        self.ends = ends; self.sung = sung; wait = nil
         step(starts, sstarts, player) // the current row now, before the first frame, so an opening screen can scroll to it
         task = Task { @MainActor [weak self] in
             while !Task.isCancelled {
@@ -89,6 +92,13 @@ final class LyricsClock {
             }
             i = min(i, h.last)
         }
+        // the lines before the one it will be sung from run by above it
+        if pin == nil, let at = player.lead {
+            let k = max(0, Lyr.indexAt(sung, at + 0.05))
+            wait = ends.indices.contains(k) && ends[k].isFinite && ends[k] <= at + 0.1 && k + 1 < sung.count ? k + 1 : k
+        }
+        if pin != nil { wait = nil }
+        if let w = wait { if s >= w { wait = nil } else { s = w } }
         let moved = i != idx
         if i != idx { let j = i < idx || i > idx + 1; if j != jumped { jumped = j }; idx = i }
         if s != sidx { sidx = s }
@@ -496,7 +506,7 @@ private struct SeekWatch: View {
 /// How far the lines have slid by themselves in the last fifth of a second (nothing is redrawn for it).
 @MainActor
 /// where the column of lyrics is scrolled to, as last laid out
-private final class Spot { var y: CGFloat? }
+private final class Spot { var y: CGFloat?; var glide = Date.distantPast }
 
 private final class Slide {
     private var past: [(at: Double, y: CGFloat)] = []
@@ -617,6 +627,8 @@ struct LyricsView: View {
             }
             .simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { _ in hold = Date().addingTimeInterval(3); if !browsing { browsing = true } })
             .onChange(of: clock.sidx) { old, new in
+                spot.glide = Date()
+                if synced { check(proxy, new) }
                 guard synced, Date() > hold else { return }
                 if browsing { browsing = false }
                 // a bar that repeats in a join: a line or two back, by a short glide
@@ -644,7 +656,7 @@ struct LyricsView: View {
                 // Opened: only while the lines are being put at their place; the song then moving on to its next line glides as always
                 // (coming back to the app opens them afresh, and a line changing in that moment jumped)
                 let opening = Date().timeIntervalSince(openedAt) < 0.8 && (!placed || old < 0 || new > old + 1)
-                if opening || new > old + 3 || atTop {
+                if opening || new > old + 3 {
                     var t = Transaction(); t.disablesAnimations = true
                     withTransaction(t) { proxy.scrollTo(new, anchor: UnitPoint(x: 0.5, y: anchor)) }
                     return
@@ -702,18 +714,30 @@ struct LyricsView: View {
         }
     }
 
-    /// the lines lie at the top though a line well down is sung (and nobody moved them)
-    private var atTop: Bool { !browsing && (spot.y ?? 100) <= 24 && clock.sidx >= 5 && lines.contains { $0.t != nil } }
-    /// For the first moments on the screen: lines found at the top are put at the sung one, until they stay there.
+    /// The rows are laid out as they are needed, so a jump far down goes by a guess of the heights in between, and now and then
+    /// the lines came to lie somewhere else than at the sung one. So they are sent there once more when they are at rest: nothing
+    /// moves if they lay right.
+    private func again(_ proxy: ScrollViewProxy) async {
+        guard !browsing, Date() > hold, clock.sidx >= 0, lines.contains(where: { $0.t != nil }), Date().timeIntervalSince(spot.glide) > 0.85 else { return }
+        let was = spot.y, i = clock.sidx
+        var t = Transaction(); t.disablesAnimations = true
+        withTransaction(t) { proxy.scrollTo(i, anchor: UnitPoint(x: 0.5, y: anchor)) }
+        try? await Task.sleep(for: .milliseconds(60))
+        if let was, let y = spot.y, clock.sidx == i, abs(y - was) > 4 { DebugLog.log("lyrics", "line \(i) lay \(Int(y - was)) off its place") }
+    }
+    private func check(_ proxy: ScrollViewProxy, _ i: Int) {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(950))
+            if clock.sidx == i { await again(proxy) }
+        }
+    }
+    /// The same for the first moments on the screen, over and over.
     private func rescue(_ proxy: ScrollViewProxy) {
         Task { @MainActor in
             for _ in 0..<12 {
                 try? await Task.sleep(for: .milliseconds(150))
                 if let y = spot.y, scrolled != (y > 24) { scrolled = y > 24 }
-                guard atTop, Date() > hold else { continue }
-                DebugLog.log("lyrics", "at the top, line \(clock.sidx) is sung: put there again")
-                var t = Transaction(); t.disablesAnimations = true
-                withTransaction(t) { proxy.scrollTo(clock.sidx, anchor: UnitPoint(x: 0.5, y: anchor)) }
+                await again(proxy)
             }
         }
     }

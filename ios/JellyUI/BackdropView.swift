@@ -50,6 +50,39 @@ struct CoverPair: Equatable { let a: URL, b: URL; var quick = false }
 /// the second song's background
 struct SweepMask: View { var body: some View { Color.black.opacity(MixSweep.shared.k) } }
 
+/// The colours of the screen's top and bottom edge. The backdrop sets them as it changes its own, and they go over as it does.
+@MainActor @Observable final class EdgeTint {
+    struct Edges: Equatable {
+        var top: Rgb, bottom: Rgb
+        init(_ l: CoverLook) { top = l.top; bottom = l.bottom }
+        static func == (a: Edges, b: Edges) -> Bool { a.top == b.top && a.bottom == b.bottom }
+        func to(_ e: Edges, _ k: Double) -> Edges {
+            func m(_ x: Rgb, _ y: Rgb) -> Rgb { (x.0 + (y.0 - x.0) * k, x.1 + (y.1 - x.1) * k, x.2 + (y.2 - x.2) * k) }
+            var o = self; o.top = m(top, e.top); o.bottom = m(bottom, e.bottom); return o
+        }
+    }
+    fileprivate(set) var a: Edges
+    fileprivate(set) var b: Edges
+    fileprivate(set) var from: Date?
+    fileprivate(set) var len = 0.9
+    /// a join: the two songs' (how far it has come is MixSweep's)
+    fileprivate(set) var pair: (a: Edges, b: Edges)?
+    init(_ u: URL?) { let e = Edges(Self.look(u)); a = e; b = e }
+    fileprivate static func look(_ u: URL?) -> CoverLook { u.map { CoverInk.cached($0) ?? CoverLook() } ?? .monarth }
+    func at(_ d: Date) -> Edges {
+        guard let f = from else { return b }
+        let m = min(1, max(0, d.timeIntervalSince(f) / len))
+        return a.to(b, m * m * (3 - 2 * m))
+    }
+    fileprivate func show(_ e: Edges, over: Double) { a = at(Date()); b = e; len = over; from = a == b ? nil : Date() }
+    fileprivate func rest() { a = b; from = nil }
+    fileprivate func land(_ e: Edges, over: Double?) {
+        if let p = pair { a = p.a.to(p.b, MixSweep.shared.k) }
+        pair = nil; b = e
+        if let over, a != b { len = over; from = Date() } else { a = b; from = nil }
+    }
+}
+
 /// The full-screen backdrop: a lava lamp in the cover's colours. It draws the shader on a small view (1/4 of the screen) and stretches it, so the picture is smooth and cheap.
 struct BackdropView: View {
     let cover: URL?
@@ -60,6 +93,7 @@ struct BackdropView: View {
     var smooth = true
     /// a join: the colours go from the first cover's to the second's by how much of each song is heard
     var pair: CoverPair?
+    let tint: EdgeTint
     private let power = Power.shared
 
     // the lamp's colours (Lava.palette), of the cover shown and of the one fading in
@@ -68,11 +102,12 @@ struct BackdropView: View {
     @State private var fadeFrom: Date?
     @State private var shownCover: URL?
     /// a join: the first song's lamp stands still, as it was at `t`, while the second one's fades in over it (one lamp is drawn, as always)
-    private struct Sweep { let a: [Float], b: [Float], cover: URL, t: Double }
+    private struct Sweep { let a: [Float], b: [Float], first: URL, cover: URL, t: Double }
     @State private var sweep: Sweep?
 
     // the cover's colours are usually known already (the player bar loaded them): the first frame has them, no fade from grey
-    init(cover: URL?, playing: Bool, smooth: Bool = true, covered: Bool = false, pair: CoverPair? = nil) {
+    init(cover: URL?, playing: Bool, smooth: Bool = true, covered: Bool = false, pair: CoverPair? = nil, tint: EdgeTint) {
+        self.tint = tint
         self.pair = pair
         self.cover = cover
         self.playing = playing
@@ -128,7 +163,10 @@ struct BackdropView: View {
         .onChange(of: pair) { _, p in if p == nil || p?.quick == false && sweep != nil { land() } }
         .task(id: pair) {
             guard let pair, let x = await CoverColours.load(pair.a), let y = await CoverColours.load(pair.b), !Task.isCancelled else { return }
-            if pair.quick { clock.both = (Lava.palette(x), Lava.palette(y)) } else { sweep = Sweep(a: Lava.palette(x), b: Lava.palette(y), cover: pair.b, t: clock.t) }
+            _ = await CoverInk.load(pair.a); _ = await CoverInk.load(pair.b)
+            if Task.isCancelled { return }
+            if pair.quick { clock.both = (Lava.palette(x), Lava.palette(y)) } else { sweep = Sweep(a: Lava.palette(x), b: Lava.palette(y), first: pair.a, cover: pair.b, t: clock.t) }
+            tint.pair = (.init(EdgeTint.look(pair.a)), .init(EdgeTint.look(pair.b)))
         }
         .task(id: cover) { await change() }
     }
@@ -150,9 +188,13 @@ struct BackdropView: View {
             let done = cover == s.cover
             a = done || MixSweep.shared.k > 0.5 ? s.b : s.a; b = a; fadeFrom = nil
             if done { shownCover = s.cover } else if shownCover == s.cover { shownCover = nil }
+            let second = done || MixSweep.shared.k > 0.5
+            tint.land(second ? tint.pair?.b ?? .init(EdgeTint.look(s.cover)) : tint.pair?.a ?? .init(EdgeTint.look(s.first)), over: nil)
             sweep = nil
             return
         }
+        let e = MixSweep.shared.k > 0.5 ? tint.pair?.b : tint.pair?.a
+        tint.land(e ?? tint.b, over: 0.35)
         guard let c = clock.drawn else { clock.both = nil; return }
         clock.both = nil; clock.drawn = nil
         a = c; fadeLen = 0.35; fadeFrom = a == b ? nil : Date()
@@ -165,6 +207,7 @@ struct BackdropView: View {
         while !Task.isCancelled {
             if cover == shownCover { return }
             if let cells = await CoverColours.load(cover) {
+                _ = await CoverInk.load(cover)
                 if !Task.isCancelled { show(Lava.palette(cells), cover); await settle() }
                 return
             }
@@ -184,6 +227,7 @@ struct BackdropView: View {
         shownCover = of
         fadeLen = smooth ? 0.9 : 0.35
         fadeFrom = a == b ? nil : Date()
+        tint.show(.init(EdgeTint.look(of)), over: fadeLen)
     }
 
     private func amount(_ now: Date) -> Float {
@@ -195,6 +239,6 @@ struct BackdropView: View {
     /// the fade is over: a paused lamp stops being drawn again
     private func settle() async {
         try? await Task.sleep(nanoseconds: UInt64((fadeLen + 0.1) * 1_000_000_000))
-        if !Task.isCancelled { a = b; fadeFrom = nil }
+        if !Task.isCancelled { a = b; fadeFrom = nil; tint.rest() }
     }
 }
