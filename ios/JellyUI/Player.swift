@@ -63,7 +63,26 @@ final class PlayerModel {
     /// a song whose saved copy isn't the server's file: fetched again once it isn't the one playing
     @ObservationIgnored private var staleSong: String?
     /// two songs are running into one another right now (the full screen says so)
-    private(set) var mixing = false
+    private(set) var mixing = false { didSet { if !mixing, blend != nil { blend = nil } } }
+    /// the two songs of the join under way, for the screen: both songs' lyrics and colours are shown, by how much is heard of each
+    struct Blend: Equatable {
+        let key: String, a: Item, b: Item
+        static func == (x: Blend, y: Blend) -> Bool { x.key == y.key && x.a.id == y.a.id }
+    }
+    private(set) var blend: Blend?
+    /// how much of what is heard (`d` seconds from now) is the second song's, 0 to 1
+    func blendShare(_ d: Double = 0, words: Bool = false) -> Double {
+        guard blend != nil, let r = riding else { return 1 }
+        let t = r.item.currentTime().seconds
+        return t.isFinite ? (words ? r.join.wordShare(t + d) : r.join.slowShare(t + d)) : 0
+    }
+    /// the place in either song of the join under way, `d` seconds from now
+    func blendPlace(_ song: String?, _ d: Double) -> Double? {
+        guard let x = blend, let r = riding, let song, seekTarget == nil, pendingStart == nil else { return nil }
+        let t = r.item.currentTime().seconds
+        guard t.isFinite, x.a.id != x.b.id else { return nil }
+        return song == x.b.id ? r.join.words(second: t + d) : (song == x.a.id ? r.join.words(first: t + d) : nil)
+    }
     /// where the song on the screen runs into the next one
     private(set) var mixMark: MixMark?
     /// and, while it still comes out of the one before, up to where
@@ -1031,6 +1050,7 @@ final class PlayerModel {
         player = m.player
         riding = m
         mixing = true
+        blend = Blend(key: m.join.key, a: a, b: m.b)
         prepared = nil
         currentAV = m.item
         hook()

@@ -405,6 +405,30 @@ struct NowPlaying: View {
         }
     }
 
+    /// both songs' lyrics while one runs into the other
+    private struct Duo { let blend: PlayerModel.Blend, a: [LyricLine], b: [LyricLine] }
+    @State private var duo: Duo?
+    /// the columns of lyrics up: one, or in a join both songs' (`side` 1 the one ending, 2 the one coming in)
+    private struct Column: Identifiable { let id: String, song: String?, lines: [LyricLine], side: Int, ink: Ink? }
+    private var columns: [Column] {
+        if let d = duo, d.blend == pm.blend, showsLyrics {
+            return [(d.blend.a, d.a, 1), (d.blend.b, d.b, 2)].map { s, l, side in
+                Column(id: "\(s.id)|\(woke)", song: s.id, lines: l, side: side, ink: Pic.square(s, 160).flatMap { CoverInk.cached($0)?.ink })
+            }
+        }
+        return lines.isEmpty ? [] : [Column(id: "\(lyricsFor ?? "")|\(woke)", song: lyricsFor, lines: lines, side: 0, ink: nil)]
+    }
+    private func pairUp() {
+        guard let b = pm.blend, b.a.id != b.b.id else { duo = nil; return }
+        func known(_ s: Item) -> [LyricLine]? {
+            guard let l = LyricsMemo.map[s.id] ?? LyricsStore.savedLines(s), l.contains(where: { $0.t != nil }) else { return nil }
+            LyricsMemo.map[s.id] = l; return l
+        }
+        duo = known(b.a).flatMap { a in known(b.b).map { Duo(blend: b, a: a, b: $0) } }
+    }
+    /// the covers of the two songs, whose colours run into one another
+    private var pair: CoverPair? { pm.blend.flatMap { x in Pic.square(x.a, 160).flatMap { a in Pic.square(x.b, 160).map { CoverPair(a: a, b: $0) } } } }
+
     var body: some View {
         let H = UIScreen.main.bounds.height
         let top = Insets.top, bottom = Insets.bottom
@@ -426,20 +450,29 @@ struct NowPlaying: View {
         ZStack {
             Color(hex: 0x0a0a0c)
             // the backdrop is there from the first frame (it came in late and faded up from black)
-            BackdropView(cover: cover, playing: pm.isPlaying, smooth: pm.smoothChange).allowsHitTesting(false)
+            BackdropView(cover: cover, playing: pm.isPlaying, smooth: pm.smoothChange, pair: pair).allowsHitTesting(false)
             if late, let g = Grain.image { Image(uiImage: g).resizable(resizingMode: .tile).allowsHitTesting(false) }
 
             // the lyrics column: 76 under the safe area, 222 above the bottom; the sung line rests in its middle
             ZStack { if showLyrics || lyricsUp || (grab != nil && canLyrics) {
                 ZStack {
-                    if early && !lines.isEmpty {
-                        LyricsView(lines: lines, player: pm, song: lyricsFor, unseen: qp > 1.98 || v > 0.98, topInset: -12, bottomInset: UIScreen.main.bounds.height * 0.4, anchor: qp > 0.5 ? 0.25 : 0.4)
+                    if early { ForEach(columns) { c in
+                        // two songs run into one another: the first one's lines go to the upper half and the next one's come up in the
+                        // lower, each as bright as it is loud. Once it is over the second one's take their usual place
+                        let split = c.side != 0 && qp <= 0.5
+                        LyricsView(lines: c.lines, player: pm, song: c.song, unseen: qp > 1.98 || v > 0.98, topInset: -12, bottomInset: UIScreen.main.bounds.height * 0.4,
+                                   anchor: qp > 0.5 ? 0.25 : (split ? (c.side == 1 ? 0.17 : 0.1) : 0.4), glide: qp > 0.5 ? 0.27 : 0.9, upper: split && c.side == 1, lower: split && c.side == 2)
+                            .modifier(MixFade(side: c.side, hidden: qp > 0.5 && c.song != it?.id))
+                            .offset(y: split && c.side == 2 ? (H - top - 76 - 222 - bottom) * 0.5 : 0)
+                            .animation(.timingCurve(0.5, 0, 0.2, 1, duration: 0.9), value: split)
+                            .allowsHitTesting(c.song == it?.id)
+                            .environment(\.ink, c.ink ?? ink)
                             .transaction(value: showLyrics) { $0.animation = nil } // it fades in at its place, it doesn't scroll there
-                            .id("\(lyricsFor ?? "")|\(woke)") // (and a fresh one on coming back to the app) a new song gets a new column: it starts at its own first line, with no glide from the last song's place
+                            // (and a fresh one on coming back to the app) a new song gets a new column: it starts at its own first line, with no glide from the last song's place
                             // the last song's lines stay, still, and fade out as the new ones come up: taken away at once, the column
                             // was empty for the moment the new one needed to find its place
                             .transition(.asymmetric(insertion: pm.smoothChange ? .opacity.animation(.easeIn(duration: 0.22)) : .identity, removal: .opacity.animation(.easeOut(duration: 0.22))))
-                    }
+                    } }
                     if loading && lines.isEmpty {
                         // centred in the lyrics column, in the lyrics' own type, with a light sweeping across it
                         ShimmerText(text: "Loading lyrics", font: .lato(30), color: ink.color())
@@ -499,7 +532,7 @@ struct NowPlaying: View {
                 .allowsHitTesting(!showLyrics).accessibilityHidden(showLyrics)
             }
 
-            EdgeFades(look: look).opacity(pm.isPlaying ? 1 : 0.4).animation(.easeInOut(duration: 0.7), value: pm.isPlaying)
+            MixEdges(look: look, pair: pair).opacity(pm.isPlaying ? 1 : 0.4).animation(.easeInOut(duration: 0.7), value: pm.isPlaying)
 
             // the strip down the right edge: a swipe up there raises the queue a level (closed -> small -> full), down lowers it or closes the screen.
             // It reaches down to the risen controls, so it works over the small queue too (the shrunk cover no longer covers the right side).
@@ -730,6 +763,7 @@ struct NowPlaying: View {
             if before != after { turn += 1; old = cur }
             cur = c
         }
+        .onChange(of: pm.blend, initial: true) { _, _ in pairUp() }
         .task(id: "\(it?.id ?? "")|\(Net.shared.online)") { await loadSong(it) }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             var t = Transaction(); t.disablesAnimations = true
@@ -752,7 +786,7 @@ struct NowPlaying: View {
             if let u = cover { l = await CoverInk.load(u) }
             if Task.isCancelled { return }
             // (no cover: Monarth's own dark red at the edges, as the backdrop behind them)
-            withAnimation(.easeInOut(duration: pm.smoothChange ? 0.5 : 0.3)) { look = l ?? .monarth }
+            withAnimation(.easeInOut(duration: pm.mixing ? 1.5 : (pm.smoothChange ? 0.5 : 0.3))) { look = l ?? .monarth }
         }
         .task(id: pm.next?.id) { if let n = pm.next, let u = Pic.square(n, 160) { _ = await CoverInk.load(u); _ = await CoverColours.load(u) } }
         .onChange(of: pm.current == nil) { _, none in if none { requestClose() } }
@@ -1111,6 +1145,48 @@ struct EdgeFades: View {
     }
 }
 
+/// In a join: how bright a song's lyrics are, by how much of it is heard. (Its own small view: the lines aren't gone through again each time.)
+private struct MixFade: ViewModifier {
+    let side: Int, hidden: Bool
+    @Environment(PlayerModel.self) private var pm
+    @State private var k = 0.0
+    func body(content: Content) -> some View {
+        content.opacity(side == 0 ? 1 : pow(side == 1 ? 1 - k : k, 0.6))
+            .opacity(hidden ? 0 : 1).animation(.easeInOut(duration: 0.4), value: hidden)
+            .followsMix(side != 0, words: true) { k = $0 }
+    }
+}
+
+/// The colours at the top and bottom edge, running from one song's to the next one's in a join.
+private struct MixEdges: View {
+    let look: CoverLook, pair: CoverPair?
+    @State private var k = 0.0
+    var body: some View {
+        ZStack {
+            if let p = pair, let a = CoverInk.cached(p.a), let b = CoverInk.cached(p.b) {
+                func mix(_ x: Rgb, _ y: Rgb) -> Rgb { (x.0 + (y.0 - x.0) * k, x.1 + (y.1 - x.1) * k, x.2 + (y.2 - x.2) * k) }
+                return AnyView(EdgeFades(look: CoverLook(ink: look.ink, top: mix(a.top, b.top), bottom: mix(a.bottom, b.bottom))))
+            }
+            return AnyView(EdgeFades(look: look))
+        }.followsMix(pair != nil) { k = $0 }
+    }
+}
+
+private extension View {
+    /// five times a second while a join is under way: how much of the second song is heard, glided to
+    func followsMix(_ on: Bool, words: Bool = false, _ set: @escaping (Double) -> Void) -> some View {
+        task(id: on) {
+            guard on else { return }
+            set(PlayerModel.shared.blendShare(words: words))
+            while !Task.isCancelled {
+                withAnimation(.linear(duration: 0.2)) { set(PlayerModel.shared.blendShare(0.2, words: words)) }
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                await Front.wait()
+            }
+        }
+    }
+}
+
 /// A light that runs from left to right through what is drawn, which is dimmed meanwhile.
 private struct Shimmer: ViewModifier {
     let on: Bool
@@ -1191,7 +1267,10 @@ struct PlayBar: View {
                 bar
                     // while two songs run into one another: its name over the bar
                     .overlay(alignment: .top) {
-                        Text("Mixing").font(.q(13)).tracking(1.6).padding(.trailing, -1.6).heavy(0.9).foregroundStyle(ink.color()).shimmer(pm.mixing)
+                        HStack(spacing: 6) {
+                            Sym("mix", 14)
+                            Text("Mixing").font(.q(13)).tracking(1.6).padding(.trailing, -1.6).heavy(0.9)
+                        }.foregroundStyle(ink.color()).shimmer(pm.mixing)
                             .padding(.horizontal, 12).padding(.vertical, 5).background(ink.color(0.16), in: Capsule())
                             .opacity(pm.mixing ? 1 : 0).animation(.easeInOut(duration: 0.6), value: pm.mixing)
                             .offset(y: -18).allowsHitTesting(false).accessibilityHidden(!pm.mixing)
