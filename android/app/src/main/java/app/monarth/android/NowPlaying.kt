@@ -901,13 +901,22 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier) {
                     // (what has been played is lighter there, so the light shows on it too)
                     // (it fades in and out along the bar instead of beginning with an edge, except at the bar's own ends)
                     val e = min(16.dp.toPx(), l * 0.4f)
-                    fun soft(p: Float) = min(if (s > 1) (p - s) / e else 1f, if (s + l < size.width - 1) (s + l - p) / e else 1f).coerceIn(0f, 1f)
-                    fun along(f: (Float) -> Float) = androidx.compose.ui.graphics.Brush.horizontalGradient(List(33) { n -> i.color(f(s + l * n / 32).coerceIn(0f, 1f).toDouble()) }, s, s + l)
+                    val open0 = s > 1; val open1 = s + l < size.width - 1
+                    fun soft(p: Float) = min(if (open0) (p - s) / e else 1f, if (open1) (s + l - p) / e else 1f).coerceIn(0f, 1f)
+                    // (few steps: a gradient of many made a program so big that some graphics drivers, the emulator's too, died of it)
+                    fun along(edge: Float, middle: Float): androidx.compose.ui.graphics.Brush {
+                        val m = i.color(middle.toDouble()); val n = i.color(edge.toDouble())
+                        return androidx.compose.ui.graphics.Brush.horizontalGradient(0f to if (open0) n else m, e / l to m, 1 - e / l to m, 1f to if (open1) n else m, startX = s, endX = s + l)
+                    }
                     fill(1f, done, s)
-                    if (x > max(s, done)) clipRect(max(s, done), 0f, s + l, size.height) { drawRoundRect(along { 1 - 0.45f * g * soft(it) }, Offset(0f, y), Size(x, h), CornerRadius(min(h, x) / 2, h / 2)) }
+                    if (x > max(s, done)) clipRect(max(s, done), 0f, s + l, size.height) { drawRoundRect(along(1f, 1 - 0.45f * g), Offset(0f, y), Size(x, h), CornerRadius(min(h, x) / 2, h / 2)) }
                     done = max(done, s + l)
-                    val w = max(14.dp.toPx(), l * 0.6f); val at = s - w + (l + 1.8f * w) * beam.value + w / 2
-                    clipRect(s, 0f, s + l, size.height) { drawRoundRect(along { p -> g * soft(p) * (0.22f + if (beam.value >= 0) 0.8f * (1 - kotlin.math.abs(p - at) / (w / 2)).coerceAtLeast(0f) else 0f) }, Offset(0f, y), Size(size.width, h), r) }
+                    clipRect(s, 0f, s + l, size.height) {
+                        drawRoundRect(along(0f, 0.22f * g), Offset(0f, y), Size(size.width, h), r)
+                        val w = max(14.dp.toPx(), l * 0.6f); val at = s - w + (l + 1.8f * w) * beam.value + w / 2
+                        val bright = 0.8f * g * soft(at)
+                        if (beam.value >= 0 && bright > 0) drawRoundRect(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(i.color(0.0), i.color(bright.toDouble()), i.color(0.0)), at - w / 2, at + w / 2), Offset(0f, y), Size(size.width, h), r)
+                    }
                 }
                 fill(1f, done, size.width)
                 drawCircle(i.solid, kotlin.math.round(7.dp.toPx()) * thumb.value * (if (drag != null) 1f else 1f + 0.1f * flash.value * mix.value), Offset(kotlin.math.round(x), size.height / 2), alpha = if (drag != null) 1f else 1f - 0.25f * flash.value * mix.value) // (whole pixels, or its edges seem to pulse)
