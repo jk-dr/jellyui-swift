@@ -6,13 +6,46 @@ import SwiftUI
 // MARK: - Whether the app is on screen
 
 /// Music keeps the app running in the background, so loops that only serve what is on screen wait here until it is back.
+/// The app isn't on the screen. Everything that moves by itself stops then: with music playing the app goes on running out of sight,
+/// SwiftUI went on drawing there as fast as it could, and iOS closes an app that keeps the processor that busy (it did: "cpu_resource_fatal").
+@Observable final class Away {
+    static let shared = Away()
+    fileprivate(set) var on = false
+}
+
+/// An endless movement: started when the view comes, taken away with the app out of sight, started afresh when it is back.
+struct Endless: ViewModifier {
+    let movement: Animation, move: (Bool) -> Void
+    func body(content: Content) -> some View {
+        content.id(Away.shared.on).transition(.identity).onChange(of: Away.shared.on, initial: true) { _, away in
+            var t = Transaction(); t.disablesAnimations = true
+            withTransaction(t) { move(false) }
+            if !away { withAnimation(movement) { move(true) } }
+        }
+    }
+}
+extension View { func endless(_ a: Animation, _ move: @escaping (Bool) -> Void) -> some View { modifier(Endless(movement: a, move: move)) } }
+
 @MainActor enum Front {
     nonisolated(unsafe) private(set) static var away = false // (set and read on the main thread)
     /// called once at launch, before the app can go to the background
     static func start() {
         let nc = NotificationCenter.default
-        nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in away = true }
-        nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in away = false }
+        nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in away = true; Away.shared.on = true; watch() }
+        nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in away = false; Away.shared.on = false }
+    }
+    /// the log says so when the app is busy out of sight
+    nonisolated private static func watch() {
+        func used() -> Double { var u = rusage(); getrusage(RUSAGE_SELF, &u); return Double(u.ru_utime.tv_sec + u.ru_stime.tv_sec) + Double(u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6 }
+        func look(_ was: Double, _ at: Date) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) {
+                guard away else { return }
+                let u = used(), s = Date().timeIntervalSince(at)
+                if s > 1, (u - was) / s > 0.3 { DebugLog.log("app", "busy in the background: \(Int((u - was) / s * 100))% over \(Int(s)) s") }
+                look(u, Date())
+            }
+        }
+        look(used(), Date())
     }
     static func wait() async {
         guard away else { return }

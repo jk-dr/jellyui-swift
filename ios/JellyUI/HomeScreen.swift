@@ -306,7 +306,7 @@ private struct LibraryArt: View {
             if let s = p.scene {
                 // the scene fills the tile 16% larger, with room to drift 6% each way (a 32-second round trip). It moves about
                 // 2 points a second at most, so 15 frames a second is as smooth as more
-                TimelineView(.animation(minimumInterval: 1 / 15, paused: !moving || still || ProcessInfo.processInfo.isLowPowerModeEnabled)) { t in
+                TimelineView(.animation(minimumInterval: 1 / 15, paused: Away.shared.on || !moving || still || ProcessInfo.processInfo.isLowPowerModeEnabled)) { t in
                     let x = -cos(t.date.timeIntervalSinceReferenceDate * .pi / 16) * 0.06 * w
                     Pic_(s, radius: 0).frame(width: w * 1.16, height: h * 1.16).offset(x: x)
                 }

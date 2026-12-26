@@ -638,7 +638,7 @@ struct PullSpinner: View {
             .frame(width: 18, height: 18)
             .rotationEffect(.degrees(spinning ? turn : -90))
             .opacity(spinning ? 1 : Double(min(1, progress * 1.5)))
-            .onChange(of: spinning, initial: true) { _, on in
+            .onChange(of: spinning && !Away.shared.on, initial: true) { _, on in
                 guard on else { return }
                 turn = -90
                 withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) { turn = 270 }

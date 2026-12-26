@@ -84,7 +84,7 @@ struct BackdropView: View {
             let w = geo.size.width / divisor
             let h = geo.size.height / divisor
             // the blobs drift slowly: 30 frames a second looks the same as 60 and costs the graphics chip half as much
-            TimelineView(.animation(minimumInterval: power.low ? 1.0 / 20.0 : 1.0 / 30.0, paused: covered || (!playing && fadeFrom == nil))) { tl in
+            TimelineView(.animation(minimumInterval: power.low ? 1.0 / 20.0 : 1.0 / 30.0, paused: Away.shared.on || covered || (!playing && fadeFrom == nil))) { tl in
                 Rectangle()
                     .fill(Color.black)
                     .frame(width: w, height: h)

@@ -397,7 +397,7 @@ private struct SessionBar: View {
         return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
     }
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { _ in
+        TimelineView(.animation(minimumInterval: 1, paused: Away.shared.on)) { _ in
             let at = live.position(w, pm), all = live.length(w, pm)
             VStack(spacing: 6) {
                 if all > 0 { Bar(part: at / all) }

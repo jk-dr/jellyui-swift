@@ -475,7 +475,7 @@ private struct SavedGlint: View {
                            startPoint: UnitPoint(x: 0, y: 0.29), endPoint: UnitPoint(x: 1, y: 0.71))
                 .frame(width: w * 2.5, height: g.size.height)
                 .offset(x: go ? w * 0.9 : -w * 2.4)
-                .onAppear { withAnimation(.linear(duration: 3.2).repeatForever(autoreverses: false)) { go = true } }
+                .endless(.linear(duration: 3.2).repeatForever(autoreverses: false)) { go = $0 }
         }
         .mask(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(lineWidth: 2))
         .allowsHitTesting(false)
@@ -495,7 +495,7 @@ struct Skeleton: View {
     var body: some View {
         RoundedRectangle(cornerRadius: radius, style: .continuous).fill(Color.surfaceHi)
             .frame(width: width, height: height).opacity(on ? 1 : 0.5)
-            .onAppear { withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { on = true } }
+            .endless(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { on = $0 }
     }
 }
 

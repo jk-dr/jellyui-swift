@@ -100,7 +100,10 @@ final class PlayerModel {
     var next: Item? { queue.indices.contains(index + 1) ? queue[index + 1] : nil }
 
     /// the exact playback time right now (read by the lyrics every frame; it is not observable on purpose)
+    /// the queue has played to its end: the bar stays there (the song itself waits at its start for the next press of play)
+    private(set) var atEnd = false
     var now: Double {
+        if atEnd { return duration > 0 ? duration : current?.seconds ?? 0 }
         if let s = seekTarget { return s }
         let t = player.currentTime().seconds
         return t.isFinite ? place(t) : position
@@ -357,12 +360,12 @@ final class PlayerModel {
         // at the end of an endless queue: wait for the songs on their way (topUp carries on from here)
         if fetchingMore { pendingEnd = auto; return }
         if repeatMode == "all", let j = playableIndex(from: 0, step: 1) { jump(to: j, auto: auto) }
-        else if auto { report("Stopped"); load(autoplay: false) } // back at its start, stopped (not started and paused: that was heard, and told the server it was playing)
+        else if auto { report("Stopped"); load(autoplay: false); atEnd = true; seeks += 1 } // back at its start, stopped, though the bar stays at the end (not started and paused: that was heard, and told the server it was playing)
         else { stop() }
     }
 
     func previous() {
-        if now <= 3, index > 0, let j = playableIndex(from: index - 1, step: -1) { jump(to: j); return }
+        if !atEnd, now <= 3, index > 0, let j = playableIndex(from: index - 1, step: -1) { jump(to: j); return }
         // back to the start of this song, playing (also from a pause)
         seek(to: 0)
         play()
@@ -376,6 +379,7 @@ final class PlayerModel {
     }
 
     func play() {
+        if atEnd { atEnd = false; seeks += 1 }
         wantsPlay = true
         interrupted = false
         if warming { loading = true; return } // it starts by itself once its first bytes are in
@@ -405,6 +409,7 @@ final class PlayerModel {
     }
 
     func seek(to s: Double) {
+        atEnd = false
         sampleHeard()
         heardT = -1 // the next sample starts counting again from wherever the seek lands
         // The song isn't there yet: still being fetched (warming), waiting to be tried again (holding), stopped by an error, or still
@@ -716,6 +721,7 @@ final class PlayerModel {
     @ObservationIgnored private var warmStart = 0.0
 
     private func load(universal: Bool = false, autoplay: Bool = true, at start: Double = 0) {
+        if atEnd { atEnd = false }
         guard let it = current else { return }
         endHold()
         stallTask?.cancel()
@@ -1084,7 +1090,7 @@ final class PlayerModel {
         }
         let from = max(0, index - 100)
         ud.set(index - from, forKey: "pq.index")
-        ud.set(now.isFinite ? max(0, now) : 0, forKey: "pq.pos")
+        ud.set(now.isFinite && !atEnd ? max(0, now) : 0, forKey: "pq.pos")
         guard queueRev != savedRev || from != savedFrom else { return }
         savedRev = queueRev; savedFrom = from
         let s = Saved(queue: Array(queue[from..<min(queue.count, from + 500)]), from: from, more: more?.source)

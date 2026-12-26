@@ -602,7 +602,7 @@ struct PicRetryMark: View {
                 }
                 .mask(Image(sym: "wifi.slash").resizable().scaledToFit())
             }
-            .onAppear { withAnimation(.linear(duration: 1.4).repeatForever(autoreverses: false)) { phase = 1 } }
+            .endless(.linear(duration: 1.4).repeatForever(autoreverses: false)) { phase = $0 ? 1 : 0 }
             .accessibilityLabel("Picture not loaded")
     }
 }

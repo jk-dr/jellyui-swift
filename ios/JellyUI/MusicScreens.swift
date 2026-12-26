@@ -289,7 +289,7 @@ struct MixStrip: View {
         let period = Double(n) * 5 // the web's: 5 s a cover
         return Color.clear.frame(maxWidth: .infinity).frame(height: 104).overlay(alignment: .leading) {
             // 30 frames a second is smooth at this speed (under a point a frame); stopped off screen and in the background
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: still || !seen || phase != .active || ProcessInfo.processInfo.isLowPowerModeEnabled)) { tl in
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: Away.shared.on || still || !seen || phase != .active || ProcessInfo.processInfo.isLowPowerModeEnabled)) { tl in
             let t = tl.date.timeIntervalSince(start).truncatingRemainder(dividingBy: period)
             HStack(spacing: 10) {
                 ForEach(0..<(row.isEmpty ? 40 : n * 2), id: \.self) { k in

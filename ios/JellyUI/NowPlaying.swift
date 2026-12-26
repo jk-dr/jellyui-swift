@@ -60,6 +60,7 @@ struct MarqueeText: View {
                     line.fixedSize()
                     line.fixedSize()
                 }.offset(x: x).id(slide).transition(.identity).frame(width: box, alignment: .leading)
+                .onChange(of: Away.shared.on) { _, away in if away { reset() } } // (a slide under way ends: it isn't drawn on out of sight)
                 .task(id: "\(text)|\(d)|\(hidden || still)") {
                     if hidden || still { reset(); return }
                     while !Task.isCancelled {
@@ -67,10 +68,10 @@ struct MarqueeText: View {
                         try? await Task.sleep(nanoseconds: UInt64(HOLD * 1e9))
                         await Front.wait()
                         if Task.isCancelled { return }
-                        let end = Ended()
+                        let end = Ended(), mine = slide
                         withAnimation(.linear(duration: cruise)) { x = -d } completion: { end.yes = true }
                         try? await Task.sleep(nanoseconds: UInt64(cruise * 1e9))
-                        while !end.yes, !Task.isCancelled { try? await Task.sleep(nanoseconds: 50_000_000) }
+                        while !end.yes, slide == mine, !Task.isCancelled { try? await Task.sleep(nanoseconds: 50_000_000) }
                         await Front.wait()
                     }
                 }
@@ -1056,7 +1057,7 @@ struct ShimmerText: View {
                 }
                 .mask(Text(text).font(font))
             }
-            .onAppear { withAnimation(.linear(duration: 1.5).repeatForever(autoreverses: false)) { phase = 1 } }
+            .endless(.linear(duration: 1.5).repeatForever(autoreverses: false)) { phase = $0 ? 1 : 0 }
             .accessibilityLabel(text)
     }
 }
@@ -1068,7 +1069,7 @@ struct Spinner: View {
         Group {
             if show {
                 Circle().trim(from: 0, to: 0.75).stroke(Color.white.opacity(0.85), lineWidth: 3).frame(width: 26, height: 26).rotationEffect(.degrees(rot)).opacity(0.8)
-                    .onAppear { withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) { rot = 360 } }
+                    .endless(.linear(duration: 0.9).repeatForever(autoreverses: false)) { rot = $0 ? 360 : 0 }
             }
         }.task { try? await Task.sleep(nanoseconds: 300_000_000); show = true }
     }
@@ -1119,7 +1120,7 @@ private struct Shimmer: ViewModifier {
         content.mask {
             ZStack {
                 if on {
-                    TimelineView(.animation(minimumInterval: 1 / 30, paused: still)) { c in
+                    TimelineView(.animation(minimumInterval: 1 / 30, paused: Away.shared.on || still)) { c in
                         let p = still ? 0.5 : c.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.9) / 1.9 * 1.8 - 0.4
                         LinearGradient(colors: [.white.opacity(0.4), .white, .white.opacity(0.4)], startPoint: UnitPoint(x: p - 0.28, y: 0.5), endPoint: UnitPoint(x: p + 0.28, y: 0.5))
                     }
@@ -1135,7 +1136,7 @@ private extension View { func shimmer(_ on: Bool) -> some View { modifier(Shimme
 /// The part of the bar where two songs run into one another: a little brighter, with a soft light running through it.
 /// (The light is moved by the system, not drawn again and again by the app: it is there for most of a song.)
 private struct MixGlow: View {
-    let ink: Ink, width: CGFloat, playing: Bool
+    let ink: Ink, width: CGFloat, playing: Bool, edges: LinearGradient
     @Environment(\.accessibilityReduceMotion) private var still
     @State private var run = false
     @State private var shown = false
@@ -1143,27 +1144,28 @@ private struct MixGlow: View {
     var body: some View {
         let beam = max(14, width * 0.6)
         ZStack(alignment: .leading) {
-            Capsule().fill(ink.color(0.22))
+            Rectangle().fill(ink.color(0.22))
             if playing && !still {
                 LinearGradient(colors: [ink.color(0), ink.color(0.8), ink.color(0)], startPoint: .leading, endPoint: .trailing)
                     .frame(width: beam).offset(x: run ? width + beam * 0.8 : -beam)
-                    .onAppear { run = false; withAnimation(.linear(duration: 2.2).repeatForever(autoreverses: false)) { run = true } }
+                    .endless(.linear(duration: 2.2).repeatForever(autoreverses: false)) { run = $0 }
             }
         }
-        .frame(width: width, height: 6).clipShape(Capsule())
+        .frame(width: width, height: 6).clipped().mask(edges)
         .opacity(shown ? 1 : 0).onAppear { withAnimation(.easeOut(duration: 0.6)) { shown = true } }
         .allowsHitTesting(false)
     }
 }
 
-/// The bar's dot. It flashes softly while two songs run into one another: only its brightness changes, never its size.
+/// The bar's dot. It flashes softly while two songs run into one another: a little fainter and a little larger, and back.
 private struct BarDot: View {
     let ink: Ink, flashing: Bool
     @Environment(\.accessibilityReduceMotion) private var still
     @State private var dim = false
     var body: some View {
-        Circle().fill(ink.solid).frame(width: 14, height: 14).opacity(dim ? 0.2 : 1)
-            .onChange(of: flashing && !still, initial: true) { _, on in
+        Circle().fill(ink.solid).frame(width: 14, height: 14).scaleEffect(dim ? 1.3 : 1).opacity(dim ? 0.75 : 1)
+            .id(Away.shared.on).transition(.identity)
+            .onChange(of: flashing && !still && !Away.shared.on, initial: true) { _, on in
                 if on { withAnimation(.easeInOut(duration: 0.5).repeatForever(autoreverses: true)) { dim = true } }
                 else if dim { withAnimation(.easeOut(duration: 0.25)) { dim = false } }
             }
@@ -1205,9 +1207,16 @@ struct PlayBar: View {
         return (max(0, min(w - l, m.tail ? b - l : (a + b - l) / 2)), l)
     }
 
+    /// a mark fades in and out along the bar instead of beginning with an edge (not where it meets the bar's own end)
+    private func soft(_ s: (x: CGFloat, w: CGFloat), _ w: CGFloat) -> LinearGradient {
+        let e = min(16, s.w * 0.4) / max(1, s.w)
+        return LinearGradient(stops: [.init(color: .black.opacity(s.x > 1 ? 0 : 1), location: 0), .init(color: .black, location: e), .init(color: .black, location: 1 - e),
+                                      .init(color: .black.opacity(s.x + s.w < w - 1 ? 0 : 1), location: 1)], startPoint: .leading, endPoint: .trailing)
+    }
+
     private var now: some View {
         // (the label changes once a second)
-        TimelineView(.animation(minimumInterval: 0.2, paused: !pm.isPlaying && drag == nil)) { _ in
+        TimelineView(.animation(minimumInterval: 0.2, paused: Away.shared.on || !pm.isPlaying && drag == nil)) { _ in
             Text(timeText(drag.map { $0 * duration } ?? min(pm.now, duration > 0 ? duration : pm.now))).font(.system(size: 11)).monospacedDigit()
                 .foregroundStyle(ink.color()).frame(minWidth: 34, alignment: .leading)
         }
@@ -1220,7 +1229,7 @@ struct PlayBar: View {
     private var bar: some View {
             GeometryReader { g in
                 // ten times a second: on a three-minute song the bar moves two points a second, so a step is a fifth of a point
-                TimelineView(.animation(minimumInterval: 0.1, paused: !pm.isPlaying && drag == nil)) { _ in
+                TimelineView(.animation(minimumInterval: 0.1, paused: Away.shared.on || !pm.isPlaying && drag == nil)) { _ in
                     let _ = pm.position // read here too: a seek while paused moves the bar, not only the time under it
                     let marks = [pm.mixTail, pm.mixMark].compactMap { $0 }.filter { $0.id == pm.current?.id && duration > 0 }
                     let f: CGFloat = CGFloat(drag ?? (duration > 0 ? max(0, min(1, pm.now / duration)) : 0))
@@ -1234,14 +1243,16 @@ struct PlayBar: View {
                                     Color.white
                                     ForEach(marks, id: \.self) { m in
                                         let s = span(m, g.size.width)
-                                        Color.black.opacity(0.45).frame(width: s.w).offset(x: s.x).blendMode(.destinationOut)
+                                        soft(s, g.size.width).opacity(0.45).frame(width: s.w).offset(x: s.x).blendMode(.destinationOut)
                                     }
                                 }.compositingGroup()
                             }
-                        ForEach(marks, id: \.self) { m in
-                            let s = span(m, g.size.width)
-                            MixGlow(ink: ink, width: s.w, playing: pm.isPlaying).offset(x: s.x)
-                        }
+                        ZStack(alignment: .leading) {
+                            ForEach(marks, id: \.self) { m in
+                                let s = span(m, g.size.width)
+                                MixGlow(ink: ink, width: s.w, playing: pm.isPlaying, edges: soft(s, g.size.width)).offset(x: s.x)
+                            }
+                        }.frame(width: g.size.width, height: 6, alignment: .leading).clipShape(Capsule())
                         BarDot(ink: ink, flashing: pm.mixing && pm.isPlaying && drag == nil).scaleEffect(drag != nil ? 1.25 : 1)
                             // (whole pixels: between two, its edges are drawn softer and it seems to pulse)
                             .offset(x: ((g.size.width * f - 7) * UIScreen.main.scale).rounded() / UIScreen.main.scale)
