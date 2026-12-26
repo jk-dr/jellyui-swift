@@ -105,6 +105,16 @@ private fun Results.joined(o: Results): Results {
     fun both(a: List<Item>, b: List<Item>) = (a + b).distinctBy { it.id }
     return Results(both(movies, o.movies), both(shows, o.shows), both(artists, o.artists), both(albums, o.albums), both(songs, o.songs), both(playlists, o.playlists), both(books, o.books))
 }
+/** every row in the web's order for `term`: the closest names first, songs this person listens to above ones they don't */
+private fun Results.ranked(term: String, slips: Map<String, Double> = emptyMap()): Results {
+    fun r(l: List<Item>) = Scores.ranked(l, term, slips)
+    return Results(r(movies), r(shows), r(artists), r(albums), r(songs), r(playlists), books)
+}
+/** the kinds that found something, the one with the closest name first (the web's order of its groups) */
+private fun Results.best(term: String, slips: Map<String, Double> = emptyMap()): List<String> {
+    val rows = mapOf("movies" to movies, "shows" to shows, "books" to books, "music" to songs, "artists" to artists, "albums" to albums, "playlists" to playlists)
+    return kinds.sortedByDescending { k -> rows[k]?.maxOfOrNull { Scores.points(it, term, slips) } ?: 0.0 }
+}
 /** the ones that have every word of `term` too */
 private fun Results.fitting(term: String): Results {
     fun f(l: List<Item>): List<Item> = if (l.isEmpty()) l else nearest(l, term).first
@@ -119,6 +129,8 @@ private data class Disc<T>(val term: String = "", val pool: List<T> = emptyList(
 
 @Serializable private data class HintsAnswer(val searchHints: List<Item>? = null)
 @Serializable private data class ShowsAnswer(val items: List<SeerrTile>? = null, val more: Boolean? = null)
+/** `fz`: how many typing mistakes away a find is, by id */
+@Serializable private data class FindAnswer(val items: List<Item> = emptyList(), val fz: Map<String, Double>? = null)
 @Serializable private data class SuggestAnswer(val suggestion: String? = null)
 
 /** lower case, without apostrophes or accents, every other mark a space: for comparing what was typed with names */
@@ -191,9 +203,9 @@ fun SearchScreen() {
         // what is saved on this phone shows at once, before the server answers (on slow Wi-Fi that can take a while)
         // with what the last words found that still fits: typing on doesn't empty the page and fill it again
         val was = res
-        val mine = withContext(Dispatchers.Default) { localHits(term).let { m -> if (offline) m else m.joined(was.fitting(term)) } }
+        val (mine, first) = withContext(Dispatchers.Default) { localHits(term).let { m -> if (offline) m else m.joined(was.fitting(term)).ranked(term) }.let { it to it.best(term) } }
         res = mine; error = ""; dym = ""
-        order = mine.kinds
+        order = first
         if (offline) { loading = false; return@LaunchedEffect }
         loading = true
         delay(250)
@@ -202,19 +214,26 @@ fun SearchScreen() {
             // (Jellyfin's own search is what the YouTube / SoundCloud plugin hooks into: it went online on every search)
             val plain = term.filter { it !in "\u2019\u2018'`" } // "don't" also as "dont"
             val ask = mapOf("q" to term, "limit" to 80, "alt" to plain.takeIf { it != term })
-            val (found, books) = coroutineScope { val shelf = async { findBooks(term) }; attempt { Api.get<ItemsResult>("/JellyUI/Find", ask) } to shelf.await() }
+            val (found, books) = coroutineScope { val shelf = async { findBooks(term) }; attempt { Api.get<FindAnswer>("/JellyUI/Find", ask) } to shelf.await() }
             // (nothing at all: asked once more, to say what went wrong)
-            val r = (found ?: if (books.isEmpty()) Api.get<ItemsResult>("/JellyUI/Find", ask) else ItemsResult()).items.filter { !it.isVirtual }.distinctBy { it.id }
+            val r = (found ?: if (books.isEmpty()) Api.get<FindAnswer>("/JellyUI/Find", ask) else FindAnswer()).items.filter { !it.isVirtual }.distinctBy { it.id }
             fun by(t: String) = r.filter { it.type == t }
             // what is showing stays exactly where it is: the server's other finds go in behind it, and rows it adds go under the ones there
-            val all = mine.joined(Results(by("Movie"), by("Series"), by("MusicArtist"), by("MusicAlbum"), by("Audio"), by("Playlist"), books))
-            order = order + (all.kinds - order.toSet())
+            // (its finds in the web's order: the closest names, and the songs listened to)
+            App.main { Scores.loadScores() } // never waited for: the ones there now order these
+            val slips = found?.fz ?: emptyMap()
+            val (finds, next) = withContext(Dispatchers.Default) {
+                Results(by("Movie"), by("Series"), by("MusicArtist"), by("MusicAlbum"), by("Audio"), by("Playlist"), books).ranked(term, slips).let { it to it.best(term, slips) }
+            }
+            val all = mine.joined(finds)
+            order = order + (next - order.toSet())
             res = all
             if (res.total == 0) dym = attempt { Api.get<SuggestAnswer>("/JellyUI/Suggest", mapOf("q" to term), quiet = true) }?.suggestion ?: ""
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { if (res.total == 0) error = if (e is java.io.IOException) "The server can’t be reached" else e.message ?: "Something went wrong" }
         loading = false
     }
+    LaunchedEffect(focused) { if (focused) Scores.loadScores() } // there before the first letter is typed
     LaunchedEffect(offline) {
         if (offline) return@LaunchedEffect
         if (home == null) Plugin.home()?.let { home = it; Mem.set("home", it) }
@@ -315,7 +334,7 @@ fun SearchScreen() {
                     "books" -> carousel("Books", res.books, Shape.poster, term, sub = ::recentSub, grid = grid("Books"), tap = act)
                     "artists" -> carousel("Artists", res.artists, Shape.round, term, sub = { "Artist" }, grid = grid("Artists"), tap = act)
                     "albums" -> carousel("Albums", res.albums, Shape.square, term, sub = { it.albumArtist ?: "Album" }, grid = grid("Albums"), tap = act)
-                    else -> carousel("Playlists", res.playlists, Shape.square, term, sub = { "Playlist" }, grid = grid("Playlists"), tap = act)
+                    else -> carousel("Playlists", res.playlists.filter { it.id !in SearchStore.gone }, Shape.square, term, sub = { "Playlist" }, grid = grid("Playlists"), tap = act)
                 }
             }
         }
@@ -379,7 +398,7 @@ private fun localHits(query: String): Results {
     val songs = SongCache.savedItems().filter { it.type == "Audio" && hit("${it.title} ${it.artistLine} ${it.album ?: ""}") }
     val films = VideoDownloads.all.filter { it.done && it.kind == "Movie" && hit(it.title) }.map { Item(id = it.id, name = it.title, type = "Movie", productionYear = it.year) }
     val books = BookStore.books.values.filter { hit("${it.title} ${it.author ?: ""}") }.sortedBy { it.title }.map { Item(id = it.id, name = it.title, type = "Book") }
-    return Results(movies = films, songs = songs.take(30).distinctBy { it.id }, books = books)
+    return Results(movies = films, songs = Scores.ranked(songs, query).distinctBy { it.id }.take(30), books = books)
 }
 
 private fun bookAuthor(it: Item): String? = BookStore.books[it.id]?.author ?: it.people?.firstOrNull { p -> p.type == "Author" }?.name
@@ -463,7 +482,9 @@ private fun ResultTile(it: Item, shape: Shape?, term: String, recent: Boolean, s
     val box = remember(it.id) { ZoomBox(r.value) }
     var menu by remember { mutableStateOf(false) }
     val song = it.type == "Audio"
-    val hold = if (song || recent) ({ menu = true }) else null
+    val list = it.type == "Playlist"
+    if (list) LaunchedEffect(it.id, Net.online) { PlaylistRights.ask(it) }
+    val hold = if (song || list || recent) ({ menu = true }) else null
     val dim = song && !Net.playable(it)
     Column(Modifier.graphicsLayer { alpha = if (dim) 0.35f else 1f }.tap(long = hold) { tap(it, box) }.width(w), horizontalAlignment = if (s == Shape.round) Alignment.CenterHorizontally else Alignment.Start) {
         Box(Modifier.size(w, h).zoomBox(box).then(if (song) Modifier.savedEdge(it.id, r) else Modifier).clip(RoundedCornerShape(r)).background(hex(0x18181C)), Alignment.Center) {
@@ -473,9 +494,11 @@ private fun ResultTile(it: Item, shape: Shape?, term: String, recent: Boolean, s
         }
         Mark(it.title, term)
         Txt(sub(it), q(10.5f, DimText), Modifier.padding(top = 1.dp), 1)
-        if (hold != null) Menu(menu, { menu = false }) {
+        val forget: @Composable () -> Unit = { if (recent) MenuItem("Remove from recent", Ic.close, danger = true) { menu = false; SearchStore.forget(it) } }
+        if (list) PlaylistMenu(it, menu, { menu = false }, forget)
+        else if (hold != null) Menu(menu, { menu = false }) {
             if (song) SongMenuItems(it, { menu = false })
-            if (recent) MenuItem("Remove from recent", Ic.close, danger = true) { menu = false; SearchStore.forget(it) }
+            forget()
         }
     }
 }

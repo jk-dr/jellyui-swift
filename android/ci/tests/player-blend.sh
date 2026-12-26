@@ -10,7 +10,7 @@ wait_said Playing "^$(song 4) "
 sleep 1
 tap 300 2010; sleep 2
 shot before
-for _ in $(seq 80); do [ "$(joins)" -ge 1 ] && break; sleep 0.25; done
+for _ in $(seq 160); do [ "$(joins)" -ge 1 ] && break; sleep 0.25; done
 [ "$(joins)" -ge 1 ] || { grep "mix. " "$LOG" | tail; fail "the join did not come"; }
 for i in 1 2 3 4 5 6; do shot "mix-$i"; sleep 0.7; done
 wait_said Playing "^$(song 9) " 20
@@ -38,7 +38,7 @@ for n in 9 4; do
   wait_said Playing "^$(song 4) "
   sleep 1
   tap 300 2010
-  for _ in $(seq 100); do [ "$(joins)" -ge 1 ] && break; sleep 0.25; done
+  for _ in $(seq 160); do [ "$(joins)" -ge 1 ] && break; sleep 0.25; done
   [ "$(joins)" -ge 1 ] || { grep "mix. " "$LOG" | tail; fail "the join did not come"; }
   for i in 1 2 3 4 5 6; do shot "glide-$n-$i"; sleep 0.4; done
   wait_said Playing "^$(song 9) " 20

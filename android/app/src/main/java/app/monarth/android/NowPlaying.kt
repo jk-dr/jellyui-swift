@@ -722,8 +722,8 @@ private fun ArtStage(st: FullState, song: Item, showLyrics: Boolean) {
             Pic_(Pic.square(song, 700), Modifier.fillMaxSize().graphicsLayer { alpha = if (st.old == null) 1f else st.turn.value.coerceIn(0f, 1f) }, 0.dp, low = Pic.square(song, 160))
             // in a join: the second song's comes up over the first's, by how much of it is heard
             PlayerModel.blend?.takeIf { it.a.id != it.b.id }?.let { b ->
-                Pic_(Pic.square(b.a, 700), Modifier.fillMaxSize(), 0.dp, low = Pic.square(b.a, 160))
-                Pic_(Pic.square(b.b, 700), Modifier.fillMaxSize().graphicsLayer { alpha = MixSweep.turn }, 0.dp, low = Pic.square(b.b, 160))
+                Pic_(Pic.square(b.a, 700), Modifier.fillMaxSize(), 0.dp, low = Pic.square(b.a, 160), bare = true)
+                Pic_(Pic.square(b.b, 700), Modifier.fillMaxSize().graphicsLayer { alpha = MixSweep.turn }, 0.dp, low = Pic.square(b.b, 160), bare = true)
             }
         }
     }

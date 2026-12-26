@@ -52,6 +52,7 @@ SWITCHES = {
     "libSec": 40,          # and is in the library after this many
     "saveSec": 6,          # an online song is filed this long after it starts playing
     "lateLyricsSec": 10,   # "Late Words" gets its lyrics this long after it starts playing
+    "scores": {},          # what the person makes of songs, by id (0 to 100; 40.5 is where one starts)
     "wordless": [],        # these songs (by number) lose their lyrics, until a reset
     "building": False,     # Discover music says it is still being put together
     "seed": None,          # a number makes "random" lists the same each time
@@ -1554,6 +1555,11 @@ def _(h):
 @on("/Monarth/ScoreSettings")
 def _(h):
     h.ok({"settings": {"minListenSec": 0.5, "startDownloaded": 60.5, "startLibrary": 40.5}})
+
+
+@on("/Monarth/Scores")
+def _(h):
+    h.ok({"scores": S.sw["scores"]})
 
 
 @on("/Monarth/Score", "POST")

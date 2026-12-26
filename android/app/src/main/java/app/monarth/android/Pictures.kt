@@ -117,7 +117,8 @@ fun PicRetryMark(size: Dp) {
 /** A picture from an address, filling the modifier's size. `fit`: shown whole over what is under it (a logo). `low`: a smaller copy
  *  of the same picture, shown (when in memory) until this one is in. */
 @Composable
-fun Pic_(url: String?, modifier: Modifier = Modifier, radius: Dp = 8.dp, fit: Boolean = false, low: String? = null) {
+fun Pic_(url: String?, modifier: Modifier = Modifier, radius: Dp = 8.dp, fit: Boolean = false, low: String? = null,
+         /** laid over another picture: nothing at all until its own is in (its grey backing hid the one under it for an instant) */ bare: Boolean = false) {
     val path = url?.substringBefore('?')
     // the same item's picture (its address only gained a new version tag) stays until the new one is in; another item's doesn't
     var image by remember(path) { mutableStateOf(url?.let { ImageStore.cached(it) }) }
@@ -137,13 +138,13 @@ fun Pic_(url: String?, modifier: Modifier = Modifier, radius: Dp = 8.dp, fit: Bo
             n++
         }
     }
-    Box(modifier.clip(RoundedCornerShape(radius)).background(if (fit) Color.Transparent else Surface)) {
+    Box(modifier.clip(RoundedCornerShape(radius)).background(if (fit || bare) Color.Transparent else Surface)) {
         val scale = if (fit) ContentScale.Fit else ContentScale.Crop
         val small = if (image == null || fade.value < 1f) low?.let { ImageStore.cached(it) } else null
         if (small != null) Image(small.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = scale, filterQuality = FilterQuality.Medium)
         val i = image
         if (i != null) Image(remember(i) { i.asImageBitmap() }, null, Modifier.fillMaxSize().graphicsLayer { alpha = fade.value }, contentScale = scale, filterQuality = FilterQuality.Medium)
-        else if (failed && small == null && url != null) BoxWithConstraints(Modifier.fillMaxSize(), Alignment.Center) {
+        else if (failed && small == null && url != null && !bare) BoxWithConstraints(Modifier.fillMaxSize(), Alignment.Center) {
             // there is no picture (a song without art): a plain note, not the no-network mark
             if (ImageStore.isAbsent(url)) Sym(if ("fillWidth" in url) Ic.music else Ic.photo, min(90.dp, maxWidth * 0.36f).value, Color.White.copy(alpha = 0.22f))
             else PicRetryMark(min(40.dp, maxWidth * 0.3f))

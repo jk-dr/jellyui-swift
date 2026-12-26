@@ -166,7 +166,7 @@ object Playlists {
         else if (Api.change("Couldn’t remove the song") { remove(from.id, listOf(e)) }) { done(); changed(from.id); Toast.say("Removed from ${from.title}") }
     }
     fun delete(p: Item) = ConfirmRequest("Delete “${p.title}”?", "The playlist is deleted from the server. Its songs stay in the library.", "Delete") {
-        if (Api.change("Couldn’t delete it") { Api.request("/Items/${p.id}", method = "DELETE") }) { KeptPlaylists.drop(p.id); changed(p.id, true); Toast.say("Playlist deleted") }
+        if (Api.change("Couldn’t delete it") { Api.request("/Items/${p.id}", method = "DELETE") }) { KeptPlaylists.drop(p.id); changed(p.id, true); SearchStore.songDeleted(p.id); Toast.say("Playlist deleted") }
     }
 
     fun changed(id: String, gone: Boolean = false) { Mem.clear(); PlaylistCache.reset(); changes.tryEmit(Change(id, gone)) }
@@ -383,13 +383,14 @@ private fun AddSongs(rows: MutableList<PlaylistRow>, gone: () -> Unit) {
     var failed by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     val words = text.trim()
+    LaunchedEffect(Unit) { Scores.loadScores() }
     LaunchedEffect(Unit) { favs = Api.favouriteSongs(); if (favs.isEmpty()) { delay(400); runCatching { focus.requestFocus() } } }
     LaunchedEffect(words) {
         if (words.isEmpty()) { found = emptyList(); searched = ""; failed = false; return@LaunchedEffect }
         delay(250)
         // the library only: a plain search also goes online, and songs from there aren't on the server to keep in a list
         val r = attempt { Api.get<ItemsResult>("/JellyUI/Find", mapOf("q" to words, "limit" to 80), quiet = true).items }
-        failed = r == null; found = (r ?: emptyList()).filter { it.type == "Audio" && !it.isVirtual }.distinctBy { it.id }; searched = words
+        failed = r == null; found = Scores.ranked((r ?: emptyList()).filter { it.type == "Audio" && !it.isVirtual }.distinctBy { it.id }, words); searched = words
     }
     val shown = if (words.isEmpty()) favs else found
     val have = rows.mapTo(HashSet()) { it.song.id }

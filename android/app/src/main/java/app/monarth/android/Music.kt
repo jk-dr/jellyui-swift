@@ -319,7 +319,7 @@ private fun MoreButton(it: Item, size: Dp, color: Color, open: Boolean, takeOff:
 
 /** What holding a playlist offers, wherever its tile is. Its songs are fetched when something is chosen, not when the menu opens. */
 @Composable
-private fun PlaylistMenu(it: Item, open: Boolean, close: () -> Unit) {
+internal fun PlaylistMenu(it: Item, open: Boolean, close: () -> Unit, /** what the page itself adds under it */ more: (@Composable () -> Unit)? = null) {
     var lists by remember { mutableStateOf(false) }
     LaunchedEffect(open) { if (open) { lists = false; PlaylistCache.load() } }
     fun with(use: (List<Item>) -> Unit) {
@@ -346,6 +346,7 @@ private fun PlaylistMenu(it: Item, open: Boolean, close: () -> Unit) {
                 MenuItem("Delete playlist", Ic.trash, danger = true) { close(); Confirm.ask(Playlists.delete(it)) }
             }
         }
+        more?.invoke()
     }
 }
 
@@ -373,7 +374,7 @@ fun MusicTile(it: Item, size: Dp = 150.dp, modifier: Modifier = Modifier) {
         Box(Modifier.size(size).zoomBox(box).clip(RoundedCornerShape(if (artist) size / 2 else 12.dp)).background(if (fav) hex(0x5C2231) else Surface), Alignment.Center) {
             if (fav) Icon("heart", size.value * 0.42f, hex(0xFF8597)) else if (img != null) Pic_(img, Modifier.fillMaxSize(), 0.dp) else Icon("music", size.value * 0.34f, hex(0x2C2C30))
         }
-        if (list) PlaylistMenu(it, menu) { menu = false }
+        if (list) PlaylistMenu(it, menu, { menu = false })
         TileWords(it.title, sub, artist)
     }
 }
