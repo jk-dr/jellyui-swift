@@ -789,6 +789,12 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier) {
     val mix = animateFloatAsState(if (PlayerModel.mixing) 1f else 0f, tween(600), label = "mix")
     val light = remember { mutableStateOf(0f) }
     LaunchedEffect(PlayerModel.mixing) { while (PlayerModel.mixing) androidx.compose.runtime.withFrameNanos { light.value = (it % 1_900_000_000L) / 1.9e9f * 1.8f - 0.4f } }
+    // and the dot flashes softly: only its brightness changes, never its size
+    val flash = remember { mutableStateOf(0f) }
+    LaunchedEffect(PlayerModel.mixing, playing) {
+        flash.value = 0f
+        if (PlayerModel.mixing && playing) { val t0 = androidx.compose.runtime.withFrameNanos { it }; while (true) androidx.compose.runtime.withFrameNanos { flash.value = 0.4f * (1 - kotlin.math.cos((it - t0) / 1e9 * 2 * Math.PI).toFloat()) } }
+    }
     Column(modifier.fillMaxWidth()) {
         if (mix.value > 0) Box(Modifier.fillMaxWidth().height(0.dp).wrapContentHeight(Alignment.Top, unbounded = true), Alignment.TopCenter) {
             Txt("Mixing", q(13, ink().color()).copy(letterSpacing = 1.6.sp), Modifier.offset(y = (-18).dp).graphicsLayer { alpha = mix.value }.background(ink().color(0.16), CircleShape).padding(start = 13.6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp).shimmer({ mix.value }, { light.value }).heavy(0.9f))
@@ -828,7 +834,7 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier) {
                         drawRoundRect(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(i.color(0.0), i.color(0.8 * g), i.color(0.0)), at, at + w), Offset(s, y), Size(l, h), r) }
                 }
                 fill(1f, done, size.width)
-                drawCircle(i.solid, kotlin.math.round(7.dp.toPx()) * thumb.value, Offset(kotlin.math.round(x), size.height / 2)) // (whole pixels, or its edges seem to pulse)
+                drawCircle(i.solid, kotlin.math.round(7.dp.toPx()) * thumb.value, Offset(kotlin.math.round(x), size.height / 2), alpha = if (drag != null) 1f else 1f - flash.value * mix.value) // (whole pixels, or its edges seem to pulse)
             })
         Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp).layout { m, c -> val p = m.measure(c); val up = 6.dp.roundToPx(); layout(p.width, p.height - up) { p.place(0, -up) } }) {
             BasicText(soFar, style = digits, maxLines = 1); Spacer(Modifier.weight(1f)); BasicText(timeText(duration), style = digits, maxLines = 1)
