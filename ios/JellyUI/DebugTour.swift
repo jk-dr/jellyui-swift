@@ -121,6 +121,7 @@ enum Tour {
                 case "nofull": player.showFull = false
                 case "eq": SongEq.shared.song = player.current
                 case "noeq": SongEq.shared.song = nil
+                case "flick", "over": for k in 1...(a.1 == "over" ? 14 : 7) { NotificationCenter.default.post(name: .tourQueue, object: 100 + k * 10); try? await Task.sleep(for: .milliseconds(16)) }; NotificationCenter.default.post(name: .tourQueue, object: 3) // (a finger's quick pull)
                 case "mini", "nomini": NotificationCenter.default.post(name: .tourQueue, object: a.1 == "mini" ? 1 : 0)
                 case "drop": player.clearUpcoming()
                 default: if a.1.hasPrefix("seek=") { player.seek(to: Double(a.1.dropFirst(5)) ?? 0) }
