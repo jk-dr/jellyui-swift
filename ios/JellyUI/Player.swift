@@ -153,6 +153,10 @@ final class PlayerModel {
     @ObservationIgnored private var wantsPlay = false
     /// songs in a row that would not play: after a few the queue stops skipping (no signal would otherwise drain the whole queue)
     @ObservationIgnored private var failedInARow = 0
+    /// how often (twice a second) this song was seen really moving; and the song last opened again because it ended far too early
+    @ObservationIgnored private var movedOn = 0
+    @ObservationIgnored private var movedAt = -1.0
+    @ObservationIgnored private var cutShort: String?
     /// bumped when the queue is replaced: a fetch started for the old queue then adds nothing to the new one
     @ObservationIgnored private var queueGeneration = 0
     /// the song ended at the end of the queue while more songs were on their way (the value is `auto`)
@@ -187,6 +191,9 @@ final class PlayerModel {
             let id = n.object as? String
             MainActor.assumeIsolated { if let id { self?.songSaved(id) } }
         }
+        NotificationCenter.default.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.soundLost() }
+        }
         // a phone call, Siri or another app taking the audio, and headphones coming out
         NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
             MainActor.assumeIsolated { self?.handleInterruption(n) }
@@ -208,6 +215,9 @@ final class PlayerModel {
                 // (a song that failed reads 0: the place it stopped at is kept for the retry)
                 if s.isFinite && self.seekTarget == nil && !self.holding && self.currentAV?.status != .failed { self.position = s }
                 self.sampleHeard()
+                // (only a song that has been heard for some seconds shows that songs play again)
+                if s.isFinite, s > self.movedAt, self.player.rate > 0 { self.movedOn += 1; if self.movedOn == 8 { self.failedInARow = 0 } }
+                self.movedAt = s
                 if s.isFinite && s >= 0 && s < 1e7 && Int(s) % 5 == 0 { self.saveSoon() } // the place in the song, kept every 5 s
                 self.updateNowPlayingPosition(ifMoved: true)
                 if Date().timeIntervalSince(self.lastReport) > 10 { self.report("Progress"); self.lastReport = Date() }
@@ -686,17 +696,23 @@ final class PlayerModel {
                 if i.status == .failed { self.failed(it, i, i.error); return }
                 if i.status != .unknown { self.loading = false }
                 if i.status == .readyToPlay {
-                    self.failedInARow = 0
                     if let s = self.pendingStart {
                         self.pendingStart = nil
                         self.land(at: s) // it starts once it is at its place (not a moment of the song's beginning first)
                     }
-                    let d = i.duration.seconds
-                    if d.isFinite && d > 0, self.riding?.item !== i { self.duration = d }
+                    let d = i.duration.seconds, r = Self.length(d, it)
+                    if d.isFinite && d > 0, self.riding?.item !== i {
+                        self.duration = r
+                        // (it ended there, and then played minutes of nothing)
+                        if d > r { i.forwardPlaybackEndTime = CMTime(seconds: r, preferredTimescale: 48000) }
+                    }
                 }
             }
         }
     }
+
+    /// How long a song really is. An MP4 made in pieces is read as twice its length by the player: the server's is taken then.
+    static func length(_ d: Double, _ it: Item) -> Double { it.seconds > 5 && d > it.seconds * 1.05 + 2 ? it.seconds : d }
 
     // MARK: a song that stops with an error
 
@@ -727,6 +743,8 @@ final class PlayerModel {
     /// again from the beginning, or skip); a song that really won't play is tried another way, then passed over.
     private func failed(_ it: Item, _ item: AVPlayerItem, _ error: Error?) {
         guard !holding, current?.id == it.id else { return }
+        // (iOS started its sound service again: nothing is wrong with the song, see soundLost)
+        if (error as? AVError)?.code == .mediaServicesWereReset { DebugLog.log("player", "failed: the sound service"); return }
         if reopenAfterCut(it) { return }
         let at = max(0, seekTarget ?? position)
         DebugLog.log("player", "failed at \(Int(at)) s: \((error as NSError?).map { "\($0.domain) \($0.code)" } ?? "?")")
@@ -848,6 +866,7 @@ final class PlayerModel {
         guard let url = source(it, original: universal) else { return }
         SongCache.shared.precache(queue, from: index, notOnServer: discoverIds)
         let avItem = universal ? AVPlayerItem(url: url) : makeItem(it, url: url)
+        movedOn = 0; movedAt = -1
         currentAV = avItem
         attach(avItem, it)
         startHeard(it, avItem)
@@ -880,12 +899,45 @@ final class PlayerModel {
     /// The song ended. If the next one was waiting behind it, the queue player is already playing it with no gap: it is taken
     /// on as the current song. Otherwise (repeat one, the end of the queue, a next song that changed) it goes the usual way.
     private func ended() {
+        if endedEarly() { return }
         if repeatMode != "one", let p = prepared, let n = next, p.id == n.id, player.currentItem === p.item {
             endRide()
             takeOn(n, p.item)
             return
         }
         nextSong(auto: true)
+    }
+
+    /// A song that says it ended though much of it is left was cut short: it is opened again from there, once. Songs that end as soon as
+    /// they start stop the queue after a few (it ran through to its last song, one after the other).
+    private func endedEarly() -> Bool {
+        guard let it = current, let item = currentAV, it.seconds > 20 else { return false }
+        let at = place(item.currentTime().seconds)
+        guard at.isFinite, at < it.seconds - max(10, it.seconds * 0.1) else { cutShort = nil; return false }
+        // (played to the end of what there is: the song is only shorter than the server says)
+        if movedOn >= 6, item.duration.seconds.isFinite, item.duration.seconds - item.currentTime().seconds < 1 { return false }
+        DebugLog.log("player", "ended at \(Int(at)) of \(Int(it.seconds)) s\(riding != nil ? ", in a mix" : ""), heard \(movedOn / 2) s\(cutShort == it.id ? ", again" : "")")
+        if cutShort != it.id { cutShort = it.id; load(autoplay: wantsPlay, at: max(0, at)); return true }
+        guard movedOn < 6 else { return false }
+        failedInARow += 1
+        guard failedInARow >= 3 else { return false }
+        loading = false; wantsPlay = false; load(autoplay: false)
+        return true
+    }
+
+    /// iOS started its sound service again: every player from before is dead, and every song opened in one fails at once.
+    private func soundLost() {
+        DebugLog.log("player", "the sound service was started again")
+        let play = wantsPlay, at = max(0, seekTarget ?? position)
+        endRide()
+        if let o = timeObserver { player.removeTimeObserver(o) }
+        rateObserver = nil
+        player.removeAllItems()
+        player = AVQueuePlayer(); prepared = nil; currentAV = nil
+        hook()
+        audioOn = false
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+        if current != nil { load(autoplay: play, at: at) }
     }
 
     /// The next song is the one playing now, with no gap: it becomes the current one. `mixed`: the song before was left through a join.
@@ -895,6 +947,7 @@ final class PlayerModel {
         if mixed { riding?.shown = true }
         index += 1
         prepared = nil
+        movedOn = 0; movedAt = -1
         currentAV = item
         item.preferredForwardBufferDuration = 0 // playing now: buffer as much as the player likes
         triedUniversal = false
@@ -1081,7 +1134,7 @@ final class PlayerModel {
                 Task { [weak self, weak m] in
                     try? await Task.sleep(for: .milliseconds(40))
                     guard let self, let m, self.mix === m, m.armed, m.item.currentTime().seconds < Mix.swap - 0.03, let d = m.off(av, out), abs(d) > 0.004 else { return }
-                    self.miss(m)
+                    self.putRight(m, d)
                 }
             }
             return
@@ -1100,7 +1153,7 @@ final class PlayerModel {
                 if m.item.currentTime().seconds < Mix.swap {
                     guard let av = self.currentAV, let d = m.off(av, self.spot(m.join.outA)) else { return }
                     DebugLog.log("mix", String(format: "off by %.2f ms", d * 1000))
-                    if abs(d) > 0.004 { self.miss(m) }
+                    if abs(d) > 0.004 { self.putRight(m, d) }
                 } else { self.ride(m) }
             }
         })
@@ -1108,7 +1161,30 @@ final class PlayerModel {
             MainActor.assumeIsolated { self?.showDue() }
         })
         let host = CMClockGetHostTimeClock()
-        m.player.setRate(1, time: .zero, atHostTime: CMSyncConvertTime(Mix.t(out), from: clock, to: host))
+        var when = CMSyncConvertTime(Mix.t(out), from: clock, to: host)
+        #if DEBUG
+        when = CMTimeAdd(when, Mix.t(Mix.skew))
+        #endif
+        m.player.setRate(1, time: .zero, atHostTime: when)
+    }
+
+    /// The join started a little beside its moment. It is still silent (up to Mix.swap): it is set again, and only one that is still
+    /// far off then is given up. (Every one more than 4 ms off was: the song then just played on.)
+    private func putRight(_ m: Mix, _ d: Double) {
+        guard let av = currentAV, let clock = av.timebase, abs(d) < 5 else { miss(m); return }
+        let at = m.item.currentTime().seconds, host = CMClockGetHostTimeClock()
+        if m.tries < 2, at < Mix.swap - 0.16 {
+            m.tries += 1
+            let when = CMTimeAdd(CMClockGetTime(host), Mix.t(0.05)), to = CMSyncConvertTime(when, from: host, to: clock).seconds - spot(m.join.outA)
+            guard to > 0 else { miss(m); return }
+            m.player.setRate(1, time: Mix.t(to), atHostTime: when)
+            Task { [weak self, weak m] in
+                try? await Task.sleep(for: .milliseconds(110))
+                guard let self, let m, self.mix === m, m.armed, let d = m.off(av, self.spot(m.join.outA)) else { return }
+                DebugLog.log("mix", String(format: "set again, now off by %.2f ms", d * 1000))
+                if abs(d) > 0.004 { self.putRight(m, d) }
+            }
+        } else if abs(d) > 0.03 { miss(m) }
     }
 
     /// The join didn't start where it should: the song plays on to its end, as without one.
@@ -1206,6 +1282,7 @@ final class PlayerModel {
     }
 
     #if DEBUG
+    func saysEnded() { if let i = currentAV { NotificationCenter.default.post(name: .AVPlayerItemDidPlayToEndTime, object: i) } }
     /// what each player does, for the tests: the one that counts, and a join's that waits
     var sounding: String {
         String(format: "| %.0f %d", player.rate, player.timeControlStatus.rawValue) + (mix.map { String(format: " | mix %.0f %d at %.2f%@", $0.player.rate, $0.player.timeControlStatus.rawValue, $0.item.currentTime().seconds, $0.armed ? " armed" : "") } ?? "") + (riding == nil ? "" : " | riding")
@@ -1616,7 +1693,7 @@ final class PlayerModel {
         }
         heardT = t
         let d = item.duration.seconds
-        if d.isFinite && d > 0, riding?.item !== item { heardDur = d }
+        if d.isFinite && d > 0, riding?.item !== item { heardDur = current.map { $0.id == heardId ? Self.length(d, $0) : d } ?? d }
         // kept every 5 s, so a play cut short by the app being closed is still reported at the next launch
         if Date().timeIntervalSince(heardSaved) > 5 {
             heardSaved = Date()

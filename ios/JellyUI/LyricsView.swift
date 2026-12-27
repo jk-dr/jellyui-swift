@@ -508,6 +508,9 @@ private struct SeekWatch: View {
 /// where the column of lyrics is scrolled to, as last laid out
 private final class Spot { var y: CGFloat?; var glide = Date.distantPast; /** the line they were last sent to */ var line = -1 }
 
+/// how tall each row is, once it has been laid out
+private final class Tall { var of: [LyricLine.ID: CGFloat] = [:] }
+
 private final class Slide {
     private var past: [(at: Double, y: CGFloat)] = []
     func at(_ y: CGFloat, own: Bool) {
@@ -564,6 +567,7 @@ struct LyricsView: View {
     @State private var placed = false
     @State private var openedAt = Date.distantPast // just opened: put at the sung line, never slid to it
     @State private var spot = Spot()
+    @State private var tall = Tall()
     @State private var below: CGFloat = 0 // how far it is scrolled, up to 200
     @State private var scrolled = false // moved off the top (for the soft top while the person scrolls)
     @State private var browsing = false // the person is scrolling the lyrics: every row is drawn
@@ -595,7 +599,10 @@ struct LyricsView: View {
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
                     Color.clear.frame(height: max(0, topInset))
-                    LazyVStack(alignment: .leading, spacing: 0) {
+                    // every row laid out for real (not a lazy column: iOS guessed the heights of the rows it had not drawn, and changed its guess
+                    // for a second after opening and at every new row, so the lines were thrown about, most of all in a join, where a second
+                    // song's lines open beside the first's)
+                    VStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(lines.enumerated()), id: \.element.id) { i, l in
                             let isActive = synced && i == idx
                             // still filling after the next line began: lit and full size until done. (A bar that repeats in a join: all of
@@ -606,6 +613,9 @@ struct LyricsView: View {
                             // before the first line (idx -1) the first line counts as the sung one, so its next line is already sharp
                             let focus = max(idx, 0)
                             let near = i > idx && (i <= focus + 1 || (i <= focus + 2 && (l.t ?? 1e9) - (lines[focus].t ?? 0) <= 2.5))
+                            Group {
+                            // away from the sung line: only its height, as measured when it was first laid out
+                            if synced, far(i), let h = tall.of[l.id] { Color.clear.frame(height: h) } else {
                             LyricRow(
                                 ink: ink, line: l, size: 30,
                                 active: isActive || filling || !synced,
@@ -627,6 +637,9 @@ struct LyricsView: View {
                                     player.seek(to: to); hold = .distantPast; Task { try? await Task.sleep(for: .milliseconds(60)); start() } } }
                             )
                             .equatable()
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall.of[l.id] = $0 }
+                            }
+                            }
                             // culling: rows well away from the sung line are not drawn (no text, no blur), only kept for the layout.
                             // By distance from the sung line, not by what is on screen: the sheet slides in from below the screen,
                             // and a row hidden for being "off screen" did not come back until the slide had finished.

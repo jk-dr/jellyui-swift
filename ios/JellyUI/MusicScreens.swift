@@ -511,6 +511,7 @@ struct MixTile: View {
             .zoomSource(.playlist("mix-" + slug(name)))
         }
         .buttonStyle(PressStyle())
+        .heldMenu { PlaylistMenuItems(it: Item(id: "mix-" + slug(name), name: name, type: "Playlist")) }
         .offline(false)
     }
 }
@@ -1046,6 +1047,7 @@ struct ListScreen: View {
                     } else {
                         HStack(spacing: 10) {
                             playButton
+                            if kind == .playlist { roundButton("shuffle", "Shuffle") { pm.shuffle(songs) } }
                             if editable {
                                 Button { PlaylistEditor.shared.open(PlaylistTarget(playlist: head)) } label: {
                                     Icon(name: "edit", size: 20, color: .pink).frame(width: 44, height: 44).background(Color.surfaceHi, in: Circle())

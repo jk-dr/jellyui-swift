@@ -1310,13 +1310,21 @@ private struct TintedFoot: View {
         }
     }
 }
+private struct ComesUp: ViewModifier {
+    /// the first song's stay whole until the second's are half way over them, and are gone when those are whole
+    var first = false
+    func body(content: Content) -> some View { let k = MixSweep.shared.k; content.opacity(first ? min(1, 2 * (1 - k)) : k) }
+}
 private struct Tinted<Content: View>: View {
     let tint: EdgeTint
     @ViewBuilder let content: (EdgeTint.Edges) -> Content
     var body: some View {
-        let p = tint.pair, k = p == nil ? 0 : MixSweep.shared.k
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: tint.from == nil || p != nil || Away.shared.on)) { c in
-            content(p.map { $0.a.to($0.b, k) } ?? tint.at(max(c.date, Date())))
+        if let p = tint.pair {
+            // in a join the second song's lie over the first's and come up exactly as its background does. (One colour worked out
+            // between the two jumped: it was told five times a second, and a quick change is over in two of them.)
+            ZStack { content(p.a).modifier(ComesUp(first: true)); content(p.b).modifier(ComesUp()) }
+        } else {
+            TimelineView(.animation(minimumInterval: 1 / 30, paused: tint.from == nil || Away.shared.on)) { c in content(tint.at(max(c.date, Date()))) }
         }
     }
 }
