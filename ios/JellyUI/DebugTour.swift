@@ -47,7 +47,7 @@ enum Tour {
             player.play([s] + more.filter { $0.id != s.id })
             if r != "mini" { try? await Task.sleep(for: .seconds(1)); player.showFull = true }
             if r == "queue" { try? await Task.sleep(for: .seconds(2)); NotificationCenter.default.post(name: .tourQueue, object: nil) }
-        case "songs": await songs(player)
+        case "songs": if env["JUI_FRAMES"] != nil { FrameMonitor.shared.start() }; await songs(player)
         case "playlist-new": nav.root(.music); PlaylistEditor.shared.open(PlaylistTarget(songs: Array(((try? await Api.songs(["Limit": env["JUI_ACT"] == "many" ? 60 : 2]))?.items) ?? [])))
         case "playlist-edit", "playlist-add":
             for p in await Api.playlists() where !isFavouritesList(p) {
@@ -118,11 +118,12 @@ enum Tour {
                 case "next": player.nextSong()
                 case "back": player.previous()
                 case "full": player.showFull = true
+                case "mini", "nomini": NotificationCenter.default.post(name: .tourQueue, object: a.1 == "mini" ? 1 : 0)
                 case "drop": player.clearUpcoming()
                 default: if a.1.hasPrefix("seek=") { player.seek(to: Double(a.1.dropFirst(5)) ?? 0) }
                 }
             }
-            DebugLog.log("at", String(format: "%d %.2f of %.1f %@", player.index, player.now, player.duration, (player.isPlaying ? "" : "still ") + player.sounding))
+            DebugLog.log("at", String(format: "%d %.2f of %.1f %@", player.index, player.now, player.duration, (player.isPlaying ? "" : "still ") + (player.lit ? "" : "DIM ") + player.sounding))
             try? await Task.sleep(for: .milliseconds(250))
         }
     }

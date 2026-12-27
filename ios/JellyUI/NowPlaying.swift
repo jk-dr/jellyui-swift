@@ -159,7 +159,8 @@ struct MiniPlayer: View {
                 let dim: Float = min(0.55, 0.24 / max(0.01, lum))
                 let c2 = Color(red: Double(r / n * dim), green: Double(g / n * dim), blue: Double(b / n * dim))
                 // a skip changes the bar's colour at once; a song that ended fades into the next one's
-                if pm.smoothChange { withAnimation(.easeInOut(duration: 0.6)) { tint = c2 } } else { tint = c2 }
+                // (nor is it faded under the full screen: the glass was made anew for every frame of it, unseen, and the join stuttered)
+                if pm.smoothChange, !pm.covered { withAnimation(.easeInOut(duration: 0.6)) { tint = c2 } } else { tint = c2 }
             }
             // every picture the full screen draws (its big cover, the next song's, the queue's thumbnails) is fetched while
             // the bar shows, so the sheet never slides up with an empty square
@@ -423,7 +424,7 @@ struct NowPlaying: View {
     @ViewBuilder private func column(_ c: Column, song: String?, showLyrics: Bool, grabbed: CGFloat) -> some View {
         // two songs run into one another: their lines lie in the same place, and the second song's background and words fade in over the first's
         LyricsView(lines: c.lines, player: pm, song: c.song, unseen: qp > 1.98 || grabbed > 0.98, topInset: -12, bottomInset: UIScreen.main.bounds.height * 0.4,
-                   anchor: qp > 0.5 ? 0.25 : 0.4)
+                   raised: 0.15 * min(1, max(0, qp)))
             .modifier(LoopFade(song: c.side == 0 ? c.song : nil))
             .modifier(MixFade(side: c.side, hidden: qp > 0.5 && c.song != song))
             .allowsHitTesting(c.song == song)
@@ -533,7 +534,7 @@ struct NowPlaying: View {
         ZStack {
             Color(hex: 0x0a0a0c)
             // the backdrop is there from the first frame (it came in late and faded up from black)
-            BackdropView(cover: cover, playing: pm.isPlaying, smooth: pm.smoothChange, pair: pair, tint: tint).allowsHitTesting(false)
+            BackdropView(cover: cover, playing: pm.lit, smooth: pm.smoothChange, pair: pair, tint: tint).allowsHitTesting(false)
             if late, let g = Grain.image { Image(uiImage: g).resizable(resizingMode: .tile).allowsHitTesting(false) }
 
             // the lyrics column: 76 under the safe area, 222 above the bottom; the sung line rests in its middle
@@ -599,7 +600,7 @@ struct NowPlaying: View {
                 .allowsHitTesting(!showLyrics).accessibilityHidden(showLyrics)
             }
 
-            MixEdges(tint: tint, on: pm.blend != nil).opacity(pm.isPlaying ? 1 : 0.4).animation(.easeInOut(duration: 0.7), value: pm.isPlaying)
+            MixEdges(tint: tint, on: pm.blend != nil).opacity(pm.lit ? 1 : 0.4).animation(.easeInOut(duration: 0.7), value: pm.lit)
 
             // the strip down the right edge: a swipe up there raises the queue a level (closed -> small -> full), down lowers it or closes the screen.
             // It reaches down to the risen controls, so it works over the small queue too (the shrunk cover no longer covers the right side).
@@ -800,7 +801,7 @@ struct NowPlaying: View {
             if !Task.isCancelled { pm.covered = true }
         }
         #if DEBUG
-        .onReceive(NotificationCenter.default.publisher(for: .tourQueue)) { _ in setQ(1) } // the CI tour's "queue" screen: the small queue
+        .onReceive(NotificationCenter.default.publisher(for: .tourQueue)) { n in setQ(CGFloat(n.object as? Int ?? 1)) } // the CI tour's "queue" screen: the small queue
         #endif
         // the song changed: its lines are put up in this same update (a task would run a frame later)
         .onChange(of: it?.id) { _, _ in
@@ -820,6 +821,7 @@ struct NowPlaying: View {
             cur = c
         }
         .onChange(of: pm.blend, initial: true) { _, _ in pairUp() }
+        .onChange(of: pm.mixing && pm.covered && !Away.shared.on) { _, on in if on { FrameMonitor.event("join"); FrameMonitor.shared.start() } else { FrameMonitor.shared.stop() } }
         .task(id: crossing?.blend.key) {
             guard let c = crossing, !past else { return }
             // (a little ahead of the middle: the glide is half way there as the songs are)

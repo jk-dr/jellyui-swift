@@ -13,7 +13,20 @@ final class PlayerModel {
 
     var queue: [Item] = [] { didSet { needPrep(); queueRev &+= 1; saveSoon() } }
     var index = 0
-    var isPlaying = false
+    var isPlaying = false {
+        didSet {
+            litTask?.cancel()
+            if isPlaying || !wantsPlay { if lit != isPlaying { lit = isPlaying }; return }
+            // not paused by the person: a skip within the song stops the sound for a moment, and the screen went dark for it
+            litTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(900))
+                if !Task.isCancelled, let self, !self.isPlaying { self.lit = false }
+            }
+        }
+    }
+    /// the full screen is bright (playing, or about to go on) or dimmed (paused)
+    private(set) var lit = false
+    @ObservationIgnored private var litTask: Task<Void, Never>?
     var position: Double = 0 // updated about twice a second, for bars and labels
     var duration: Double = 0
     var showFull = false {
@@ -975,7 +988,7 @@ final class PlayerModel {
         m.faded = true
         if let r = riding { r.fade(at: j.outA) } else { av.audioMix = mixOut }
         m.readying = true; m.prerolled = await m.player.preroll(atRate: 1); m.readying = false
-        DebugLog.log("mix", "ready: joins at \(Int(j.outA)) s\(clip.pathExtension == "m4a" ? ", small clip" : "")")
+        DebugLog.log("mix", "ready: joins at \(Int(j.outA)) s\(clip.pathExtension == "flac" ? "" : clip.lastPathComponent.hasSuffix("-high.m4a") ? ", high clip" : ", small clip")")
         mixMark = MixMark(id: a.id, from: min(j.first(j.span.from), j.lastA), to: .infinity, tail: false) // (to the end of the bar)
     }
 
@@ -1117,7 +1130,7 @@ final class PlayerModel {
         blends = Blend(key: m.join.key, a: a, b: m.b, join: m.join)
         mixEffect = m.join.effectLabel
         if let e = m.join.effect { DebugLog.log("mix", "effect: \(e)") }
-        for t in [m.join.heard.from, m.join.heard.to, m.join.span.from, m.join.span.to, m.join.starts] + (m.join.chop.map { [$0] } ?? []) where t > m.item.currentTime().seconds {
+        for t in [m.join.heard.from, m.join.heard.to, m.join.span.from, m.join.span.to, m.join.shownTo] + (m.join.chop.map { [$0] } ?? []) where t > m.item.currentTime().seconds {
             m.marks.append(m.player.addBoundaryTimeObserver(forTimes: [NSValue(time: Mix.t(t + 0.01))], queue: .main) { [weak self] in MainActor.assumeIsolated { self?.mixSpan() } })
         }
         mixSpan()
@@ -1134,8 +1147,8 @@ final class PlayerModel {
         let t = riding?.item.currentTime().seconds ?? -1
         let on = riding.map { t >= $0.join.span.from && t < $0.join.span.to } ?? false
         // (from where a bar goes round, too: the next song's words come up then)
-        let both = riding.map { t >= min($0.join.heard.from, $0.join.chop ?? .infinity) && t < max($0.join.heard.to, $0.join.starts) } ?? false
-        if let r = riding, let c = r.join.chop, t >= c {
+        let both = riding.map { t >= min($0.join.heard.from, $0.join.chop ?? .infinity) && t < $0.join.shownTo } ?? false
+        if let r = riding, let c = r.join.chop, !r.join.caught, t >= c {
             if loopFade == nil, !r.shown, let a = current { loopFade = LoopFade(song: a.id, over: min(1.5, max(0.4, r.turnAt - t - 0.2))) }
         } else if loopFade != nil { loopFade = nil }
         if on, !mixing { mixing = true } else if !on, mixing { mixing = false }

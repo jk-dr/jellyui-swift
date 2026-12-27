@@ -475,6 +475,7 @@ private struct SubtitlesPage: View {
 
 private struct MusicPage: View {
     @State private var s = Settings.shared
+    @State private var kept: Mixes.Keep?
     var body: some View {
         SGroup(title: "Full screen player", note: "Off shows the cover instead, for every song.") {
             ToggleRow(label: "Show lyrics", value: Binding(get: { !s.lyricsHidden }, set: { s.lyricsHidden = !$0 }))
@@ -482,6 +483,8 @@ private struct MusicPage: View {
         SGroup(title: "Between songs", note: Mixes.supported ? "Songs run into one another, on the beat where they fit. Albums played in order stay as they are." : "Your server can't join songs yet.") {
             ToggleRow(label: "Crossfade", value: $s.crossfade)
         }
+        .task { kept = await Mixes.kept() } // (on a view that is there: one with nothing in it yet never runs it)
+        MixesKept(now: $kept)
         SGroup(title: "Saved songs", note: "Songs you play are kept on this iPhone, so they play offline and use no data the next time.") {
             ToggleRow(label: "Save played songs", value: $s.songCache)
             if s.songCache {
@@ -491,6 +494,49 @@ private struct MusicPage: View {
         }
         .animation(.easeOut(duration: 0.2), value: s.songCache)
         SGroup { LinkRow(page: .storage, label: "Space used by songs", icon: false) }
+    }
+}
+
+/// How many joins between songs are kept in all: the last few on this phone, the rest on the server (for everybody, so only
+/// administrators can change it). 0: as many as fit there.
+private struct MixesKept: View {
+    @Binding var now: Mixes.Keep?
+    @State private var asked: Int?
+    @State private var failed = false
+
+    private var total: Int { now?.keep.map { $0 + Mixes.here } ?? 0 }
+    private var options: [Option<Int>] {
+        guard let k = now else { return [] }
+        var all = [25, 50, 100, 250, 500, 1000].filter { $0 - Mixes.here >= k.min && $0 - Mixes.here <= k.max }
+        if total > 0, !all.contains(total) { all = (all + [total]).sorted() }
+        return [.init(value: 0, label: "No limit")] + all.map { .init(value: $0, label: "\($0)") }
+    }
+    private var note: String {
+        if failed { return "That couldn't be changed. Try again." }
+        let n = now?.stored ?? 0
+        return (total > 0 ? "The last \(Mixes.here) stay on this iPhone and \(total - Mixes.here) on your server." : "The last \(Mixes.here) stay on this iPhone, the rest on your server while there is room.")
+            + " The server has \(n) now. This is for everyone who uses it."
+    }
+
+    var body: some View {
+        Group {
+            if let k = now, k.canSet {
+                SGroup(note: note) {
+                    SelectRow(label: "Mixes kept", options: options, value: Binding(get: { total }, set: { n in
+                        if n > 0, k.stored > n - Mixes.here { asked = n } else if n != total { set(n) }
+                    }))
+                }
+                .alert("Keep only \(asked ?? 0) mixes?", isPresented: Binding(get: { asked != nil }, set: { if !$0 { asked = nil } }), presenting: asked) { n in
+                    Button("Cancel", role: .cancel) {}
+                    Button("Remove", role: .destructive) { set(n) }
+                } message: { n in
+                    Text("About \(k.stored - (n - Mixes.here)) of the oldest are removed from the server, for everyone. They are made again when they are needed.")
+                }
+            }
+        }
+    }
+    private func set(_ n: Int) {
+        Task { do { now = try await Mixes.keep(n > 0 ? n - Mixes.here : nil); failed = false } catch { failed = true } }
     }
 }
 
