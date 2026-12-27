@@ -1145,7 +1145,9 @@ final class PlayerModel {
     /// Two songs are heard at once from here on, or no longer.
     private func mixSpan() {
         let t = riding?.item.currentTime().seconds ?? -1
-        let on = riding.map { t >= $0.join.span.from && t < $0.join.span.to } ?? false
+        if let r = riding, !r.shown, t >= r.join.shownTo { showSecond(r) } // (never back to the first song once it has gone)
+        // (not over before the screen has gone over: it began again, from the first song's cover)
+        let on = riding.map { t >= $0.join.span.from && t < max($0.join.span.to, $0.join.shownTo) } ?? false
         // (from where a bar goes round, too: the next song's words come up then)
         let both = riding.map { t >= min($0.join.heard.from, $0.join.chop ?? .infinity) && t < $0.join.shownTo } ?? false
         if let r = riding, let c = r.join.chop, !r.join.caught, t >= c {
