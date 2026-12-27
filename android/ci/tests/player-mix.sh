@@ -7,6 +7,7 @@ joins() { grep -c "mix. joined" "$LOG" || true; }
 wait_joins() { for _ in $(seq "${2:-60}"); do [ "$(joins)" -lt "$1" ] || return 0; sleep 0.5; done; grep "\[mix\]" "$LOG" | tail -20; fail "join $1 did not come"; }
 command -v ffmpeg >/dev/null || { sudo apt-get update -q; sudo apt-get install -yq --no-install-recommends ffmpeg; } >/dev/null 2>&1 || fail "no ffmpeg to compare with"
 fresh
+server_set '{"mixhigh": false}' # (sample by sample only the full clip can be compared)
 launch play -e songs "$(songs 4 9 3)" -e seek 13 -e tap 1
 wait_said Playing "^$(song 9) " 60
 sleep 14
@@ -16,6 +17,9 @@ python3 "$(dirname "$0")/../heard.py" "$MEDIA" 04 09 "$OUT/heard.pcm" || fail "w
 rm -f "$OUT/heard.pcm"
 said Stopped | grep -q "^$(song 4) \(59\|60\) " || { said Stopped; fail "the first song was not told as played to its end"; }
 shot second-song
+# with a "high" clip, that one is used on Wi-Fi
+server_set '{"mixhigh": true}'
+adb shell am force-stop "$PKG"; adb exec-out run-as "$PKG" rm -rf cache/mixes
 n=$(joins)
 launch play -e songs "$(songs 9 3 1)" -e seek 14
 wait_joins $((n + 1))
@@ -23,6 +27,7 @@ key MEDIA_PAUSE; sleep 3
 [ "$(said Playing | grep -c "^$(song 3) ")" = 0 ] || fail "the next song was shown while paused"
 key MEDIA_PLAY
 wait_said Playing "^$(song 3) " 20
+[ "$(grep -c "mix. ready.*high clip" "$LOG")" -gt 0 ] || fail "the high clip was not used on Wi-Fi"
 adb shell am force-stop "$PKG"
 # back to the start of the song while its join waits: the join is ready again at once, and comes
 ready() { grep -c "mix. ready" "$LOG" || true; }

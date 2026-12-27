@@ -37,6 +37,7 @@ SWITCHES = {
     "slowFind": 0,         # seconds the library search takes to answer
     "down": False,         # every connection is dropped without an answer (as if the server were gone)
     "mixslow": 0,          # the first pair: no answer once, then pending this many times
+    "mixhigh": True,       # joins have the "high" clip too
     "levels": "",          # how the two songs of a join are heard: "", "scratch", "first", "second"
     "mix": True,           # songs can join (/Monarth/Mix); off: a server that doesn't know it
     "audioBps": 0,         # most bytes a second for songs, 0: no limit
@@ -1317,7 +1318,7 @@ def _(h, a, b):
     if os.path.isfile(small):
         plan["low"] = {"clipBytes": os.path.getsize(small)}
     fine = path[:-5] + "-high.m4a"
-    if os.path.isfile(fine):
+    if os.path.isfile(fine) and S.sw["mixhigh"]:
         plan["high"] = {"clipBytes": os.path.getsize(fine)}
     return h.ok(plan)
 

@@ -1108,7 +1108,7 @@ object PlayerModel {
             mixing = true
             // (from where a bar goes round, too: the next song's words come up then)
             until(minOf(j.heardFrom, j.chop ?: j.heardFrom)); if (cur === p) both = true
-            until(j.shownTo); if (cur === p) both = false
+            until(j.shownTo); while (cur === p && !p.shown) delay(16); if (cur === p) both = false
             until(j.spanTo)
             if (cur === p || cur?.join == null) { mixing = false; mixTail = null }
         }

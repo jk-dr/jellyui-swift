@@ -67,6 +67,6 @@ tap_text "250"
 see "Keep only 250 mixes?" 10
 shot mixes-ask
 tap_text "Remove"
-see "245 on your server" 10
+see ".*245 on your server.*" 10
 shot mixes-set
 assert_no_crash
