@@ -1,5 +1,9 @@
 package app.monarth.android
 
+import kotlinx.serialization.encodeToString
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
 import androidx.core.content.edit
 
 /** Every setting, kept on the phone (the same names and defaults as on iPhone). */
@@ -27,6 +31,17 @@ object Settings {
     var subOffset by Pref("s.subOffset", 0.0)
     var lyricsHidden by Pref("s.lyricsHidden", false)
     var crossfade by Pref("s.crossfade", true)
+    /** the equaliser for every song that has none of its own */
+    var eqOn by Pref("s.eqOn", false)
+    private var eqText by Pref("s.eqBands", "")
+    var eqBands: List<Double>
+        get() = Eq.good(eqText.split(",").mapNotNull { it.toDoubleOrNull() }) ?: Eq.flat
+        set(v) { eqText = v.joinToString(",") }
+    /** and the songs' own, by id (kept when the settings are reset: they belong to the songs) */
+    var eqSongs by mutableStateOf(runCatching { json.decodeFromString<Map<String, List<Double>>>(Prefs.string("eqSongs") ?: "{}") }.getOrDefault(emptyMap()).mapNotNull { (k, v) -> Eq.good(v)?.let { k to it } }.toMap())
+        private set
+    fun ownEq(id: String, b: List<Double>?) { eqSongs = if (b == null) eqSongs - id else eqSongs + (id to b); Prefs.set("eqSongs", json.encodeToString(eqSongs)); PlayerModel.equalise() }
+    fun bands(id: String?): List<Double> = eqSongs[id] ?: if (eqOn) eqBands else Eq.flat
     var songCache by Pref("s.songCache", true)
     var songCacheMb by Pref("s.songCacheMb", 5120)
     var songCacheWifi by Pref("s.songCacheWifi", true)
@@ -46,7 +61,7 @@ object Settings {
         maxBitrate = 120_000_000; dataBitrate = 4_000_000; skipBack = 10; skipFwd = 30
         segIntro = "ask"; segOutro = "ask"; segRecap = "none"; segPreview = "none"
         subMode = "default"; subLang = ""; subSize = 20; subBold = false; subBackground = false; subOffset = 0.0
-        lyricsHidden = false; crossfade = true; songCache = true; songCacheMb = 5120; songCacheWifi = true; songAhead = 2
+        lyricsHidden = false; crossfade = true; eqOn = false; eqBands = Eq.flat; PlayerModel.equalise(); songCache = true; songCacheMb = 5120; songCacheWifi = true; songAhead = 2
         dlBitrate = 0; dlWifiOnly = true; slideDelay = 5
         Prefs.d.edit { Prefs.d.all.keys.filter { it.startsWith("s.") }.forEach { remove(it) } }
     }

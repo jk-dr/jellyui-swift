@@ -196,6 +196,7 @@ fun SongMenuItems(it: Item, close: () -> Unit, player: Boolean = false, /** the 
     if (takeOff != null) MenuItem("Remove from this playlist", Ic.minusCircle) { close(); takeOff() }
     val fav = Favs.isFav(it)
     MenuItem(if (fav) "Remove from favourites" else "Add to favourites", if (fav) Ic.heartOff else Ic.heart) { close(); Favs.toggle(it) }
+    if (player) MenuItem("Equaliser", Ic.sliders) { close(); SongEq.song = it }
     if (!player) it.albumId?.let { a -> MenuItem("Go to album", Ic.album) { close(); Nav.go(Route.Album(a)) } }
     if (player) Unit
     else if (who.size > 1) MenuItem("Go to artist", Ic.person) { artists = true }

@@ -133,7 +133,22 @@ object PlayerModel {
         fun spot(s: Double) = join?.let { s - it.inB + it.joinB - JoinedSound.START } ?: s
         companion object { var made = 0 } }
     private var cur: Track? = null
+        set(v) { if (v?.join != null && v !== field) eqFrom = field?.it?.id; field = v; equalise() }
     private var prepared: Track? = null
+        set(v) { field = v; equalise() }
+    private var eqFrom: String? = null
+    private var eqJob: Job? = null
+    /** The equaliser goes over to the bands of what plays now; through a join, from the first song's to the second's as the songs do. */
+    fun equalise() {
+        val c = cur ?: return
+        val b = Settings.bands(c.it.id); val a = if (c.join != null) Settings.bands(eqFrom) else b
+        // (a join that comes next begins with the song that plays now)
+        val next = prepared?.let { if (it.join != null) b else Settings.bands(it.it.id) }
+        // (the sound is worked on a little before it is heard)
+        val k = if (a == b) 1.0 else clipAt(0.3)?.let { (j, t) -> j.share(t) } ?: if (c.shown) 1.0 else 0.0
+        eq.set(if (k >= 1) b else a.indices.map { a[it] + (b[it] - a[it]) * k }, next)
+        if (a != b && k < 1 && eqJob?.isActive != true) eqJob = App.main { while (cur === c && Settings.bands(eqFrom) != Settings.bands(c.it.id)) { delay(100); equalise(); if (c.shown && clipAt(0.3) == null) break } }
+    }
     private val tracks = mutableListOf<Track>()
     /** the playing song has been ready to play (before that it is still opening) */
     private var opened = false
@@ -147,11 +162,12 @@ object PlayerModel {
     private val exo: Player get() = made ?: build().also { made = it; phone = it }
     private val onTv: Boolean get() = made is TvPlayer
     private val joiner = Joiner()
+    private val eq = EqSound()
     /** (a test listens to what goes out) */
     fun tap(f: ((ShortArray, Int) -> Unit)?) { joiner.tap = f }
     private val sound = object : DefaultRenderersFactory(App.ctx) {
         override fun buildAudioSink(c: android.content.Context, float: Boolean, params: Boolean): AudioSink =
-            DefaultAudioSink.Builder(c).setEnableFloatOutput(float).setEnableAudioOutputPlaybackParameters(params).setAudioProcessorChain(JoinerChain(joiner)).build()
+            DefaultAudioSink.Builder(c).setEnableFloatOutput(float).setEnableAudioOutputPlaybackParameters(params).setAudioProcessorChain(JoinerChain(joiner, eq)).build()
     }
     private fun build(): ExoPlayer = ExoPlayer.Builder(App.ctx, sound).setLooper(Looper.getMainLooper())
         .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true) // calls and other apps

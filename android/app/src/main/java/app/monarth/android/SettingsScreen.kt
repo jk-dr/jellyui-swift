@@ -128,7 +128,7 @@ internal class SettingHit(val label: String, val page: SettingsPage, val words: 
             SettingHit("Show subtitles", SettingsPage.subtitles, "mode captions forced"), SettingHit("Subtitle language", SettingsPage.subtitles, "captions"),
             SettingHit("Text size", SettingsPage.subtitles, "subtitles font"), SettingHit("Bold text", SettingsPage.subtitles, "subtitles font"),
             SettingHit("Dark background", SettingsPage.subtitles, "subtitles box"), SettingHit("Subtitle timing", SettingsPage.subtitles, "offset delay sync"),
-            SettingHit("Show lyrics", SettingsPage.music, "hide cover"), SettingHit("Crossfade", SettingsPage.music, "mix blend beat gapless between songs"), SettingHit("Save played songs", SettingsPage.music, "offline cache"),
+            SettingHit("Show lyrics", SettingsPage.music, "hide cover"), SettingHit("Crossfade", SettingsPage.music, "mix blend beat gapless between songs"), SettingHit("Equaliser", SettingsPage.music, "equalizer eq bass treble bands sound"), SettingHit("Save played songs", SettingsPage.music, "offline cache"),
             SettingHit("Songs saved ahead", SettingsPage.music, "queue offline preload"), SettingHit("Save songs on Wi-Fi only", SettingsPage.music, "mobile data cellular"),
             SettingHit("Download quality", SettingsPage.downloads, "films episodes size"), SettingHit("Download on Wi-Fi only", SettingsPage.downloads, "mobile data cellular"),
             SettingHit("Slideshow", SettingsPage.photos, "delay seconds pictures"),
@@ -411,6 +411,10 @@ private fun MusicPage() {
         row { ToggleRow("Crossfade", Settings.crossfade) { Settings.crossfade = it; PlayerModel.needPrep() } }
     }
     MixesKept()
+    SGroup("Sound", "A song can have its own: open it in full screen, then ⋮ and Equaliser. Boosting one part turns the rest down a little, so loud songs don't distort.") {
+        row { ToggleRow("Equaliser", Settings.eqOn) { Settings.eqOn = it; PlayerModel.equalise() } }
+        if (Settings.eqOn) eqRows(Settings.eqBands) { Settings.eqBands = it; PlayerModel.equalise() }
+    }
     SGroup("Saved songs", "Songs you play are kept on this phone, so they play offline and use no data the next time.") {
         row { ToggleRow("Save played songs", Settings.songCache) { Settings.songCache = it } }
         if (Settings.songCache) {

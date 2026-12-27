@@ -540,8 +540,8 @@ class Joiner : BaseAudioProcessor() {
     companion object { const val HOLD = 6144; const val SEARCH = 0.25 }
 }
 
-/** The player's sound path with a Joiner in it. */
-class JoinerChain(private val joiner: Joiner) : androidx.media3.exoplayer.audio.DefaultAudioSink.DefaultAudioProcessorChain(joiner) {
+/** The player's sound path with a Joiner and the equaliser in it. */
+class JoinerChain(private val joiner: Joiner, eq: EqSound) : androidx.media3.exoplayer.audio.DefaultAudioSink.DefaultAudioProcessorChain(joiner, eq) {
     override fun getSkippedOutputFrameCount(): Long = super.getSkippedOutputFrameCount() + joiner.skipped
 }
 

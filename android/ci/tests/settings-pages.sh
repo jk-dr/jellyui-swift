@@ -70,3 +70,17 @@ tap_text "Remove"
 see ".*245 on your server.*" 10
 shot mixes-set
 assert_no_crash
+# the equaliser: a preset, and a slider pulled up
+launch settings-music
+see "Equaliser" 20
+swipe 540 1500 540 700 600; sleep 1
+tap_text "Equaliser"
+see "Preset" 10
+tap_text "Preset"
+tap_text "Bass boost"
+see "Bass boost"
+sleep 1; shot equaliser
+launch settings-music        # kept after a restart
+swipe 540 1500 540 700 600; sleep 1
+see "Bass boost" 20
+assert_no_crash

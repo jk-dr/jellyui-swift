@@ -170,6 +170,7 @@ fun RootView() {
         Over(Nav.reading) { b -> BookReader(b) { Nav.reading = null } }
         // the film or episode: over everything, faded in
         Over(Nav.play) { r -> key(r.id) { VideoScreen(r) } }
+        SongEq.song?.let { SongEqSheet(it) }
         Editor.target?.let { EditScreen(it) }
         PlaylistEditor.target?.let { key(it) { PlaylistSheet(it) } }
         ToastLayer()
