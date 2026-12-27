@@ -9,8 +9,8 @@ fresh
 own() { full 1 4 9; key MEDIA_PAUSE; sleep 2; tap_text "More"; sleep 1; tap_text "Equaliser"; see "Preset" 10; sleep 1; }
 own
 see "Flat"; unseen "Reset"
-b=$(at "400"); x=${b% *} y=${b#* }                          # the third band, its dot well above its name
-swipe "$x" $((y - 300)) "$x" $((y - 450)) 500; sleep 1
+b=$(at "400 hertz"); x=${b% *} y=${b#* }                    # the third band: its dot is in the middle
+swipe "$x" "$y" "$x" $((y - 130)) 500; sleep 1
 see "Your own"; see "Reset"
 shot song-equaliser
 sleep 3; wait_request /DisplayPreferences/monarth-eq

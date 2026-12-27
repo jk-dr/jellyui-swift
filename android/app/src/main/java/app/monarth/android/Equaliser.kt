@@ -1,5 +1,6 @@
 package app.monarth.android
 
+import android.graphics.Bitmap
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -36,16 +37,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -60,6 +64,7 @@ import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
@@ -262,15 +267,16 @@ private fun DrawScope.graph(b: List<Double>, held: Int, ink: List<Color>, text: 
     val mid = size.height / 2 + 8.dp.toPx(); val step = size.width / b.size; val k = (size.height / 2 - 28.dp.toPx()) / Eq.MOST.toFloat()
     fun y(x: Float) = mid - Eq.curve(b, x / step - 0.5).toFloat() * k
     fun colour(x: Float, white: Float = 0f): Color { val u = (x / size.width).coerceIn(0f, 1f) * (ink.size - 1); val i = u.toInt().coerceAtMost(ink.size - 2); return lerp(lerp(ink[i], ink[i + 1], u - i), Color.White, white) }
-    // under the line, a strip at a time: each part fades from the line where it is
-    val wide = 1.dp.toPx().roundToInt().coerceAtLeast(1).toFloat(); val line = Path().apply { moveTo(0f, y(0f)) }
-    var x = 0f
-    while (x < size.width) {
-        val top = y(x + wide / 2); val c = colour(x); val w = min(wide, size.width - x)
-        if (top < size.height) drawRect(Brush.verticalGradient(0f to c.copy(alpha = 0.72f), 0.38f to c.copy(alpha = 0.30f), 0.75f to c.copy(alpha = 0.08f), 1f to c.copy(alpha = 0f), startY = top, endY = size.height), Offset(x, top), Size(w, size.height - top))
-        x += wide
-        line.lineTo(min(x, size.width), y(min(x, size.width)))
+    val line = Path().apply { moveTo(0f, y(0f)); val d = 2.dp.toPx(); var x = d; while (x < size.width) { lineTo(x, y(x)); x += d }; lineTo(size.width, y(size.width)) }
+    // under the line: each part fades from the line where it is. One small picture, stretched (a gradient for each point across was
+    // hundreds of them in every frame)
+    val w = 128; val h = 72; val px = IntArray(w * h)
+    for (c in 0 until w) {
+        val x = (c + 0.5f) / w * size.width; val top = y(x); val of = colour(x)
+        for (r in 0 until h) px[r * w + c] = of.copy(alpha = fade((((r + 0.5f) / h * size.height - top) / max(1f, size.height - top)).coerceIn(0f, 1f))).toArgb()
     }
+    val area = Path().apply { addPath(line); lineTo(size.width, size.height); lineTo(0f, size.height); close() }
+    clipPath(area) { drawImage(Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888).asImageBitmap(), dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()), filterQuality = FilterQuality.Low) }
     drawLine(Color.White.copy(alpha = 0.14f), Offset(0f, mid), Offset(size.width, mid), 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 5.dp.toPx())))
     drawPath(line, Brush.horizontalGradient((0..8).map { colour(size.width * it / 8, 0.35f) }), style = Stroke(3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
     for (i in b.indices) {
@@ -281,6 +287,9 @@ private fun DrawScope.graph(b: List<Double>, held: Int, ink: List<Color>, text: 
         if (v != 0.0 || held == i) { val t = text.measure(eqText(v), number); drawText(t, topLeft = Offset(at.x - t.size.width / 2f, at.y - (if (held == i) 30 else 20).dp.toPx() - t.size.height / 2f)) }
     }
 }
+
+/** how strong the colour is, from the line (0) to the bottom (1) */
+private fun fade(t: Float) = when { t < 0.38f -> 0.72f - 0.42f * t / 0.38f; t < 0.75f -> 0.30f - 0.22f * (t - 0.38f) / 0.37f; else -> 0.08f * (1 - t) / 0.25f }
 
 /** A few of a cover's colours, as unlike each other as it has, light enough for the dark page. Without a cover, and in Settings: Monarth's own. */
 internal object EqInk {
