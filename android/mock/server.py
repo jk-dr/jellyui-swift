@@ -1329,7 +1329,7 @@ def _(h, a, b):
         plan["effect"], plan["effectLabel"] = "throw", "Snare throw"
         plan["levels"] = [[0, 1, 0, 1, 0], [3, 1, 0, 1, 0], [3.1, 1, 0, 0, 0], [4.9, 0.6, 0, 0, 0], [5, 0, 1, 0, 1], [plan["joinB"], 0, 1, 0, 1]]
     if kind == "early":  # the second one's voice over the first one's music, both said to be loud
-        plan["effect"], plan["effectLabel"] = "early", "Voice first 32"
+        plan["effect"], plan["effectLabel"], plan["solo"] = "early", "Voice first 32", 2
         plan["levels"] = [[0, 1, 0, 1, 0], [2, 0.6, 0.4, 0.8, 0.8], [8, 0.4, 0.6, 0.8, 0.8], [plan["joinB"], 0, 1, 0, 1]]
     small = path[:-5] + ".m4a"
     if os.path.isfile(small):

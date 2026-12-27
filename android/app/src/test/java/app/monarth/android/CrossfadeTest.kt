@@ -103,7 +103,7 @@ class CrossfadeTest {
         assertEquals(0.0, j.course(off, on).at(4.0), 1e-9) // the first is done, but the second isn't sung yet: it stays
         assert(j.course(off, on).at(7.0) > 0.99)
         // "early": the second one's voice over the first one's music. The words change over as it comes in, whatever the levels say
-        val early = MixJoin("k", "/c", 44100, 11.0, 50.0, 10.0, 14.0, 5.0, listOf(0.0 to 4.0), 1, 1, listOf(0.0 to 50.0), effect = "early",
+        val early = MixJoin("k", "/c", 44100, 11.0, 50.0, 10.0, 14.0, 5.0, listOf(0.0 to 4.0), 1, 1, listOf(0.0 to 50.0), effect = "early", solo = 2.0,
             levels = listOf(listOf(0.0, 1.0, 0.0, 1.0, 0.0), listOf(2.0, 0.6, 0.4, 0.8, 0.8), listOf(8.0, 0.4, 0.6, 0.8, 0.8), listOf(10.0, 0.0, 1.0, 0.0, 1.0)))
         val e = early.course(on, listOf(7.0..60.0)) // (sung from 3 s of the clip on)
         assertEquals(0.0, e.at(2.5), 1e-9); assertEquals(1.0, e.at(3.4), 1e-6); assertEquals(3.0, e.middle, 0.15)
