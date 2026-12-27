@@ -1,5 +1,7 @@
 package app.monarth.android
 
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.mutableLongStateOf
 import android.graphics.Bitmap
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -110,7 +112,7 @@ object Eq {
     const val MOST = 12.0
     val flat = List(at.size) { 0.0 }
     val presets: List<Pair<String, List<Double>>> = listOf(
-        "Flat" to flat, "Bass boost" to listOf(6.0, 4.0, 1.0, 0.0, 0.0, 0.0), "Less bass" to listOf(-6.0, -4.0, -1.0, 0.0, 0.0, 0.0),
+        "None" to flat, "Bass boost" to listOf(6.0, 4.0, 1.0, 0.0, 0.0, 0.0), "Less bass" to listOf(-6.0, -4.0, -1.0, 0.0, 0.0, 0.0),
         "Treble boost" to listOf(0.0, 0.0, 0.0, 1.0, 4.0, 6.0), "Less treble" to listOf(0.0, 0.0, 0.0, -1.0, -4.0, -6.0),
         "Bass and treble" to listOf(5.0, 3.0, -1.0, -1.0, 3.0, 5.0), "Vocals" to listOf(-3.0, -2.0, 1.0, 4.0, 3.0, 0.0), "Warm" to listOf(3.0, 2.0, 1.0, 0.0, -2.0, -3.0),
     )
@@ -235,7 +237,7 @@ class EqSound : BaseAudioProcessor() {
 /** The equaliser's preset and its curve, as two rows. `cover`: the song whose colours it has (null: Monarth's). */
 internal fun Rows.eqRows(bands: List<Double>, cover: String?, /** a song's: whether it has the ones in Settings, and what gives it those */ shared: Boolean = false, share: (() -> Unit)? = null, set: (List<Double>) -> Unit) {
     val own = Eq.presets.none { it.second == bands }
-    row { SelectRow("Preset", (if (share != null) listOf(-2 to "Same as Settings") else emptyList()) + (if (own && !shared) listOf(-1 to "Your own") else emptyList()) + Eq.presets.mapIndexed { i, p -> i to p.first }, if (shared) -2 else Eq.presets.indexOfFirst { it.second == bands }) { if (it >= 0) set(Eq.presets[it].second) else if (it == -2) share?.invoke() } }
+    row { SelectRow("Preset", (if (share != null) listOf(-2 to "Same as Global") else emptyList()) + (if (own && !shared) listOf(-1 to "Your own") else emptyList()) + Eq.presets.mapIndexed { i, p -> i to p.first }, if (shared) -2 else Eq.presets.indexOfFirst { it.second == bands }) { if (it >= 0) set(Eq.presets[it].second) else if (it == -2) share?.invoke() } }
     row { EqGraph(bands, cover, set) }
 }
 
@@ -374,7 +376,11 @@ object EqSync {
 }
 
 /** The song whose own equaliser is open. */
-object SongEq { var song by mutableStateOf<Item?>(null) }
+object SongEq {
+    var song by mutableStateOf<Item?>(null)
+    /** when it last led to the one in Settings (that page then scrolls to it) */
+    var global by mutableLongStateOf(0L)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -392,6 +398,14 @@ fun SongEqSheet(it: Item) {
                 // (with none in Settings, flat is what a song without its own has)
                 eqRows(Settings.bands(it.id), Pic.square(it, 160), Settings.eqOn && own == null, if (Settings.eqOn) ({ Settings.ownEq(it.id, null) }) else null) { b -> Settings.ownEq(it.id, if (!Settings.eqOn && b == Eq.flat) null else b) }
             }
+            // the one for every song without its own: in Settings (the group leaves room for one after it)
+            Box(Modifier.offset(y = (-14).dp).tap(label = "Global Equaliser") {
+                scope.launch {
+                    state.hide(); SongEq.song = null; SongEq.global = System.currentTimeMillis()
+                    PlayerModel.showFull = false; Nav.tab = RootTab.settings
+                    Nav.path.clear(); Nav.path.add(Route.SettingsPage(SettingsPage.music))
+                }
+            }.fillMaxWidth().height(48.dp).background(SurfaceHi, CircleShape), Alignment.Center) { Txt("Global Equaliser", q(16, Pink)) }
         }
     }
 }

@@ -1,5 +1,7 @@
 package app.monarth.android
 
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -411,10 +413,16 @@ private fun MusicPage() {
         row { ToggleRow("Crossfade", Settings.crossfade) { Settings.crossfade = it; PlayerModel.needPrep() } }
     }
     MixesKept()
-    SGroup("Sound", "A song can have its own: open it in full screen, then ⋮ and Equaliser.") {
+    val here = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }; var size by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    val below = with(androidx.compose.ui.platform.LocalDensity.current) { 170.dp.toPx() } // (the bars at the bottom)
+    LaunchedEffect(SongEq.global) {
+        // a song's own equaliser leads here
+        if (System.currentTimeMillis() - SongEq.global < 3000) { delay(600); here.bringIntoView(androidx.compose.ui.geometry.Rect(0f, 0f, size.width.toFloat(), size.height + below)) }
+    }
+    Box(Modifier.bringIntoViewRequester(here).onSizeChanged { size = it }) { SGroup("Sound", "A song can have its own: open it in full screen, then ⋮ and Equaliser.") {
         row { ToggleRow("Equaliser", Settings.eqOn) { Settings.eqOn = it; PlayerModel.equalise() } }
         if (Settings.eqOn) eqRows(Settings.eqBands, null) { Settings.eqBands = it; PlayerModel.equalise() }
-    }
+    } }
     SGroup("Saved songs", "Songs you play are kept on this phone, so they play offline and use no data the next time.") {
         row { ToggleRow("Save played songs", Settings.songCache) { Settings.songCache = it } }
         if (Settings.songCache) {
