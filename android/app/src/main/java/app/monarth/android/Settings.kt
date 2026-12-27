@@ -37,10 +37,12 @@ object Settings {
     var eqBands: List<Double>
         get() = Eq.good(eqText.split(",").mapNotNull { it.toDoubleOrNull() }) ?: Eq.flat
         set(v) { eqText = v.joinToString(",") }
-    /** and the songs' own, by id (kept when the settings are reset: they belong to the songs) */
+    /** and the songs' own, by id: the account's, kept on the server (EqSync). (Kept when the settings are reset: they belong to the songs.) */
     var eqSongs by mutableStateOf(runCatching { json.decodeFromString<Map<String, List<Double>>>(Prefs.string("eqSongs") ?: "{}") }.getOrDefault(emptyMap()).mapNotNull { (k, v) -> Eq.good(v)?.let { k to it } }.toMap())
         private set
-    fun ownEq(id: String, b: List<Double>?) { eqSongs = if (b == null) eqSongs - id else eqSongs + (id to b); Prefs.set("eqSongs", json.encodeToString(eqSongs)); PlayerModel.equalise() }
+    fun songEqs(all: Map<String, List<Double>>) { if (all == eqSongs) return; eqSongs = all; Prefs.set("eqSongs", json.encodeToString(all)); PlayerModel.equalise() }
+    /** a song's own from now on, or (null) the one above again */
+    fun ownEq(id: String, b: List<Double>?) { songEqs(if (b == null) eqSongs - id else eqSongs + (id to b)); EqSync.changed(id, b) }
     fun bands(id: String?): List<Double> = eqSongs[id] ?: if (eqOn) eqBands else Eq.flat
     var songCache by Pref("s.songCache", true)
     var songCacheMb by Pref("s.songCacheMb", 5120)

@@ -54,4 +54,14 @@ class EqTest {
         e.queueEndOfStream(); e.flush(AudioProcessor.StreamMetadata.DEFAULT)
         assertEquals(Eq.gain(Eq.presets[2].second, 60.0), db(e.run(x).drop(rate)) - db(x.drop(rate)), 0.1)
     }
+
+    @Test fun `the curve goes through the dots and never past them`() {
+        val b = listOf(7.5, 0.0, -9.0, 9.5, 7.5, -6.0)
+        for (i in b.indices) assertEquals(b[i], Eq.curve(b, i.toDouble()), 1e-9)
+        for (n in 0..500) {
+            val u = n / 100.0; val i = u.toInt().coerceAtMost(4); val v = Eq.curve(b, u)
+            assertTrue("$u: $v", v >= minOf(b[i], b[i + 1]) - 1e-9 && v <= maxOf(b[i], b[i + 1]) + 1e-9)
+        }
+        assertEquals(7.5, Eq.curve(b, -0.5), 0.0); assertEquals(-6.0, Eq.curve(b, 5.5), 0.0)
+    }
 }

@@ -40,9 +40,9 @@ class MainActivity : ComponentActivity() {
 object AppLife {
     private var hooked = false
     fun signedIn() {
-        if (!hooked) { hooked = true; Front.onReturn { if (Session.isSignedIn) front() }; Front.onLeave { LiveSocket.stop() }; Net.onBack { ReportOutbox.flush(); ScoreOutbox.flush() } }
+        if (!hooked) { hooked = true; Front.onReturn { if (Session.isSignedIn) front() }; Front.onLeave { LiveSocket.stop() }; Net.onBack { EqSync.sync(); ReportOutbox.flush(); ScoreOutbox.flush() } }
         front()
     }
-    private fun front() { App.main { VideoDownloads.sync() }; App.main { LyricsStore.syncSaved() }; PlayerModel.fixFileNames(); LiveSocket.start(); Around.told() }
+    private fun front() { EqSync.sync(); App.main { VideoDownloads.sync() }; App.main { LyricsStore.syncSaved() }; PlayerModel.fixFileNames(); LiveSocket.start(); Around.told() }
     fun signedOut() { PlayerModel.stop(); LiveSocket.stop(); Around.told() }
 }

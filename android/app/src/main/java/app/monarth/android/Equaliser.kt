@@ -1,35 +1,51 @@
 package app.monarth.android
 
-import androidx.compose.foundation.background
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -37,13 +53,17 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
-import kotlinx.coroutines.launch
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
@@ -56,10 +76,28 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /** Six bands, each louder or quieter by up to 12 dB: a shelf at either end, bells between them. The whole is turned down by as much as
  *  the loudest part is raised, so that a loud song never distorts. (The same sums as on iPhone.) */
 object Eq {
+    /** The line drawn through the bands: `u` counts them (0 is the first one's dot), flat outside. Never past the dots it runs between. */
+    fun curve(b: List<Double>, u: Double): Double {
+        if (u <= 0) return b.first(); if (u >= b.size - 1) return b.last()
+        fun slope(i: Int): Double {
+            if (i <= 0 || i >= b.size - 1) return 0.0
+            val l = b[i] - b[i - 1]; val r = b[i + 1] - b[i]
+            return if (l * r <= 0) 0.0 else 2 * l * r / (l + r)
+        }
+        val i = u.toInt(); val t = u - i; val t2 = t * t; val t3 = t2 * t
+        return (2 * t3 - 3 * t2 + 1) * b[i] + (t3 - 2 * t2 + t) * slope(i) + (3 * t2 - 2 * t3) * b[i + 1] + (t3 - t2) * slope(i + 1)
+    }
+
     val at = doubleArrayOf(60.0, 150.0, 400.0, 1000.0, 3000.0, 10000.0)
     val names = listOf("60", "150", "400", "1k", "3k", "10k")
     const val MOST = 12.0
@@ -175,46 +213,140 @@ class EqSound : BaseAudioProcessor() {
 
 // MARK: - Its controls
 
-/** The equaliser's preset and its six sliders, as two rows. */
-internal fun Rows.eqRows(bands: List<Double>, set: (List<Double>) -> Unit) {
+/** The equaliser's preset and its curve, as two rows. `cover`: the song whose colours it has (null: Monarth's). */
+internal fun Rows.eqRows(bands: List<Double>, cover: String?, set: (List<Double>) -> Unit) {
     val own = Eq.presets.none { it.second == bands }
     row { SelectRow("Preset", (if (own) listOf(-1 to "Your own") else emptyList()) + Eq.presets.mapIndexed { i, p -> i to p.first }, Eq.presets.indexOfFirst { it.second == bands }) { if (it >= 0) set(Eq.presets[it].second) } }
-    row {
-        val now by rememberUpdatedState(bands); val put by rememberUpdatedState(set)
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 14.dp)) {
-            for (i in bands.indices) EqSlider(Eq.names[i], bands[i], Modifier.weight(1f)) { v -> put(now.toMutableList().also { it[i] = v }) }
+    row { EqGraph(bands, cover, set) }
+}
+
+/** The curve over the six bands. A dot is dragged up for louder and down for quieter, by as far as the finger moves (the one nearest
+ *  the finger, wherever it is put down). It catches at 0; a double tap puts it there. */
+@Composable
+private fun EqGraph(bands: List<Double>, cover: String?, set: (List<Double>) -> Unit) {
+    val now by rememberUpdatedState(bands); val put by rememberUpdatedState(set); val haptic = LocalHapticFeedback.current
+    var held by remember { mutableIntStateOf(-1) }
+    var ink by remember { mutableStateOf(EqInk.of(cover?.let { CoverColours.cached(it) })) }
+    LaunchedEffect(cover) { if (cover == null) ink = EqInk.of(null) else CoverColours.load(cover)?.let { ink = EqInk.of(it) } }
+    val shown = bands.map { animateFloatAsState(it.toFloat(), if (held >= 0) snap() else tween(250), label = "band") }
+    val text = rememberTextMeasurer(); val number = q(12, Color.White.copy(alpha = 0.85f)).copy(fontFeatureSettings = "tnum")
+    fun change(i: Int, v: Double) = put(now.toMutableList().also { it[i] = v })
+    Column(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 14.dp), Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.fillMaxWidth().height(210.dp).pointerInput(Unit) {
+            detectTapGestures(onDoubleTap = { haptic.performHapticFeedback(HapticFeedbackType.SegmentTick); change((it.x / size.width * now.size).toInt().coerceIn(now.indices), 0.0) })
+        }.pointerInput(Unit) {
+            var from = 0.0; var gone = 0f
+            detectVerticalDragGestures({ held = (it.x / size.width * now.size).toInt().coerceIn(now.indices); from = now[held]; gone = 0f }, { held = -1 }, { held = -1 }) { c, d ->
+                c.consume(); gone += d
+                val i = held; if (i < 0) return@detectVerticalDragGestures
+                var v = ((from - gone / (size.height / 2f - 28.dp.toPx()) * Eq.MOST).coerceIn(-Eq.MOST, Eq.MOST) * 2).roundToInt() / 2.0
+                if (abs(v) < 0.8) v = 0.0
+                if (v != now[i]) { if (v == 0.0 || abs(v) == Eq.MOST) haptic.performHapticFeedback(HapticFeedbackType.SegmentTick); change(i, v) }
+            }
+        }) {
+            Canvas(Modifier.fillMaxSize()) { graph(shown.map { it.value.toDouble() }, held, ink, text, number) }
+            // (what a screen reader finds)
+            Row(Modifier.fillMaxSize()) { for (i in bands.indices) Box(Modifier.weight(1f).fillMaxHeight().semantics {
+                contentDescription = "${Eq.names[i].replace("k", " thousand")} hertz"; stateDescription = "${eqText(bands[i])} decibels"
+                progressBarRangeInfo = ProgressBarRangeInfo(bands[i].toFloat(), -12f..12f, 23); setProgress { change(i, it.roundToInt().toDouble()); true }
+            }) }
+        }
+        Row(Modifier.fillMaxWidth().clearAndSetSemantics {}) { for (n in Eq.names) Box(Modifier.weight(1f), Alignment.Center) { Txt(n, q(12, DimText), lines = 1) } }
+    }
+}
+
+private fun eqText(v: Double) = if (v == 0.0) "0" else (if (v > 0) "+" else "−") + abs(v).let { if (it % 1 == 0.0) it.toInt().toString() else it.toString() }
+
+/** The picture: the line through the dots, and under it the song's colours, strongest at the line and gone at the bottom. */
+private fun DrawScope.graph(b: List<Double>, held: Int, ink: List<Color>, text: TextMeasurer, number: TextStyle) {
+    val mid = size.height / 2 + 8.dp.toPx(); val step = size.width / b.size; val k = (size.height / 2 - 28.dp.toPx()) / Eq.MOST.toFloat()
+    fun y(x: Float) = mid - Eq.curve(b, x / step - 0.5).toFloat() * k
+    fun colour(x: Float, white: Float = 0f): Color { val u = (x / size.width).coerceIn(0f, 1f) * (ink.size - 1); val i = u.toInt().coerceAtMost(ink.size - 2); return lerp(lerp(ink[i], ink[i + 1], u - i), Color.White, white) }
+    // under the line, a strip at a time: each part fades from the line where it is
+    val wide = 1.dp.toPx().roundToInt().coerceAtLeast(1).toFloat(); val line = Path().apply { moveTo(0f, y(0f)) }
+    var x = 0f
+    while (x < size.width) {
+        val top = y(x + wide / 2); val c = colour(x); val w = min(wide, size.width - x)
+        if (top < size.height) drawRect(Brush.verticalGradient(0f to c.copy(alpha = 0.72f), 0.38f to c.copy(alpha = 0.30f), 0.75f to c.copy(alpha = 0.08f), 1f to c.copy(alpha = 0f), startY = top, endY = size.height), Offset(x, top), Size(w, size.height - top))
+        x += wide
+        line.lineTo(min(x, size.width), y(min(x, size.width)))
+    }
+    drawLine(Color.White.copy(alpha = 0.14f), Offset(0f, mid), Offset(size.width, mid), 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 5.dp.toPx())))
+    drawPath(line, Brush.horizontalGradient((0..8).map { colour(size.width * it / 8, 0.35f) }), style = Stroke(3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+    for (i in b.indices) {
+        val at = Offset(step * (i + 0.5f), mid - b[i].toFloat() * k); val r = if (held == i) 12.dp.toPx() else 9.dp.toPx()
+        if (held == i) drawCircle(colour(at.x).copy(alpha = 0.35f), 20.dp.toPx(), at)
+        drawCircle(hex(0xF4F4F6), r, at); drawCircle(colour(at.x), r - 4.dp.toPx(), at)
+        val v = (b[i] * 2).roundToInt() / 2.0
+        if (v != 0.0 || held == i) { val t = text.measure(eqText(v), number); drawText(t, topLeft = Offset(at.x - t.size.width / 2f, at.y - (if (held == i) 30 else 20).dp.toPx() - t.size.height / 2f)) }
+    }
+}
+
+/** A few of a cover's colours, as unlike each other as it has, light enough for the dark page. Without a cover, and in Settings: Monarth's own. */
+internal object EqInk {
+    fun of(cells: FloatArray?): List<Color> {
+        val c = List((cells?.size ?: 0) / 3) { floatArrayOf(cells!![it * 3], cells[it * 3 + 1], cells[it * 3 + 2]) }
+        if (c.isEmpty()) return listOf(Color(0.80f, 0.13f, 0.19f), Color(0.88f, 0.47f, 0.54f), Color(1f, 0.79f, 0.80f), Color(0.84f, 0.24f, 0.31f))
+        fun sat(x: FloatArray) = x.max() - x.min()
+        fun far(a: FloatArray, b: FloatArray) = sqrt((0..2).sumOf { ((a[it] - b[it]) * (a[it] - b[it])).toDouble() })
+        val out = mutableListOf(c.maxBy { sat(it) * 1.4f + it.max() * 0.5f })
+        while (out.size < 4) out += c.maxBy { x -> out.minOf { far(it, x) } * (0.4 + 1.5 * sat(x) + 0.4 * x.max()) }
+        return out.map { x ->
+            if (x.max() <= 0.06f) return@map Color(0.7f, 0.7f, 0.7f) // black: silver
+            val y = Color(x[0] * 0.92f / x.max(), x[1] * 0.92f / x.max(), x[2] * 0.92f / x.max()); val l = 0.299f * y.red + 0.587f * y.green + 0.114f * y.blue
+            if (l >= 0.42f) y else { val k = (0.42f - l) / (1 - l); Color(y.red + (1 - y.red) * k, y.green + (1 - y.green) * k, y.blue + (1 - y.blue) * k) } // (a deep blue or red is lifted until it stands out)
         }
     }
 }
 
-/** One band: dragged up for louder, down for quieter, by as far as the finger moves. It catches at 0; a double tap puts it there. */
-@Composable
-private fun EqSlider(name: String, value: Double, modifier: Modifier, set: (Double) -> Unit) {
-    val now by rememberUpdatedState(value); val put by rememberUpdatedState(set); val haptic = LocalHapticFeedback.current
-    val text = if (value == 0.0) "0" else (if (value > 0) "+" else "−") + abs(value).let { if (it % 1 == 0.0) it.toInt().toString() else it.toString() }
-    val y = (75 * value / Eq.MOST).dp
-    Column(modifier.clearAndSetSemantics {
-        contentDescription = "${name.replace("k", " thousand")} hertz"; stateDescription = "$text decibels"
-        progressBarRangeInfo = ProgressBarRangeInfo(value.toFloat(), -12f..12f, 23); setProgress { put(it.roundToInt().toDouble()); true }
-    }, Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
-        Txt(text, q(12, if (value == 0.0) DimText else Pink).copy(fontFeatureSettings = "tnum"), lines = 1)
-        Box(Modifier.fillMaxWidth().height(172.dp).pointerInput(Unit) {
-            detectTapGestures(onDoubleTap = { haptic.performHapticFeedback(HapticFeedbackType.SegmentTick); put(0.0) })
-        }.pointerInput(Unit) {
-            var from = 0.0; var gone = 0f
-            detectVerticalDragGestures({ from = now; gone = 0f }) { c, d ->
-                c.consume(); gone += d
-                var v = ((from - gone / 75.dp.toPx() * Eq.MOST).coerceIn(-Eq.MOST, Eq.MOST) * 2).roundToInt() / 2.0
-                if (abs(v) < 0.8) v = 0.0
-                if (v != now) { if (v == 0.0 || abs(v) == Eq.MOST) haptic.performHapticFeedback(HapticFeedbackType.SegmentTick); put(v) }
-            }
-        }, Alignment.Center) {
-            Box(Modifier.size(5.dp, 150.dp).background(Color.White.copy(alpha = 0.1f), CircleShape))
-            Box(Modifier.offset(y = -y / 2).size(5.dp, if (value < 0) -y else y).background(Pink, CircleShape))
-            Box(Modifier.size(13.dp, 1.dp).background(Color.White.copy(alpha = 0.25f)))
-            Box(Modifier.offset(y = -y).size(22.dp).background(hex(0xF4F4F6), CircleShape))
+/** The songs' own equalisers belong to the account: the server keeps them, in the place Jellyfin has for an app's settings, one entry
+ *  for each song. What is changed here is sent a moment later, or once the server can be reached again. (Called on the main thread.) */
+object EqSync {
+    private const val PATH = "/DisplayPreferences/monarth-eq"
+    private const val PREFIX = "eq."
+    /** changed here and not on the server yet (empty: taken away) */
+    private var waiting: Map<String, List<Double>> = runCatching { json.decodeFromString<Map<String, List<Double>>>(Prefs.string("eqWaiting") ?: "{}") }.getOrDefault(emptyMap())
+        set(v) { field = v; Prefs.set("eqWaiting", json.encodeToString(v)) }
+    private var busy = false
+    private var again = false
+    private var soon: Job? = null
+
+    fun changed(id: String, b: List<Double>?) { whose(); waiting = waiting + (id to (b ?: emptyList())); later(1000) }
+    private fun later(ms: Long) { soon?.cancel(); soon = App.main { delay(ms); soon = null; sync() } }
+
+    /** another account's are not this one's. (Those made before they were kept on the server are sent there.) */
+    private fun whose() {
+        val me = Session.userId ?: return; val was = Prefs.string("eqUser")
+        if (was == me) return
+        if (was == null) waiting = Settings.eqSongs else { waiting = emptyMap(); Settings.songEqs(emptyMap()) }
+        Prefs.set("eqUser", me)
+    }
+
+    fun sync() {
+        if (!Session.isSignedIn) return
+        whose()
+        if (busy) { again = true; return }
+        busy = true
+        App.main {
+            try { run() } catch (e: CancellationException) { throw e } catch (e: Exception) { if (waiting.isNotEmpty()) later(30_000) } finally { busy = false }
+            if (again) { again = false; sync() }
         }
-        Txt(name, q(12, DimText), lines = 1)
+    }
+
+    private suspend fun run() {
+        val me = Session.userId ?: return; val q = mapOf("userId" to me, "client" to "monarth")
+        val all = parseJson(Api.request(PATH, q, quiet = true, keep = false)) as? JsonObject ?: return
+        if (me != Session.userId) return
+        val kept = ((all["CustomPrefs"] as? JsonObject) ?: JsonObject(emptyMap())).toMutableMap()
+        val sent = waiting
+        for ((id, b) in sent) if (b.isEmpty()) kept.remove(PREFIX + id) else kept[PREFIX + id] = JsonPrimitive(b.joinToString(","))
+        val songs = kept.filterKeys { it.startsWith(PREFIX) }.mapNotNull { (k, v) -> Eq.good(v.str?.split(",")?.mapNotNull { it.toDoubleOrNull() })?.let { k.removePrefix(PREFIX) to it } }.toMap()
+        Settings.songEqs(songs)
+        if (sent.isEmpty()) return
+        Api.request(PATH, q, "POST", JsonObject(all + ("CustomPrefs" to JsonObject(kept))), quiet = true)
+        if (me != Session.userId) return
+        waiting = waiting.filter { (id, b) -> sent[id] != b }
+        DebugLog.log("eq", "${sent.size} sent, the account has ${songs.size}")
     }
 }
 
@@ -233,9 +365,9 @@ fun SongEqSheet(it: Item) {
                 Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) { Txt("Equaliser", q(22, Pink)); Txt(it.title, q(14, DimText), lines = 1) }
                 Box(Modifier.tap(label = "Done") { scope.launch { state.hide(); SongEq.song = null } }.height(44.dp), Alignment.Center) { Txt("Done", q(16, Pink)) }
             }
-            SGroup(note = if (own != null) "Only this song sounds like this, on this phone." else if (Settings.eqOn) "This song uses the equaliser in Settings." else "The equaliser in Settings is off, so this song plays as it is.") {
-                row { ToggleRow("Custom for this song", own != null) { on -> Settings.ownEq(it.id, if (on) Settings.bands(null) else null) } }
-                if (own != null) eqRows(own) { b -> Settings.ownEq(it.id, b) }
+            SGroup(note = "Saved to your account and used every time this song plays.") {
+                eqRows(Settings.bands(it.id), Pic.square(it, 160)) { b -> Settings.ownEq(it.id, b) }
+                if (own != null) row { ActRow("Reset") { Settings.ownEq(it.id, null) } }
             }
         }
     }

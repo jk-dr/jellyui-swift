@@ -80,6 +80,7 @@ class State:
         self.sw = json.loads(json.dumps(SWITCHES))
         self.lib = data.Library()
         self.uploads = {}
+        self.prefs = {}  # each user's display preferences, by app and name
         self.shut = {}  # playlists only their owner sees
         self.looks = {}  # the playlists with a cover made of their songs, and which gradient
         self.pictures = OrderedDict()
@@ -783,6 +784,19 @@ def _(h):
         raise Bad(401)
     S.sw["signedOut"] = False
     h.ok({"User": h.user(n), "AccessToken": "pretend-token-" + n, "ServerId": "mock", "SessionInfo": {}})
+
+
+@on("/DisplayPreferences/([^/]+)", "GET POST")
+def _(h, name):
+    # as Jellyfin does: made empty when first asked for, and a POST replaces all of it
+    k = (h.me, h.q.get("client"), name)
+    if not h.q.get("client"):
+        raise Bad(400)
+    if h.command == "POST":
+        S.prefs[k] = {a: str(b) for a, b in (h.json({}).get("CustomPrefs") or {}).items()}
+        return h.send(204, b"")
+    h.ok({"Id": name, "SortBy": "SortName", "RememberIndexing": False, "PrimaryImageHeight": 250, "PrimaryImageWidth": 250, "ScrollDirection": "Horizontal", "ShowBackdrop": True,
+          "RememberSorting": False, "SortOrder": "Ascending", "ShowSidebar": False, "Client": k[1], "CustomPrefs": {"skipForwardLength": "30000", **S.prefs.get(k, {})}})
 
 
 @on("/Users/Me")
@@ -1970,8 +1984,6 @@ def _(h):
     l = [x for x in lib_songs() if x["Id"] not in no]
     rand().shuffle(l)
     l.sort(key=lambda x: -len(g & set(x["Genres"])))
-    if seed and seed["Type"] == "Audio" and not b.get("served"):
-        l.insert(0, seed)
     h.ok(listed(l[:int(b.get("n") or 25)]))
 
 

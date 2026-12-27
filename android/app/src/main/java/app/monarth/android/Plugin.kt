@@ -65,6 +65,9 @@ object Plugin {
         decode<Api.ItemList>(Api.request("/JellyUI/Radio", method = "POST", quiet = true, body = mapOf("n" to 25, "served" to served, "exclude" to exclude.takeLast(1500), "likes" to emptyList<String>(), "skips" to emptyList<String>(), "seed" to seed))).items
     } ?: emptyList()
     suspend fun startRadio(seed: String) { val first = radio(seed); if (first.isNotEmpty()) PlayerModel.play(first, 0, QueueMore(QueueSource.Radio(seed, first.size))) }
+    /** From a song: that song first (the server sends only what follows it). When it is playing already it plays on, and the radio takes
+     *  the place of what was queued after it. */
+    suspend fun startRadio(song: Item) { val rest = radio(song.id).filter { it.id != song.id }; PlayerModel.radio(song, rest, if (rest.isEmpty()) null else QueueMore(QueueSource.Radio(song.id, rest.size))) }
     suspend fun mixes(): MixesData? = attempt { Api.get<MixesData>("/JellyUI/Mixes", quiet = true) }
     fun savedMixes(): MixesData? = Api.saved("/JellyUI/Mixes")
     suspend fun genreMix(genre: String, n: Int = 100): List<Item> = attempt {

@@ -191,7 +191,7 @@ fun SongMenuItems(it: Item, close: () -> Unit, player: Boolean = false, /** the 
         MenuItem("Play next", Ic.playNext) { close(); PlayerModel.playNext(it) }
         MenuItem("Add to queue", Ic.queueAdd) { close(); PlayerModel.addToQueue(listOf(it)) }
     }
-    MenuItem("Start radio", Ic.radio) { close(); App.main { Plugin.startRadio(it.id) } }
+    MenuItem("Start radio", Ic.radio) { close(); App.main { Plugin.startRadio(it) } }
     MenuItem("Add to playlist", Ic.playlist) { lists = true }
     if (takeOff != null) MenuItem("Remove from this playlist", Ic.minusCircle) { close(); takeOff() }
     val fav = Favs.isFav(it)

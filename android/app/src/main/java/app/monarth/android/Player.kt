@@ -290,6 +290,15 @@ object PlayerModel {
     /** the queue is being replaced: a fetch still running for the old one must not add to the new one */
     private fun resetQueueState() { queueGeneration++; fetchingMore = false; pendingEnd = null }
 
+    /** (Plugin.startRadio) */
+    fun radio(song: Item, rest: List<Item>, more: QueueMore?) {
+        if (current?.id != song.id) { play(listOf(song) + rest, more = more); return }
+        if (rest.isEmpty()) return
+        resetQueueState()
+        this.more = more
+        queue = queue.take(index + 1) + rest
+    }
+
     fun play(songs: List<Item>, at: Int = 0, more: QueueMore? = null, shuffle: Boolean = false) {
         if (songs.isEmpty()) return
         report("Stopped")

@@ -413,7 +413,7 @@ private fun MusicPage() {
     MixesKept()
     SGroup("Sound", "A song can have its own: open it in full screen, then ⋮ and Equaliser. Boosting one part turns the rest down a little, so loud songs don't distort.") {
         row { ToggleRow("Equaliser", Settings.eqOn) { Settings.eqOn = it; PlayerModel.equalise() } }
-        if (Settings.eqOn) eqRows(Settings.eqBands) { Settings.eqBands = it; PlayerModel.equalise() }
+        if (Settings.eqOn) eqRows(Settings.eqBands, null) { Settings.eqBands = it; PlayerModel.equalise() }
     }
     SGroup("Saved songs", "Songs you play are kept on this phone, so they play offline and use no data the next time.") {
         row { ToggleRow("Save played songs", Settings.songCache) { Settings.songCache = it } }
