@@ -459,9 +459,9 @@ private struct LyricsFade: View {
     }()
 }
 
-/// Comes up softly each time it appears.
+/// Comes up softly each time it appears, but is simply there when the app has just come back (the lyrics are then put up afresh).
 private struct FadeIn: ViewModifier {
-    @State private var up = false
+    @State private var up = Date().timeIntervalSince(Away.shared.back) < 1.5
     func body(content: Content) -> some View {
         content.opacity(up ? 1 : 0).onAppear { withAnimation(.easeInOut(duration: 0.6)) { up = true } }
     }

@@ -13,6 +13,8 @@ import SwiftUI
     fileprivate(set) var on = false
     /// it is out of sight and still kept the processor busy: the player's screens are taken down until it is back
     fileprivate(set) var bare = false
+    /// when the lyrics were last put up afresh because the app came back
+    @ObservationIgnored var back = Date.distantPast
 }
 
 /// An endless movement: started when the view comes, taken away with the app out of sight, started afresh when it is back.

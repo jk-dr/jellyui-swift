@@ -831,6 +831,7 @@ struct NowPlaying: View {
         .task(id: "\(it?.id ?? "")|\(Net.shared.online)") { await loadSong(it) }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             var t = Transaction(); t.disablesAnimations = true
+            Away.shared.back = Date()
             withTransaction(t) { woke += 1 }
         }
         // the server re-timed the lyrics on screen: the new lines go up in their place
