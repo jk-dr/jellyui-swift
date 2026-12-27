@@ -1289,20 +1289,18 @@ final class PlayerModel {
         guard let t = try? await av.asset.loadTracks(withMediaType: .audio).first else { return nil }
         if let s = sounds[k] { return s }
         guard av === currentAV || av === prepared?.item else { return nil }
-        let s = ItemSound(t); sounds[k] = s
+        let s = ItemSound(t, eq(av === currentAV ? current?.id : prepared?.id)); sounds[k] = s
+        if av === currentAV, av.status == .readyToPlay, player.rate > 0 { DebugLog.log("eq", "late: the song was already playing") }
+        av.audioMix = s.mix
         return s
     }
     private func fadeOut(_ av: AVPlayerItem, at t: Double?) {
-        if let r = riding { r.fade(at: t) } else if let s = sounds[ObjectIdentifier(av)] { s.fade = t; av.audioMix = s.mix }
+        if let r = riding { r.fade(at: t) } else if let s = sounds[ObjectIdentifier(av)] { s.eq.fade(at: t.map { $0 + Mix.swap }) }
     }
-    /// A plain song's item goes through the equaliser. While its bands are flat it plays untouched, with nothing put in its way.
+    /// A plain song's item goes through the equaliser, from its start on. (While its bands are flat every sample passes as it is.)
     private func equalise(_ av: AVPlayerItem, _ id: String) {
-        if let e = sounds[ObjectIdentifier(av)]?.eq { e.set(eq(id)); return }
-        guard eq(id) != Eq.flat else { return }
-        Task { @MainActor in
-            guard let s = await sound(of: av) else { return }
-            if let e = s.eq { e.set(eq(id)) } else { s.eq = EqSound(eq(id)); av.audioMix = s.mix }
-        }
+        if let s = sounds[ObjectIdentifier(av)] { s.eq.set(eq(id)); return }
+        Task { @MainActor in await sound(of: av)?.eq.set(eq(id)) }
     }
     /// The bands were changed: what plays, and what waits behind it, goes over to them.
     func equalise() {
