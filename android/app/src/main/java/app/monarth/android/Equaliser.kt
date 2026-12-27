@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -136,8 +138,9 @@ object Eq {
             10 * log10(n / d)
         }
     }
-    /** how far all of it is turned down, dB (0 or less) */
-    fun headroom(b: List<Double>) = if (b.all { it <= 0 }) 0.0 else -max(0.0, (0..60).maxOf { gain(b, 20 * 1000.0.pow(it / 60.0)) })
+    /** how far all of it is turned down, dB (0 or less): only for what is raised by more than 6 dB. Below that nothing gets quieter, and
+     *  the peaks that would distort are held back as they come (EqSound) */
+    fun headroom(b: List<Double>) = if (b.all { it <= 0 }) 0.0 else min(0.0, 6 - (0..60).maxOf { gain(b, 20 * 1000.0.pow(it / 60.0)) })
 }
 
 /** The equaliser in the player's sound path. While it is flat every sample passes through as it is. */
@@ -153,6 +156,10 @@ class EqSound : BaseAudioProcessor() {
     private var idle = 0
     private var over = false
     private var gliding = false
+    /** the peaks: how far they are held down now, and for how many samples yet before it lets go */
+    private var hold = 1.0
+    private var held = 0
+    private val frame = DoubleArray(8)
 
     /** (the turning down is one more number that glides along) */
     private fun all(b: List<Double>) = (b + Eq.headroom(b)).toDoubleArray()
@@ -187,7 +194,7 @@ class EqSound : BaseAudioProcessor() {
         if (now == null) { now = to.copyOf(); tune() }
         val x = b.order(ByteOrder.nativeOrder()); val o = replaceOutputBuffer(b.remaining()).order(ByteOrder.nativeOrder())
         val flat = to.all { it == 0.0 }
-        if (flat && now!!.all { it == 0.0 } && idle > 8192) { o.put(x); o.flip(); return }
+        if (flat && now!!.all { it == 0.0 } && idle > 8192) { hold = 1.0; o.put(x); o.flip(); return }
         val ch = inputAudioFormat.channelCount; val rate = inputAudioFormat.sampleRate
         if (kept.size != ch * q.size * 2) kept = DoubleArray(ch * q.size * 2)
         var left = x.remaining() / 2 / ch
@@ -199,7 +206,9 @@ class EqSound : BaseAudioProcessor() {
             gliding = moved
             if (moved) { tune(); idle = 0 } else if (flat) idle += n else idle = 0
             val up = (loud - was) / n
+            val back = 1 / (rate * 0.15)
             repeat(n) { s ->
+                var top = 0.0
                 for (c in 0 until ch) {
                     var v = x.getShort() * (was + up * (s + 1))
                     for (j in q.indices) {
@@ -207,8 +216,13 @@ class EqSound : BaseAudioProcessor() {
                         kept[z] = f[1] * v - f[3] * y + kept[z + 1]; kept[z + 1] = f[2] * v - f[4] * y
                         v = y
                     }
-                    o.putShort(v.roundToInt().coerceIn(-32768, 32767).toShort())
+                    frame[c] = v; top = max(top, abs(v))
                 }
+                // what bands turned up make too loud is held down at once, all channels alike, and let go again slowly
+                if (!flat) {
+                    if (top * hold > 32276) { hold = 32276 / top; held = (rate * 0.0125).toInt() } else if (held > 0) held-- else if (hold < 1) hold = min(1.0, hold + (1.0001 - hold) * back)
+                } else if (hold < 1) hold = min(1.0, hold + (1.0001 - hold) * back)
+                for (c in 0 until ch) o.putShort((frame[c] * hold).roundToInt().coerceIn(-32768, 32767).toShort())
             }
             for (i in kept.indices) if (abs(kept[i]) < 1e-9) kept[i] = 0.0
         }
@@ -219,9 +233,9 @@ class EqSound : BaseAudioProcessor() {
 // MARK: - Its controls
 
 /** The equaliser's preset and its curve, as two rows. `cover`: the song whose colours it has (null: Monarth's). */
-internal fun Rows.eqRows(bands: List<Double>, cover: String?, set: (List<Double>) -> Unit) {
+internal fun Rows.eqRows(bands: List<Double>, cover: String?, /** a song's: whether it has the ones in Settings, and what gives it those */ shared: Boolean = false, share: (() -> Unit)? = null, set: (List<Double>) -> Unit) {
     val own = Eq.presets.none { it.second == bands }
-    row { SelectRow("Preset", (if (own) listOf(-1 to "Your own") else emptyList()) + Eq.presets.mapIndexed { i, p -> i to p.first }, Eq.presets.indexOfFirst { it.second == bands }) { if (it >= 0) set(Eq.presets[it].second) } }
+    row { SelectRow("Preset", (if (share != null) listOf(-2 to "Same as Settings") else emptyList()) + (if (own && !shared) listOf(-1 to "Your own") else emptyList()) + Eq.presets.mapIndexed { i, p -> i to p.first }, if (shared) -2 else Eq.presets.indexOfFirst { it.second == bands }) { if (it >= 0) set(Eq.presets[it].second) else if (it == -2) share?.invoke() } }
     row { EqGraph(bands, cover, set) }
 }
 
@@ -372,11 +386,11 @@ fun SongEqSheet(it: Item) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).navigationBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
                 Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) { Txt("Equaliser", q(22, Pink)); Txt(it.title, q(14, DimText), lines = 1) }
-                Box(Modifier.tap(label = "Done") { scope.launch { state.hide(); SongEq.song = null } }.height(44.dp), Alignment.Center) { Txt("Done", q(16, Pink)) }
+                Box(Modifier.tap(label = "Close") { scope.launch { state.hide(); SongEq.song = null } }.size(40.dp), Alignment.Center) { Box(Modifier.size(34.dp).background(SurfaceHi, CircleShape), Alignment.Center) { Sym(Ic.close, 19, MidText) } }
             }
-            SGroup(note = "Saved to your account and used every time this song plays.") {
-                eqRows(Settings.bands(it.id), Pic.square(it, 160)) { b -> Settings.ownEq(it.id, b) }
-                if (own != null) row { ActRow("Reset") { Settings.ownEq(it.id, null) } }
+            SGroup {
+                // (with none in Settings, flat is what a song without its own has)
+                eqRows(Settings.bands(it.id), Pic.square(it, 160), Settings.eqOn && own == null, if (Settings.eqOn) ({ Settings.ownEq(it.id, null) }) else null) { b -> Settings.ownEq(it.id, if (!Settings.eqOn && b == Eq.flat) null else b) }
             }
         }
     }

@@ -411,7 +411,7 @@ private fun MusicPage() {
         row { ToggleRow("Crossfade", Settings.crossfade) { Settings.crossfade = it; PlayerModel.needPrep() } }
     }
     MixesKept()
-    SGroup("Sound", "A song can have its own: open it in full screen, then ⋮ and Equaliser. Boosting one part turns the rest down a little, so loud songs don't distort.") {
+    SGroup("Sound", "A song can have its own: open it in full screen, then ⋮ and Equaliser.") {
         row { ToggleRow("Equaliser", Settings.eqOn) { Settings.eqOn = it; PlayerModel.equalise() } }
         if (Settings.eqOn) eqRows(Settings.eqBands, null) { Settings.eqBands = it; PlayerModel.equalise() }
     }

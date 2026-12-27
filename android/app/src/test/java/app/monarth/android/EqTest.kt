@@ -37,6 +37,11 @@ class EqTest {
         assertEquals(6.0, Eq.gain(Eq.presets[1].second, 20.0), 0.6) // (as on iPhone)
     }
     @Test fun `flat leaves every sample as it is`() { val r = java.util.Random(7); val x = ShortArray(96000) { r.nextInt(65536).minus(32768).toShort() }; assertArrayEquals(x, made(Eq.flat).run(x)) }
+    @Test fun `more bass leaves the rest as loud as it was`() {
+        val b = Eq.presets[1].second
+        assertEquals(0.0, Eq.headroom(b), 0.35)
+        val x = tone(3000.0, 1.0); assertEquals(0.0, db(made(b).run(x).drop(rate)) - db(x.drop(rate)), 0.4)
+    }
     @Test fun `a full song never distorts`() {
         for ((_, b) in Eq.presets) for (f in listOf(40.0, 60.0, 1000.0, 9000.0)) assertTrue(made(b).run(tone(f, 0.5, 32000.0)).drop(rate / 2).all { abs(it.toInt()) <= 32400 })
     }
