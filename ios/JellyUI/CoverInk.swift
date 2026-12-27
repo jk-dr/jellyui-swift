@@ -82,6 +82,19 @@ enum CoverInk {
         return (min(255, (c.0 * k).rounded()), min(255, (c.1 * k).rounded()), min(255, (c.2 * k).rounded()))
     }
 
+    /// A fade is never much darker than the backdrop it lies on: a cover with a black edge and light shapes made a hard black bar of it.
+    /// The darker it is, the more it takes the backdrop's own colour, a little darker.
+    static func soft(_ c: Rgb, on palette: [Float]) -> Rgb {
+        var m: Rgb = (0, 0, 0)
+        for i in 0..<Lava.count { m = (m.0 + Double(palette[3 + i * 3]) * 255, m.1 + Double(palette[4 + i * 3]) * 255, m.2 + Double(palette[5 + i * 3]) * 255) }
+        let k = 0.62 * 0.85 / Double(Lava.count)
+        m = (m.0 * k, m.1 * k, m.2 * k)
+        let least = luma(m), own = luma(c)
+        guard least > 0.5, own < least else { return c }
+        let t = 1 - own / least
+        return (c.0 + (m.0 - c.0) * t, c.1 + (m.1 - c.1) * t, c.2 + (m.2 - c.2) * t)
+    }
+
     /// The text colour for a cover whose dominant colour is `c` (the web's inkFor).
     static func inkFor(_ c: Rgb) -> Ink {
         let d = max(c.0, c.1, c.2) - min(c.0, c.1, c.2)
@@ -167,8 +180,12 @@ enum CoverInk {
         }
         guard ok else { return nil }
         var ink = inkFor(dominant(px, N, 0, N))
-        if let cells = await CoverColours.load(u) { ink = fit(ink, on: Lava.palette(cells)) }
-        let look = CoverLook(ink: ink, top: edgeColour(px, N, 0, 10), bottom: edgeColour(px, N, N - 10, N))
+        var top = edgeColour(px, N, 0, 10), bottom = edgeColour(px, N, N - 10, N)
+        if let cells = await CoverColours.load(u) {
+            let p = Lava.palette(cells)
+            ink = fit(ink, on: p); top = soft(top, on: p); bottom = soft(bottom, on: p)
+        }
+        let look = CoverLook(ink: ink, top: top, bottom: bottom)
         looks[u] = look
         if looks.count > 20, let k = looks.keys.first(where: { $0 != u }) { looks[k] = nil }
         return look

@@ -1,3 +1,4 @@
+import AVFoundation
 #if DEBUG
 import SwiftUI
 
@@ -47,6 +48,7 @@ enum Tour {
             player.play([s] + more.filter { $0.id != s.id })
             if r != "mini" { try? await Task.sleep(for: .seconds(1)); player.showFull = true }
             if r == "queue" { try? await Task.sleep(for: .seconds(2)); NotificationCenter.default.post(name: .tourQueue, object: nil) }
+        case "mixcheck": await mixCheck()
         case "songs": if env["JUI_FRAMES"] != nil { FrameMonitor.shared.start() }; await songs(player)
         case "playlist-new": nav.root(.music); PlaylistEditor.shared.open(PlaylistTarget(songs: Array(((try? await Api.songs(["Limit": env["JUI_ACT"] == "many" ? 60 : 2]))?.items) ?? [])))
         case "playlist-edit", "playlist-add":
@@ -96,6 +98,39 @@ enum Tour {
         } catch { log("FAILED \(error)") }
     }
 
+    /// Plays a join made of a clip and a song on this Mac (JUI_CLIP, JUI_FILE, JUI_OFF: how much further into the song the clip is) with
+    /// no sound, and writes down what its two parts give the player around the place where they meet (JUI_OUT)
+    private final class Lines: @unchecked Sendable {
+        private let lock = NSLock(); private var all = [String]()
+        func add(_ s: String) { lock.lock(); all.append(s); lock.unlock() }
+        var text: String { lock.lock(); defer { lock.unlock() }; return all.joined(separator: "\n") }
+    }
+    @MainActor private static func mixCheck() async {
+        guard let c = env["JUI_CLIP"], let f = env["JUI_FILE"], let off = env["JUI_OFF"].flatMap(Double.init), let out = env["JUI_OUT"] else { return }
+        let clip = URL(fileURLWithPath: c), file = URL(fileURLWithPath: f)
+        let len = (try? await AVURLAsset(url: clip, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]).load(.duration).seconds) ?? 0, joinB = len - 0.6
+        let own = await Mixes.shift(clip, at: [0.2, 0.5].map { joinB + $0 }, in: file, place: off, log: "check")
+        DebugLog.log("check", String(format: "the app's own offset is %.3f ms from the true one", (own ?? 9) * 1000))
+        if env["JUI_ONLY"] != nil { return }
+        let eq = (env["JUI_EQ"] ?? "").split(separator: " ").compactMap { Double($0) }
+        let plan: [String: Any] = ["status": "ready", "key": "check", "clip": "/x", "clipLen": len, "outA": 10.0, "joinB": joinB, "inB": joinB + off, "switchAt": joinB - 0.5, "sizeA": 1, "sizeB": 1]
+        guard let d = try? JSONSerialization.data(withJSONObject: plan), let p = try? JSONDecoder().decode(MixPlan.self, from: d), let j = MixJoin(p),
+              let m = await Mix(a: "a", b: Item(id: "b", name: "b", type: "Audio"), join: j, clip: clip, file: file, eqB: Eq.good(eq) ?? Eq.flat) else { DebugLog.log("check", "no join"); return }
+        let lines = Lines()
+        m.listen { @Sendable song, t, r, x in
+            guard abs(t - joinB) < 1.2 else { return }
+            lines.add("\(song ? "song" : "clip") \(t - joinB) \(r) " + x.map { String($0) }.joined(separator: " "))
+        }
+        while m.item.status == .unknown { try? await Task.sleep(for: .milliseconds(50)) }
+        m.player.isMuted = true
+        try? AVAudioSession.sharedInstance().setActive(true)
+        _ = await m.player.preroll(atRate: 1)
+        m.player.setRate(1, time: .zero, atHostTime: CMTimeAdd(CMClockGetTime(CMClockGetHostTimeClock()), CMTime(seconds: 0.5, preferredTimescale: 600)))
+        while m.item.currentTime().seconds < joinB + 1.3 { try? await Task.sleep(for: .milliseconds(100)) }
+        try? lines.text.write(toFile: out, atomically: true, encoding: .utf8)
+        DebugLog.log("check", "written")
+    }
+
     /// Plays chosen songs (JUI_SONGS: ids) from a place (JUI_SEEK) and says where it is; JUI_ACT "second:what" does things on the way
     /// (seconds since the start; pause, play, next, back, seek=S, drop: the queue behind the song is cleared). For joins between songs.
     @MainActor private static func songs(_ player: PlayerModel) async {
@@ -124,6 +159,9 @@ enum Tour {
                 case "flick", "over": for k in 1...(a.1 == "over" ? 14 : 7) { NotificationCenter.default.post(name: .tourQueue, object: 100 + k * 10); try? await Task.sleep(for: .milliseconds(16)) }; NotificationCenter.default.post(name: .tourQueue, object: 3) // (a finger's quick pull)
                 case "mini", "nomini": NotificationCenter.default.post(name: .tourQueue, object: a.1 == "mini" ? 1 : 0)
                 case "drop": player.clearUpcoming()
+                case "reset": NotificationCenter.default.post(name: AVAudioSession.mediaServicesWereResetNotification, object: nil)
+                case "end": player.saysEnded()
+                case "late": Mix.skew = 0.02
                 default: if a.1.hasPrefix("seek=") { player.seek(to: Double(a.1.dropFirst(5)) ?? 0) }
                 }
             }

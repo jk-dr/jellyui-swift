@@ -400,6 +400,10 @@ enum Mixes {
 @MainActor final class Mix {
     /// into the clip: where the first song hands over to it, and for how long both sound
     static let swap = 0.5, blend = 0.05
+    #if DEBUG
+    /// for the tests: the join starts this much late
+    static var skew = 0.0
+    #endif
 
     let a: String, b: Item, join: MixJoin
     let item: AVPlayerItem
@@ -407,6 +411,8 @@ enum Mixes {
     private let song: AVMutableCompositionTrack, clipTrack: AVMutableCompositionTrack
     /// `faded`: the first song is already told to fade out at the hand-over
     var prerolled = false, readying = false, armed = false, faded = false
+    /// how often it was set again, having started beside its moment
+    var tries = 0
     /// the second song is the one on the screen
     var shown = false
     /// when it becomes that, in the clip: as the cover, the name and the lyrics change over, where that is known (the full screen says it)
@@ -422,9 +428,10 @@ enum Mixes {
     init?(a: String, b: Item, join j: MixJoin, clip: URL, file: URL, eqA: [Double] = Eq.flat, eqB: [Double] = Eq.flat) async {
         func open(_ u: URL) -> AVURLAsset { AVURLAsset(url: u, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]) }
         let c = open(clip), s = open(file), comp = AVMutableComposition()
-        guard let ct = try? await c.loadTracks(withMediaType: .audio).first, let st = try? await s.loadTracks(withMediaType: .audio).first, let whole = try? await s.load(.duration), let long = try? await c.load(.duration),
-              long.seconds >= j.joinB + 0.4, whole.seconds > j.inB + 2,
+        guard let ct = try? await c.loadTracks(withMediaType: .audio).first, let st = try? await s.loadTracks(withMediaType: .audio).first, let full = try? await s.load(.duration), let long = try? await c.load(.duration),
+              long.seconds >= j.joinB + 0.4, full.seconds > j.inB + 2,
               let k1 = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid), let k2 = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { return nil }
+        let real = PlayerModel.length(full.seconds, b), whole = real < full.seconds ? Self.t(real) : full
         // the second song comes in a little early and silent: the first moments of an MP3 entered part way are wrong
         let early = min(0.3, j.inB)
         do {
@@ -434,6 +441,7 @@ enum Mixes {
         self.a = a; self.b = b; join = j; clipTrack = k1; song = k2
         item = AVPlayerItem(asset: comp)
         clipEq = EqSound(eqA, eqB, shares: stride(from: 0, through: j.joinB + 0.1, by: 0.1).map { j.share($0) }); songEq = EqSound(eqB)
+        let seam = Seam(joinB: j.joinB); clipEq.seam = (seam, 0); songEq.seam = (seam, 1)
         tune(silentStart: true)
         player.automaticallyWaitsToMinimizeStalling = false
         player.insert(item, after: nil)
@@ -463,11 +471,16 @@ enum Mixes {
         return CMSyncConvertTime(n, from: host, to: y).seconds - (CMSyncConvertTime(n, from: host, to: x).seconds - out)
     }
 
+    #if DEBUG
+    /// for the tests: what the two parts of the join give the player
+    func listen(_ f: @escaping @Sendable (Bool, Double, Double, [Float]) -> Void) { clipEq.heard = { @Sendable in f(false, $0, $1, $2) }; songEq.heard = { @Sendable in f(true, $0, $1, $2) } }
+    #endif
+
     /// not at that moment after all: ready to be set again
     func unset() {
         for m in marks { player.removeTimeObserver(m) }; marks = []
         player.pause()
-        armed = false; prerolled = false
+        armed = false; prerolled = false; tries = 0
     }
 
     func close() { for m in marks { player.removeTimeObserver(m) }; marks = []; player.pause(); player.removeAllItems() }
@@ -534,7 +547,40 @@ enum Eq {
 
 /// The equaliser of one track of a player's item: its sound runs through here. In a join's clip it goes from the first song's bands to the
 /// second's as the songs do.
+/// How well a join's clip and the second song meet, as this phone really plays them: both are compared where they sound at once, and
+/// the difference is written in the log.
+final class Seam: @unchecked Sendable {
+    private let from: Double, lock = NSLock()
+    private static let long = 0.3
+    private var x = [[Float]](repeating: [Float](repeating: 0, count: 48000 * 3 / 10), count: 2), got = [0, 0], rate = 0.0, done = false
+    init(joinB: Double) { from = joinB - 0.15 }
+    /// (called as the sound is made: nothing is allocated here)
+    fileprivate func add(_ side: Int, _ p: UnsafePointer<Float>, _ wide: Int, _ frames: Int, _ t: Double, _ r: Double) {
+        guard t < from + Self.long, t + Double(frames) / r > from, r <= 48000 else { return }
+        lock.lock(); defer { lock.unlock() }
+        guard !done else { return }
+        rate = r
+        let all = Int(Self.long * r), at = Int(((t - from) * r).rounded())
+        for i in max(0, -at)..<max(max(0, -at), min(frames, all - at)) { x[side][at + i] = p[i * wide]; got[side] += 1 }
+        if got[0] >= all - 2, got[1] >= all - 2 { done = true; DispatchQueue.global(qos: .utility).async { self.look() } }
+    }
+    private func look() {
+        let all = Int(Self.long * rate), reach = Int(0.05 * rate), n = all - 2 * reach, c = x[0], s = x[1]
+        func unlike(_ k: Int, _ step: Int) -> (Double, Double) {
+            var r = 0.0, e = 1e-9, p = 1e-9
+            for i in stride(from: 0, to: n, by: step) { let a = Double(c[reach + i]), b = Double(s[k + i]); r += a * b; e += b * b; p += a * a }
+            return (1 - r * abs(r) / (e * p), 10 * log10(p / e))
+        }
+        var best = reach, least = 9.0
+        for k in 0...(2 * reach) { let u = unlike(k, 6).0; if u < least { least = u; best = k } }
+        for k in max(0, best - 3)...min(2 * reach, best + 3) { let u = unlike(k, 1).0; if u <= least { least = u; best = k } }
+        let v = unlike(best, 1)
+        DebugLog.log("mix", String(format: "the new song meets it within %.2f ms, %.1f dB, %.1f %% unlike", Double(best - reach) / rate * 1000, v.1, v.0 * 100))
+    }
+}
+
 final class EqSound: @unchecked Sendable {
+    fileprivate var seam: (Seam, Int)?
     private let lock = NSLock()
     private var from: [Double], to: [Double]
     /// how much is the second song's, every tenth of a second
@@ -558,6 +604,11 @@ final class EqSound: @unchecked Sendable {
         lock.lock(); from = x; to = y; lock.unlock()
     }
 
+    #if DEBUG
+    /// what comes out of here, for the tests: when (in the item), the rate and the sound
+    var heard: (@Sendable (Double, Double, [Float]) -> Void)?
+    #endif
+
     fileprivate func ready(_ f: AudioStreamBasicDescription) {
         lock.lock(); defer { lock.unlock() }
         plain = f.mFormatID != kAudioFormatLinearPCM || f.mFormatFlags & kAudioFormatFlagIsFloat == 0 || f.mBitsPerChannel != 32
@@ -573,6 +624,10 @@ final class EqSound: @unchecked Sendable {
         guard !plain, frames > 0 else { return }
         let t = t.isFinite ? t : clock
         clock = t + Double(frames) / rate
+        if let seam, let b = list.first, let p = b.mData?.assumingMemoryBound(to: Float.self) { seam.0.add(seam.1, p, max(1, Int(b.mNumberChannels)), frames, t, rate) }
+        #if DEBUG
+        defer { if let heard, let b = list.first, let p = b.mData?.assumingMemoryBound(to: Float.self) { let w = max(1, Int(b.mNumberChannels)); heard(t, rate, (0..<frames).map { p[$0 * w] }) } }
+        #endif
         defer { if let end, clock > end { close(list, frames, from: t, end) } }
         var done = 0
         while done < frames {

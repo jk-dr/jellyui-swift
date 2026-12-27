@@ -1,4 +1,5 @@
 """The pretend library. Every name, title, date and line of text here is made up."""
+import os
 import io
 import random
 import zipfile
@@ -324,7 +325,11 @@ class Library:
     def ttml(self, i, how):
         """the plugin's word-timed shape"""
         lines = []
-        for n, (a, b, s, back) in enumerate(self.sung(num(i), how)):
+        sung = list(self.sung(num(i), how))
+        if os.environ.get("LONG_LYRICS"):  # as deep into its lyrics as a real song: 45 lines of all lengths in its first 12 seconds
+            r, at = random.Random(i), 12 / 45
+            sung = [(round(k * at, 3), round((k + 0.9) * at, 3), " ".join(r.sample(LINES, r.choice((1, 1, 2, 3)))), None) for k in range(45)] + [x for x in sung if x[0] >= 12]
+        for n, (a, b, s, back) in enumerate(sung):
             words, parts = [], s.split()
             step = (b - a) / len(parts)
             for k, w in enumerate(parts):

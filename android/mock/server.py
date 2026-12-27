@@ -215,7 +215,7 @@ class State:
         how = s.get("_lyrics", "none")
         if how == "blocked":
             return "blocked"
-        return "none" if how in ("none", "late", "lines", "plain") else "w-%s%s" % (how, s["Id"][-6:])
+        return "none" if how in ("none", "late", "lines", "plain") else "w-%s%s%s" % ("long-" if os.environ.get("LONG_LYRICS") else "", how, s["Id"][-6:])
 
     def find(self, i):
         """an item by its id: in the library, online, or a film search found that isn't here"""

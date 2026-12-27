@@ -202,7 +202,7 @@ struct PlaylistMenuItems: View {
     private func with(_ use: @escaping @MainActor ([Item]) -> Void) {
         Task { @MainActor in
             do {
-                let s = it.id == "favourites" ? await Api.favouriteSongs() : Net.shared.online ? try await Api.playlistSongs(it.id) : KeptPlaylists.songs(it.id)
+                let s = it.id == "favourites" ? await Api.favouriteSongs() : it.id.hasPrefix("mix-") ? await Plugin.genreMix(it.title, n: 100) : Net.shared.online ? try await Api.playlistSongs(it.id) : KeptPlaylists.songs(it.id)
                 if s.isEmpty { Toast.shared.say("No songs in \(it.title)") } else { use(s) }
             } catch { Toast.shared.say("Couldn’t load \(it.title)") }
         }

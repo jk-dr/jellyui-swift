@@ -326,7 +326,7 @@ internal fun PlaylistMenu(it: Item, open: Boolean, close: () -> Unit, /** what t
     fun with(use: (List<Item>) -> Unit) {
         close()
         App.main {
-            val s = if (it.id == "favourites") Api.favouriteSongs() else if (Net.online) attempt { Api.playlistSongs(it.id) } else withContext(Dispatchers.IO) { KeptPlaylists.songs(it.id) }
+            val s = if (it.id == "favourites") Api.favouriteSongs() else if (it.id.startsWith("mix-")) Plugin.genreMix(it.title, 100) else if (Net.online) attempt { Api.playlistSongs(it.id) } else withContext(Dispatchers.IO) { KeptPlaylists.songs(it.id) }
             if (s == null) Toast.say("Couldn't load ${it.title}") else if (s.isEmpty()) Toast.say("No songs in ${it.title}") else use(s)
         }
     }
@@ -398,7 +398,9 @@ fun MixTile(name: String, count: Int?, covers: List<String>, size: Dp = 150.dp) 
     val route = Route.Playlist("mix-" + slug(name))
     val box = remember(name) { ZoomBox(12f) }
     val half = size / 2
-    Box(Modifier.offline { false }.tap { Nav.open(route, cap, pics.firstOrNull(), box) }.size(size).zoomBox(box).clip(RoundedCornerShape(12.dp)).background(Surface)) {
+    var menu by remember { mutableStateOf(false) }
+    Box(Modifier.offline { false }.tap(long = { menu = true }) { Nav.open(route, cap, pics.firstOrNull(), box) }.size(size).zoomBox(box).clip(RoundedCornerShape(12.dp)).background(Surface)) {
+        PlaylistMenu(remember(name) { Item(id = "mix-" + slug(name), name = name, type = "Playlist") }, menu, { menu = false })
         @Composable fun p(i: Int, w: Dp, h: Dp) = Pic_(pics[i], Modifier.size(w, h), 0.dp)
         when (pics.size) {
             0 -> Icon("music", size.value * 0.4f, hex(0x2C2C30), Modifier.align(Alignment.Center))
@@ -755,6 +757,7 @@ fun ListScreen(id: String, kind: ListKind) {
                     RoundBtn("Start radio", true, { App.main { Plugin.startRadio(id) } }) { Sym(Ic.refresh, 22, Pink) }
                 } else {
                     val fav = m.fav ?: head.isFavourite
+                    if (kind == ListKind.playlist) RoundBtn("Shuffle", songs.isNotEmpty(), { PlayerModel.shuffle(songs) }) { Icon("shuffle", 20, Pink) }
                     if (editable != null) RoundBtn("Edit playlist", true, { PlaylistEditor.target = PlaylistTarget(editable) }) { Sym(Ic.edit, 19, Pink) }
                     ListMenu(songs, if (kind == ListKind.album) fav else null, if (kind == ListKind.album && head.type == "MusicAlbum") head.id else null, editable) { m.toggleFav(head, fav) }
                 }
