@@ -441,7 +441,7 @@ enum Eq {
     static let most = 12.0
     static let flat = [Double](repeating: 0, count: at.count)
     static let presets: [(name: String, bands: [Double])] = [
-        ("Flat", flat), ("Bass boost", [6, 4, 1, 0, 0, 0]), ("Less bass", [-6, -4, -1, 0, 0, 0]), ("Treble boost", [0, 0, 0, 1, 4, 6]),
+        ("None", flat), ("Bass boost", [6, 4, 1, 0, 0, 0]), ("Less bass", [-6, -4, -1, 0, 0, 0]), ("Treble boost", [0, 0, 0, 1, 4, 6]),
         ("Less treble", [0, 0, 0, -1, -4, -6]), ("Bass and treble", [5, 3, -1, -1, 3, 5]), ("Vocals", [-3, -2, 1, 4, 3, 0]), ("Warm", [3, 2, 1, 0, -2, -3]),
     ]
     static func good(_ b: [Double]?) -> [Double]? {

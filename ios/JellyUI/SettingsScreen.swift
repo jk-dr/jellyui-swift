@@ -375,6 +375,9 @@ struct Avatar: View {
 struct SettingsPageScreen: View {
     let page: SettingsPage
     var body: some View {
+        ScrollViewReader { reader in page(reader) }
+    }
+    private func page(_ reader: ScrollViewProxy) -> some View {
         Page {
             PageTitle(text: page.title, plain: true)
             VStack(alignment: .leading, spacing: 0) {
@@ -383,7 +386,7 @@ struct SettingsPageScreen: View {
                 case .home: HomePage()
                 case .playback: PlaybackPage()
                 case .subtitles: SubtitlesPage()
-                case .music: MusicPage()
+                case .music: MusicPage(toSound: { withAnimation(.easeInOut(duration: 0.35)) { reader.scrollTo("sound", anchor: UnitPoint(x: 0.5, y: 0.37)) } })
                 case .downloads: DownloadsPage()
                 case .photos: PhotosPage()
                 case .storage: StoragePage()
@@ -474,6 +477,9 @@ private struct SubtitlesPage: View {
 }
 
 private struct MusicPage: View {
+    /// scrolls to the equaliser: a song's own leads here
+    let toSound: () -> Void
+    private var led: Bool { SongEq.shared.global.map { $0.timeIntervalSinceNow > -3 } ?? false }
     @State private var s = Settings.shared
     @State private var kept: Mixes.Keep?
     var body: some View {
@@ -483,13 +489,15 @@ private struct MusicPage: View {
         SGroup(title: "Between songs", note: Mixes.supported ? "Songs run into one another, on the beat where they fit. Albums played in order stay as they are." : "Your server can't join songs yet.") {
             ToggleRow(label: "Crossfade", value: $s.crossfade)
         }
-        .task { kept = await Mixes.kept() } // (on a view that is there: one with nothing in it yet never runs it)
+        .task { kept = await Mixes.kept(); if led { try? await Task.sleep(for: .seconds(0.1)); toSound() } } // (on a view that is there: one with nothing in it yet never runs it)
         MixesKept(now: $kept)
         SGroup(title: "Sound", note: "A song can have its own: open it in full screen, then \u{22EE} and Equaliser.") {
             ToggleRow(label: "Equaliser", value: $s.eqOn)
             if s.eqOn { EqRows(bands: $s.eqBands, cover: nil) }
         }
+        .id("sound")
         .animation(.easeOut(duration: 0.2), value: s.eqOn)
+        .task(id: SongEq.shared.global) { if led { try? await Task.sleep(for: .seconds(0.4)); toSound() } }
         SGroup(title: "Saved songs", note: "Songs you play are kept on this iPhone, so they play offline and use no data the next time.") {
             ToggleRow(label: "Save played songs", value: $s.songCache)
             if s.songCache {
@@ -511,7 +519,7 @@ struct EqRows: View {
     var share: (() -> Void)?
     private var preset: Int { Eq.presets.firstIndex { $0.bands == bands } ?? -1 }
     var body: some View {
-        SelectRow(label: "Preset", options: (share == nil ? [] : [.init(value: -2, label: "Same as Settings")]) + (preset < 0 && !shared ? [.init(value: -1, label: "Your own")] : []) + Eq.presets.indices.map { .init(value: $0, label: Eq.presets[$0].name) },
+        SelectRow(label: "Preset", options: (share == nil ? [] : [.init(value: -2, label: "Same as Global")]) + (preset < 0 && !shared ? [.init(value: -1, label: "Your own")] : []) + Eq.presets.indices.map { .init(value: $0, label: Eq.presets[$0].name) },
                   value: Binding(get: { shared ? -2 : preset }, set: { if $0 >= 0 { bands = Eq.presets[$0].bands } else if $0 == -2 { share?() } }))
         EqGraph(bands: $bands, cover: cover)
     }
@@ -716,6 +724,8 @@ private struct EqCurve: View, Animatable {
 @MainActor @Observable final class SongEq {
     static let shared = SongEq()
     var song: Item?
+    /// when it last led to the one in Settings (that page then scrolls to it)
+    var global: Date?
     /// (a moment later: a sheet asked for while the menu it was chosen from is still closing is dropped)
     func open(_ it: Item) { DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.song = it } }
 }
@@ -723,6 +733,8 @@ private struct EqCurve: View, Animatable {
 struct SongEqSheet: View {
     let it: Item
     @State private var s = Settings.shared
+    @Environment(PlayerModel.self) private var pm
+    @Environment(Nav.self) private var nav
     /// only as tall as what is in it
     @State private var tall: CGFloat = 400
     @Environment(\.dismiss) private var dismiss
@@ -742,12 +754,21 @@ struct SongEqSheet: View {
             }
             .padding(.horizontal, 16).padding(.bottom, 16)
             SGroup {
-                // (with none in Settings, flat is what a song without its own has)
+                // (with no global one, flat is what a song without its own has)
                 EqRows(bands: Binding(get: { s.bands(for: it.id) }, set: { s.ownEq(it.id, !s.eqOn && $0 == Eq.flat ? nil : $0) }), cover: Pic.square(it, 160),
                        shared: s.eqOn && !own, share: s.eqOn ? { s.ownEq(it.id, nil) } : nil)
             }
+            // the one for every song without its own: in Settings
+            Button {
+                dismiss(); SongEq.shared.global = Date()
+                pm.showFull = false; nav.tab = .settings; nav.paths[.settings] = [.settingsPage(.music)]
+            } label: {
+                Text("Global Equaliser").font(.q(16)).foregroundStyle(Color.pink)
+                    .frame(maxWidth: .infinity, minHeight: 48).background(Color.surfaceHi, in: Capsule())
+            }
+            .buttonStyle(PressStyle()).padding(.top, -14) // (the group leaves room for one after it)
         }
-        .padding(.horizontal, 20).padding(.top, 24).padding(.bottom, -22) // (the group leaves room for one after it)
+        .padding(.horizontal, 20).padding(.top, 24).padding(.bottom, 4)
         .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall = $0 }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
