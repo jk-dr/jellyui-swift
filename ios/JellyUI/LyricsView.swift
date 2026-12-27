@@ -547,6 +547,7 @@ struct LyricsView: View {
     @State private var placed = false
     @State private var openedAt = Date.distantPast // just opened: put at the sung line, never slid to it
     @State private var spot = Spot()
+    @State private var below: CGFloat = 0 // how far it is scrolled, up to 200
     @State private var scrolled = false // moved off the top (for the soft top while the person scrolls)
     @State private var browsing = false // the person is scrolling the lyrics: every row is drawn
     @State private var seekedAt = Date.distantPast // a seek (the bar let go, a line tapped, the lock screen) just landed
@@ -626,11 +627,6 @@ struct LyricsView: View {
                 // the same margin both sides: a line scrolled to is centred, and uneven margins put its centre off the column's,
                 // which slid every line sideways a little at each line change
                 .padding(.horizontal, 18)
-                // (never further than it is scrolled: the first line stays whole at the top)
-                .visualEffect { [raised] c, g in
-                    let b = g.bounds(of: .scrollView) ?? .zero
-                    return c.offset(y: -min(raised * max(0, b.height - 90), max(0, b.minY)))
-                }
             }
             .simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { _ in hold = Date().addingTimeInterval(3); if !browsing { browsing = true } })
             .onChange(of: clock.sidx) { old, new in
@@ -675,6 +671,10 @@ struct LyricsView: View {
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in slide.at(y, own: browsing) }
             // (the first value isn't reported as a change: `spot` always knows where the lines are)
             .onScrollGeometryChange(for: Bool.self) { spot.y = $0.contentOffset.y; return $0.contentOffset.y > 24 } action: { _, on in scrolled = on }
+            // for the first line it is moved no further than it is scrolled
+            .onScrollGeometryChange(for: CGFloat.self) { min(200, max(0, $0.contentOffset.y)) } action: { _, y in below = y }
+            // (all of the scroll view: moved inside it, the next scroll to a line took the move back again)
+            .visualEffect { [raised, below] c, g in c.offset(y: -min(raised * max(0, g.size.height - 90), below)) }
             .mask {
                 LyricsFade(top: past || byHand)
                     // with the first line's own blur (LyricRow); by hand at once, so no line runs over the title

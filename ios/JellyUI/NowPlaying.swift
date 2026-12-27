@@ -400,6 +400,12 @@ struct NowPlaying: View {
     private var qg: QGeo { QGeo(H: UIScreen.main.bounds.height, top: Insets.top, bottom: Insets.bottom) }
 
     init() {
+        // it was taken down while the app was away: there again as it was left, at once
+        if Date().timeIntervalSince(Away.shared.restored) < 1 {
+            let q = Away.shared.queue
+            _sheetY = State(initialValue: 0); _shown = State(initialValue: true); _early = State(initialValue: true); _late = State(initialValue: true)
+            _qp = State(initialValue: q.level); _qBase = State(initialValue: q.level); _qFromButton = State(initialValue: q.byButton)
+        }
         // lyrics (or the knowledge that there are none) loaded ahead are there from the first frame: no spinner swapped for the cover after the opening
         if let c = PlayerModel.shared.current, let m = LyricsMemo.map[c.id] ?? LyricsStore.savedLines(c) {
             LyricsMemo.map[c.id] = m // (read from the phone's copy when not in memory yet: the first open after launch)
@@ -424,7 +430,10 @@ struct NowPlaying: View {
     @ViewBuilder private func column(_ c: Column, song: String?, showLyrics: Bool, grabbed: CGFloat) -> some View {
         // two songs run into one another: their lines lie in the same place, and the second song's background and words fade in over the first's
         LyricsView(lines: c.lines, player: pm, song: c.song, unseen: qp > 1.98 || grabbed > 0.98, topInset: -12, bottomInset: UIScreen.main.bounds.height * 0.4,
-                   raised: 0.15 * min(1, max(0, qp)))
+                   raised: 0.2 * min(1, max(0, qp)))
+            // a little smaller while the small queue covers the lower part: the whole sung line fits over the controls, and the start of the
+            // next. (Drawn smaller, not laid out anew: the lines break where they did, and nothing has to be scrolled)
+            .scaleEffect(1 - 0.18 * min(1, max(0, qp)), anchor: UnitPoint(x: 18 / max(1, UIScreen.main.bounds.width - 46), y: 0))
             .modifier(LoopFade(song: c.side == 0 ? c.song : nil))
             .modifier(MixFade(side: c.side, hidden: qp > 0.5 && c.song != song))
             .allowsHitTesting(c.song == song)
@@ -566,7 +575,7 @@ struct NowPlaying: View {
                     // (the box's own padding under the lines, 222 + the bottom inset, is part of the masked area)
                     VStack(spacing: 0) {
                         Rectangle()
-                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 0.2 * g.lift * min(1, qp))
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 0.14 * g.lift * min(1, qp))
                         Color.clear.frame(height: 222 + bottom + min(L, g.lift))
                     }
                 }
@@ -781,6 +790,7 @@ struct NowPlaying: View {
         .ignoresSafeArea()
         .onAppear {
             FrameMonitor.event("player", "sheet mounted")
+            if sheetY > 0 { Away.shared.queue = (0, false) } // (opened, not put back)
             // the cover's colours for the text and the edge fades, known already: the first frame has them
             if let u = pm.current.flatMap({ Pic.square($0, 160) }), let l = CoverInk.cached(u) { look = l }
             withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: 0.45)) { sheetY = 0 }
@@ -908,6 +918,7 @@ struct NowPlaying: View {
         // a short spring: snappy, and it carries on smoothly from wherever the finger let go. A quick flick up into the
         // small queue overshoots a little and springs back into place, and so does the small queue reached from above (the full one
         // lowered, or let go on the way up to it).
+        Away.shared.queue = (level, qFromButton)
         withAnimation(elastic || (level == 1 && qp > 1.03) ? .spring(response: 0.42, dampingFraction: 0.6) : .spring(response: 0.3, dampingFraction: 0.92)) { qp = level }
         qBase = level
     }
