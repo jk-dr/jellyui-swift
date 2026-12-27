@@ -588,7 +588,7 @@ private fun LyricsLayer(st: FullState, early: Boolean, woke: Int, showLyrics: Bo
         drawContent()
         // the risen controls cover the column's lower part: the lines fade out above them
         if (cut) {
-            val y2 = (g.H - g.foot - g.bottom - min(g.lifted(st.qp), g.lift)).dp.toPx(); val y1 = y2 - (0.2f * g.lift * st.qp.coerceIn(0f, 1f)).dp.toPx()
+            val y2 = (g.H - g.foot - g.bottom - min(g.lifted(st.qp), g.lift)).dp.toPx(); val y1 = y2 - (0.14f * g.lift * st.qp.coerceIn(0f, 1f)).dp.toPx()
             drawRect(Brush.verticalGradient(listOf(Color.Black, Color.Transparent), y1, max(y1 + 1, y2)), blendMode = BlendMode.DstIn)
         }
     }) {
@@ -623,10 +623,16 @@ private fun LyricsLayer(st: FullState, early: Boolean, woke: Int, showLyrics: Bo
             Box(Modifier.fillMaxSize().graphicsLayer {
                 val w = MixSweep.k; val mine = if (c.side == 1) 1 - w else if (c.side == 2) w else 1f
                 alpha = there.value * hidden.value * (mine + (1 - mine) * single.value) * round.value
+                // a little smaller while the small queue covers the lower part: the whole sung line fits over the controls, and the start of
+                // the next (drawn smaller, not laid out anew: the lines break where they did)
+                if (phone) {
+                    val s = 1 - 0.18f * st.qp.coerceIn(0f, 1f); scaleX = s; scaleY = s
+                    transformOrigin = TransformOrigin(18.dp.toPx() / max(1f, size.width), (g.top + 76).dp.toPx() / max(1f, size.height))
+                }
             }) {
                 CompositionLocalProvider(LocalInk provides (c.ink ?: st.look.ink)) {
                     LyricsView(c.lines, c.song, area, unseen = unseen, tappable = !gone && showLyrics && !queued && c.song == st.lyricsFor, topInset = if (phone) (-12).dp else 32.dp, bottomInset = ((if (phone) g.H else p.height) * 0.4f).dp,
-                        anchor = if (risen) 0.25f else 0.4f)
+                        anchor = if (risen) 0.2f else 0.4f)
                 }
             }
         }
