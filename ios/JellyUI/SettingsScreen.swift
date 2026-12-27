@@ -485,7 +485,7 @@ private struct MusicPage: View {
         }
         .task { kept = await Mixes.kept() } // (on a view that is there: one with nothing in it yet never runs it)
         MixesKept(now: $kept)
-        SGroup(title: "Sound", note: "A song can have its own: open it in full screen, then \u{22EE} and Equaliser. Boosting one part turns the rest down a little, so loud songs don't distort.") {
+        SGroup(title: "Sound", note: "A song can have its own: open it in full screen, then \u{22EE} and Equaliser.") {
             ToggleRow(label: "Equaliser", value: $s.eqOn)
             if s.eqOn { EqRows(bands: $s.eqBands, cover: nil) }
         }
@@ -506,10 +506,13 @@ private struct MusicPage: View {
 struct EqRows: View {
     @Binding var bands: [Double]
     let cover: URL?
+    /// a song's: whether it has the ones in Settings, and what gives it those (nil: there are none, or these are they)
+    var shared = false
+    var share: (() -> Void)?
     private var preset: Int { Eq.presets.firstIndex { $0.bands == bands } ?? -1 }
     var body: some View {
-        SelectRow(label: "Preset", options: (preset < 0 ? [.init(value: -1, label: "Your own")] : []) + Eq.presets.indices.map { .init(value: $0, label: Eq.presets[$0].name) },
-                  value: Binding(get: { preset }, set: { if $0 >= 0 { bands = Eq.presets[$0].bands } }))
+        SelectRow(label: "Preset", options: (share == nil ? [] : [.init(value: -2, label: "Same as Settings")]) + (preset < 0 && !shared ? [.init(value: -1, label: "Your own")] : []) + Eq.presets.indices.map { .init(value: $0, label: Eq.presets[$0].name) },
+                  value: Binding(get: { shared ? -2 : preset }, set: { if $0 >= 0 { bands = Eq.presets[$0].bands } else if $0 == -2 { share?() } }))
         EqGraph(bands: $bands, cover: cover)
     }
 }
@@ -720,6 +723,8 @@ private struct EqCurve: View, Animatable {
 struct SongEqSheet: View {
     let it: Item
     @State private var s = Settings.shared
+    /// only as tall as what is in it
+    @State private var tall: CGFloat = 400
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -731,19 +736,22 @@ struct SongEqSheet: View {
                     Text(it.title).font(.q(14)).foregroundStyle(Color.dimText).lineLimit(1)
                 }
                 Spacer()
-                Button("Done") { dismiss() }.font(.q(16)).foregroundStyle(Color.pink).frame(minHeight: 44)
+                Button { dismiss() } label: {
+                    Sym("xmark", 15).foregroundStyle(Color.midText).frame(width: 34, height: 34).background(Color.surfaceHi, in: Circle()).contentShape(Rectangle().inset(by: -8))
+                }.buttonStyle(PressStyle()).accessibilityLabel("Close")
             }
             .padding(.horizontal, 16).padding(.bottom, 16)
-            SGroup(note: "Saved to your account and used every time this song plays.") {
-                EqRows(bands: Binding(get: { s.bands(for: it.id) }, set: { s.ownEq(it.id, $0) }), cover: Pic.square(it, 160))
-                if own { ActRow(label: "Reset") { s.ownEq(it.id, nil) } }
+            SGroup {
+                // (with none in Settings, flat is what a song without its own has)
+                EqRows(bands: Binding(get: { s.bands(for: it.id) }, set: { s.ownEq(it.id, !s.eqOn && $0 == Eq.flat ? nil : $0) }), cover: Pic.square(it, 160),
+                       shared: s.eqOn && !own, share: s.eqOn ? { s.ownEq(it.id, nil) } : nil)
             }
-            Spacer(minLength: 0)
         }
-        .animation(.easeOut(duration: 0.2), value: own)
-        .padding(.horizontal, 20).padding(.top, 24)
+        .padding(.horizontal, 20).padding(.top, 24).padding(.bottom, -22) // (the group leaves room for one after it)
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall = $0 }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .presentationDetents([.height(515)]).presentationDragIndicator(.visible).presentationBackground(Color(hex: 0x121214))
+        .presentationDetents([.height(tall)]).presentationDragIndicator(.visible).presentationBackground(Color(hex: 0x121214))
     }
 }
 
