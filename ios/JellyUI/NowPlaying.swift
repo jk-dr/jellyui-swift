@@ -374,12 +374,17 @@ struct NowPlaying: View {
     private var canLyrics: Bool { !settings.lyricsHidden && (loading || !lines.isEmpty) }
     /// the cover's two places: small in the header over the lyrics, large in the middle without them
     private var places: (small: CGRect, large: CGRect) {
+        let p = stood, up = max(0, qg.lifted(qp) - qg.lift)
+        return (p.small.offsetBy(dx: 0, dy: -up), p.large.offsetBy(dx: 0, dy: -up))
+    }
+    /// the same, before they ride up with the list on its way to the full queue
+    private var stood: (small: CGRect, large: CGRect) {
         let W = UIScreen.main.bounds.width, H = UIScreen.main.bounds.height, top = Insets.top
-        let L = qg.lifted(qp), up = max(0, L - qg.lift)
+        let L = qg.lifted(qp)
         let room = H - (top + 64) - (222 + Insets.bottom + min(L, qg.lift))
         let side = max(72, min(420, W * 0.82, room - 90))
-        return (CGRect(x: 16, y: top + 14 - up, width: 44, height: 44),
-                CGRect(x: (W - side) / 2, y: top + 64 + (room - nameH - side) / 2 - up, width: side, height: side))
+        return (CGRect(x: 16, y: top + 14, width: 44, height: 44),
+                CGRect(x: (W - side) / 2, y: top + 64 + (room - nameH - side) / 2, width: side, height: side))
     }
     /// the lyrics stay up a moment after they are turned off, to fade out (then they are taken down: nothing is drawn unseen)
     @State private var lyricsUp = false
@@ -430,10 +435,8 @@ struct NowPlaying: View {
     @ViewBuilder private func column(_ c: Column, song: String?, showLyrics: Bool, grabbed: CGFloat) -> some View {
         // two songs run into one another: their lines lie in the same place, and the second song's background and words fade in over the first's
         LyricsView(lines: c.lines, player: pm, song: c.song, unseen: qp > 1.98 || grabbed > 0.98, topInset: -12, bottomInset: UIScreen.main.bounds.height * 0.4,
-                   raised: 0.2 * min(1, max(0, qp)))
-            // a little smaller while the small queue covers the lower part: the whole sung line fits over the controls, and the start of the
-            // next. (Drawn smaller, not laid out anew: the lines break where they did, and nothing has to be scrolled)
-            .scaleEffect(1 - 0.18 * min(1, max(0, qp)), anchor: UnitPoint(x: 18 / max(1, UIScreen.main.bounds.width - 46), y: 0))
+                   raised: qg.lifted(qp) / qg.lift)
+            .modifier(Smaller(raised: qg.lifted(qp) / qg.lift))
             .modifier(LoopFade(song: c.side == 0 ? c.song : nil))
             .modifier(MixFade(side: c.side, hidden: qp > 0.5 && c.song != song))
             .allowsHitTesting(c.song == song)
@@ -474,12 +477,11 @@ struct NowPlaying: View {
             }
         }
     }
-    private func corner(_ it: Item, y: CGFloat, up: CGFloat) -> some View {
+    private func corner(_ it: Item, y: CGFloat) -> some View {
         SongMenu(it: it, player: true) { Icon(name: "moreV", size: 22, color: look.ink.color()).frame(width: 44, height: 44).contentShape(Rectangle()) }
             .padding(.top, y).padding(.trailing, 12)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-            .offset(y: -up)
-            .opacity(Double(max(0, min(1, 2 - qp))))
+            .modifier(RidesUp(L: qg.lifted(qp), g: qg, fades: true))
             .allowsHitTesting(qp < 1.2)
             .zIndex(4)
     }
@@ -571,15 +573,9 @@ struct NowPlaying: View {
                     }
                 }
                 .padding(.top, top + 76).padding(.bottom, 222 + bottom).padding(.trailing, 46)
-                .mask(alignment: .top) {
-                    // (the box's own padding under the lines, 222 + the bottom inset, is part of the masked area)
-                    VStack(spacing: 0) {
-                        Rectangle()
-                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 0.14 * g.lift * min(1, qp))
-                        Color.clear.frame(height: 222 + bottom + min(L, g.lift))
-                    }
-                }
-                .offset(y: -up).opacity((qp > 1 ? Double(2 - qp) : 1) * Double(max(0, 1 - 1.3 * v)))
+                .modifier(OverKeys(L: L, g: g))
+                .modifier(RidesUp(L: L, g: g, fades: true))
+                .opacity(Double(max(0, 1 - 1.3 * v)))
                 .allowsHitTesting(showLyrics)
                 .id(turn)
                 .transition(.opacity)
@@ -647,7 +643,7 @@ struct NowPlaying: View {
             // the cover itself: always the same view, so turning the lyrics off never waits for a picture (it flashed grey). Until the
             // large picture is in, it shows the small one.
             if let it = named {
-                ArtStage(v: v, drift: drift, lift: lift, small: spots.small, large: spots.large) {
+                ArtStage(v: v, drift: drift, lift: lift, small: stood.small, large: stood.large) {
                     // two covers in it, taking turns: when a skip changes the layout, the old song's fades into the new one's on the
                     // way. Both are always there (a view put in or taken out mid-glide doesn't scale with the frame).
                     ZStack {
@@ -672,6 +668,7 @@ struct NowPlaying: View {
                     names(smallName ?? it, center: false, hidden: !showLyrics)
                     .accessibilityHidden(!showLyrics)
                 }
+                .modifier(RidesUp(L: L, g: g))
                 .animation(.easeOut(duration: 0.25), value: nameH) // (the spinner under the name going)
                 .allowsHitTesting(false)
 
@@ -722,7 +719,7 @@ struct NowPlaying: View {
             .zIndex(4)
 
             // the song's menu: the top right corner, level with the small cover (favourites are in it)
-            if let it { corner(it, y: top + 14, up: up) }
+            if let it { corner(it, y: top + 14) }
 
             // the full queue's close button: on top of everything, sliding in from the right once the queue is full
             let fullQ = qp > 1.5
@@ -811,7 +808,10 @@ struct NowPlaying: View {
             if !Task.isCancelled { pm.covered = true }
         }
         #if DEBUG
-        .onReceive(NotificationCenter.default.publisher(for: .tourQueue)) { n in setQ(CGFloat(n.object as? Int ?? 1)) } // the CI tour's "queue" screen: the small queue
+        .onReceive(NotificationCenter.default.publisher(for: .tourQueue)) { n in
+            let k = n.object as? Int ?? 1
+            if k >= 100 { withAnimation(.interactiveSpring(response: 0.13, dampingFraction: 0.9)) { qp = CGFloat(k - 100) / 100 } } else { setQ(k == 3 ? 1 : CGFloat(k), elastic: k == 3) }
+        } // the CI tour's "queue" screen: the small queue
         #endif
         // the song changed: its lines are put up in this same update (a task would run a frame later)
         .onChange(of: it?.id) { _, _ in
@@ -1221,6 +1221,47 @@ struct EdgeFades: View {
     }
 }
 
+// What moves with the queue goes by one number, how far the controls have risen (`L`), worked out anew for every frame. Each with an
+// animation of its own from where it was to where it ends, they went different ways on a quick pull past the small queue and back: the
+// lyrics jumped ahead of the controls, faded and came back.
+
+/// Past the small queue it rides up with the list. (`fades`: gone before the full queue is there, but not for a pull that springs back)
+private struct RidesUp: ViewModifier, Animatable {
+    var L: CGFloat
+    let g: QGeo
+    var fades = false
+    nonisolated var animatableData: CGFloat { get { L } set { L = newValue } }
+    func body(content: Content) -> some View {
+        content.offset(y: -max(0, L - g.lift)).opacity(fades ? Double(max(0, min(1, (1.95 - g.level(L)) / 0.5))) : 1)
+    }
+}
+/// The lyrics end over the risen controls.
+private struct OverKeys: ViewModifier, Animatable {
+    var L: CGFloat
+    let g: QGeo
+    nonisolated var animatableData: CGFloat { get { L } set { L = newValue } }
+    func body(content: Content) -> some View {
+        content.mask(alignment: .top) {
+            // (the box's own padding under the lines, 222 + the bottom inset, is part of the masked area)
+            VStack(spacing: 0) {
+                Rectangle()
+                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 0.14 * max(0, min(g.lift, L)))
+                Color.clear.frame(height: 222 + g.bottom + max(0, min(L, g.lift)))
+            }
+        }
+    }
+}
+/// The lyrics are a little smaller while the small queue covers the lower part: the whole sung line fits over the controls, and the start
+/// of the next. (Drawn smaller, not laid out anew: the lines break where they did, and nothing has to be scrolled)
+private struct Smaller: ViewModifier, Animatable {
+    /// 0 closed, 1 the small queue, more past it
+    var raised: CGFloat
+    nonisolated var animatableData: CGFloat { get { raised } set { raised = newValue } }
+    func body(content: Content) -> some View {
+        content.scaleEffect(1 - 0.18 * min(1, max(0, raised)), anchor: UnitPoint(x: 18 / max(1, UIScreen.main.bounds.width - 46), y: 0))
+    }
+}
+
 /// While a join plays a bar of a song round and round, its words fade away.
 private struct LoopFade: ViewModifier {
     let song: String?
@@ -1375,7 +1416,6 @@ struct PlayBar: View {
                         HStack(spacing: 6) {
                             Sym("mix", 14)
                             Text("Mixing").font(.q(13)).tracking(1.6).padding(.trailing, -1.6).heavy(0.9)
-                            if let e = pm.mixEffect { Text(e).font(.q(13)).heavy(0.4).lineLimit(1).padding(.leading, 2) }
                         }.foregroundStyle(ink.color()).shimmer(pm.mixing)
                             .padding(.horizontal, 12).padding(.vertical, 5).background(ink.color(0.16), in: Capsule())
                             .opacity(pm.mixing ? 1 : 0).animation(.easeInOut(duration: pm.mixing ? 0.2 : 0.5), value: pm.mixing)

@@ -82,11 +82,18 @@ struct MixJoin {
     /// heard of each while both are sung. Until the second one is sung, or it is the one mostly heard, it stays with the first, also once
     /// that has nothing more to sing or is caught for a moment (a snare thrown); only a long chopping goes on to the second, whose words
     /// then wait to be sung. It never turns back, takes at least `over` seconds (a scratch is over sooner), and is complete by `shownTo`. `a`, `b`: when each is sung (`a` empty: not known).
+    /// Two songs that never sing at once ("early": the second one's voice over the first one's music, whose own voice is taken out from
+    /// there on) change over quickly, as the second one's voice comes in.
     func course(_ a: [ClosedRange<Double>], _ b: [ClosedRange<Double>], over: Double = 2.5) -> MixCourse {
         let from = min(heard.from, chop ?? .infinity), to = max(shownTo, from + 0.1), step = 0.05, n = Int(((to - from) / step).rounded(.up))
-        let w = max(1, Int(min(swift ? 0.6 : over, (to - from) / 2) / step)), ahead = Int(3 / step)
+        let ahead = Int(3 / step)
         let ts = (0...n).map { from + Double($0) * step }
-        let ones = ts.map { glow(a, second: false, $0) }, twos = ts.map { glow(b, second: true, $0) }
+        let early = effect == "early", near = ts.map { glow(b, second: true, $0, lead: 0.4) }
+        var ones = ts.map { glow(a, second: false, $0) }
+        if early, let i = near.firstIndex(where: { $0 > 0 }) { for k in i..<ones.count { ones[k] = 0 } }
+        let apart = !a.isEmpty && near.contains { $0 > 0 } && zip(ones, near).filter { min($0, $1) > 0 }.count < Int(0.6 / step)
+        let twos = apart ? near : ts.map { glow(b, second: true, $0) }
+        let w = max(1, Int(min(swift || apart ? 0.6 : over, (to - from) / 2) / step))
         var far = 0.0
         let raw = ts.indices.map { i -> Double in
             let k = Self.eased(slowShare(ts[i]))
@@ -116,10 +123,10 @@ struct MixJoin {
     /// the course of the fade: slowly at first and at the end
     static func eased(_ k: Double) -> Double { k * k * (3 - 2 * k) }
     /// how bright a song's words are at `t`: by how loud its voice is, and not at all while it is too quiet or nobody sings in it
-    func glow(_ sung: [ClosedRange<Double>], second b: Bool, _ t: Double) -> Double {
+    func glow(_ sung: [ClosedRange<Double>], second b: Bool, _ t: Double, lead: Double = 1.3) -> Double {
         if b ? t < starts : t > (chop ?? .infinity) { return 0 }
         let v = voices(t), mine = b ? v.second : v.first, at = b ? words(second: t) : words(first: t)
-        guard mine > 0.1, sung.contains(where: { $0.lowerBound - 1.3 <= at && at <= $0.upperBound + 0.5 }) else { return 0 }
+        guard mine > 0.1, sung.contains(where: { $0.lowerBound - lead <= at && at <= $0.upperBound + 0.5 }) else { return 0 }
         return min(1, (mine - 0.1) / 0.25)
     }
     /// how loud each voice is, 0 to 1

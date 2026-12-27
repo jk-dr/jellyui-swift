@@ -525,6 +525,16 @@ private final class Slide {
     }
 }
 
+/// How much higher the lines stand over the small queue (`raised`: 0 closed, 1 there), worked out anew for every frame of its movement.
+private struct Raise: ViewModifier, Animatable {
+    var raised: CGFloat
+    let below: CGFloat
+    nonisolated var animatableData: CGFloat { get { raised } set { raised = newValue } }
+    func body(content: Content) -> some View {
+        content.visualEffect { [raised, below] c, g in c.offset(y: -min(0.2 * min(1, max(0, raised)) * max(0, g.size.height - 90), below)) }
+    }
+}
+
 struct LyricsView: View {
     let lines: [LyricLine]
     let player: PlayerModel
@@ -674,7 +684,7 @@ struct LyricsView: View {
             // for the first line it is moved no further than it is scrolled
             .onScrollGeometryChange(for: CGFloat.self) { min(200, max(0, $0.contentOffset.y)) } action: { _, y in below = y }
             // (all of the scroll view: moved inside it, the next scroll to a line took the move back again)
-            .visualEffect { [raised, below] c, g in c.offset(y: -min(raised * max(0, g.size.height - 90), below)) }
+            .modifier(Raise(raised: raised, below: below))
             .mask {
                 LyricsFade(top: past || byHand)
                     // with the first line's own blur (LyricRow); by hand at once, so no line runs over the title
