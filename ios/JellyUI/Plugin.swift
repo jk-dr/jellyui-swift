@@ -51,6 +51,13 @@ final class Settings {
     var subOffset: Double { didSet { d.set(subOffset, forKey: "s.subOffset") } }
     var lyricsHidden: Bool { didSet { d.set(lyricsHidden, forKey: "s.lyricsHidden") } }
     var crossfade: Bool { didSet { d.set(crossfade, forKey: "s.crossfade"); if crossfade != oldValue { Task { @MainActor in PlayerModel.shared.needPrep() } } } }
+    /// the equaliser for every song that has none of its own
+    var eqOn: Bool { didSet { d.set(eqOn, forKey: "s.eqOn"); if eqOn != oldValue { equalise() } } }
+    var eqBands: [Double] { didSet { d.set(eqBands, forKey: "s.eqBands"); if eqBands != oldValue { equalise() } } }
+    /// and the songs' own, by id (kept when the settings are reset: they belong to the songs)
+    var eqSongs: [String: [Double]] { didSet { d.set(eqSongs, forKey: "eqSongs"); if eqSongs != oldValue { equalise() } } }
+    func bands(for id: String?) -> [Double] { id.flatMap { eqSongs[$0] } ?? (eqOn ? eqBands : Eq.flat) }
+    private func equalise() { Task { @MainActor in PlayerModel.shared.equalise() } }
     var songCache: Bool { didSet { d.set(songCache, forKey: "s.songCache") } }
     var songCacheMb: Int { didSet { d.set(songCacheMb, forKey: "s.songCacheMb") } }
     var songCacheWifi: Bool { didSet { d.set(songCacheWifi, forKey: "s.songCacheWifi") } }
@@ -86,6 +93,9 @@ final class Settings {
         subOffset = UserDefaults.standard.object(forKey: "s.subOffset") as? Double ?? 0
         lyricsHidden = Self.b("lyricsHidden", false)
         crossfade = Self.b("crossfade", true)
+        eqOn = Self.b("eqOn", false)
+        eqBands = Eq.good(UserDefaults.standard.array(forKey: "s.eqBands") as? [Double]) ?? Eq.flat
+        eqSongs = (UserDefaults.standard.dictionary(forKey: "eqSongs") as? [String: [Double]] ?? [:]).compactMapValues(Eq.good)
         songCache = Self.b("songCache", true)
         songCacheMb = Self.i("songCacheMb", 5120) // 5 GB unless changed
         songCacheWifi = Self.b("songCacheWifi", true)
@@ -121,6 +131,8 @@ final class Settings {
         subOffset = f.subOffset
         lyricsHidden = f.lyricsHidden
         crossfade = f.crossfade
+        eqOn = f.eqOn
+        eqBands = f.eqBands
         songCache = f.songCache
         songCacheMb = f.songCacheMb
         songCacheWifi = f.songCacheWifi

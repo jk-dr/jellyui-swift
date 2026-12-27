@@ -172,6 +172,7 @@ struct SongMenuItems: View {
         if let takeOff { Button(action: takeOff) { Label("Remove from this playlist", sym: "minus.circle") } }
         let fav = Favs.isFav(it)
         Button { Favs.toggle(it) } label: { Label(fav ? "Remove from favourites" : "Add to favourites", sym: fav ? "heart.slash" : "heart") }
+        if player { Button { SongEq.shared.open(it) } label: { Label("Equaliser", sym: "slider.horizontal.3") } }
         if !player {
             if let a = it.albumId { Button { nav.go(.album(a)) } label: { Label("Go to album", sym: "square.stack") } }
             goToArtist

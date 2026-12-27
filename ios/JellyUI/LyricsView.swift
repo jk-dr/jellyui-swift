@@ -506,7 +506,7 @@ private struct SeekWatch: View {
 /// How far the lines have slid by themselves in the last fifth of a second (nothing is redrawn for it).
 @MainActor
 /// where the column of lyrics is scrolled to, as last laid out
-private final class Spot { var y: CGFloat?; var glide = Date.distantPast }
+private final class Spot { var y: CGFloat?; var glide = Date.distantPast; /** the line they were last sent to */ var line = -1 }
 
 private final class Slide {
     private var past: [(at: Double, y: CGFloat)] = []
@@ -634,7 +634,7 @@ struct LyricsView: View {
             }
             .simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { _ in hold = Date().addingTimeInterval(3); if !browsing { browsing = true } })
             .onChange(of: clock.sidx) { old, new in
-                spot.glide = Date()
+                spot.glide = Date(); spot.line = new
                 if synced { check(proxy, new) }
                 guard synced, Date() > hold else { return }
                 if browsing { browsing = false }
@@ -687,6 +687,7 @@ struct LyricsView: View {
                 // (with no animation: this happens inside the sheet's own opening animation, which slid the lines from the top to the
                 // sung one as the screen came up)
                 @MainActor func place() {
+                    spot.line = clock.sidx
                     guard synced, clock.sidx >= 0 else { return }
                     var t = Transaction(); t.disablesAnimations = true
                     withTransaction(t) { proxy.scrollTo(clock.sidx, anchor: UnitPoint(x: 0.5, y: Self.rest)) }
@@ -722,6 +723,8 @@ struct LyricsView: View {
     /// moves if they lay right.
     private func again(_ proxy: ScrollViewProxy, gently: Bool = false) async {
         guard !browsing, Date() > hold, clock.sidx >= 0, lines.contains(where: { $0.t != nil }), Date().timeIntervalSince(spot.glide) > 0.85 else { return }
+        // (the song has just reached its next line and the glide to it is about to begin: sent there now, it jumped)
+        guard spot.line == clock.sidx else { return }
         let was = spot.y, i = clock.sidx
         var t = Transaction(animation: gently ? .easeInOut(duration: 0.3) : nil); t.disablesAnimations = !gently
         withTransaction(t) { proxy.scrollTo(i, anchor: UnitPoint(x: 0.5, y: Self.rest)) }
