@@ -38,7 +38,7 @@ SWITCHES = {
     "down": False,         # every connection is dropped without an answer (as if the server were gone)
     "mixslow": 0,          # the first pair: no answer once, then pending this many times
     "mixhigh": True,       # joins have the "high" clip too
-    "levels": "",          # how the two songs of a join are heard: "", "scratch", "first", "second"
+    "levels": "",          # how the two songs of a join are heard: "", "scratch", "first", "second", "early"
     "mix": True,           # songs can join (/Monarth/Mix); off: a server that doesn't know it
     "audioBps": 0,         # most bytes a second for songs, 0: no limit
     "videoBps": 0,         # the same for films
@@ -1328,6 +1328,9 @@ def _(h, a, b):
         plan["map"] = [[5, "B", plan["inB"] - plan["joinB"] + 5]]
         plan["effect"], plan["effectLabel"] = "throw", "Snare throw"
         plan["levels"] = [[0, 1, 0, 1, 0], [3, 1, 0, 1, 0], [3.1, 1, 0, 0, 0], [4.9, 0.6, 0, 0, 0], [5, 0, 1, 0, 1], [plan["joinB"], 0, 1, 0, 1]]
+    if kind == "early":  # the second one's voice over the first one's music, both said to be loud
+        plan["effect"], plan["effectLabel"] = "early", "Voice first 32"
+        plan["levels"] = [[0, 1, 0, 1, 0], [2, 0.6, 0.4, 0.8, 0.8], [8, 0.4, 0.6, 0.8, 0.8], [plan["joinB"], 0, 1, 0, 1]]
     small = path[:-5] + ".m4a"
     if os.path.isfile(small):
         plan["low"] = {"clipBytes": os.path.getsize(small)}

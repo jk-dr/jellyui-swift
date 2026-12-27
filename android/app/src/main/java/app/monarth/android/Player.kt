@@ -958,8 +958,6 @@ object PlayerModel {
     var mixing by mutableStateOf(false); private set
     /** the two songs of the join under way, for the screen: both songs' lyrics and colours are shown, by how much is heard of each */
     class Blend(val a: Item, val b: Item, val join: MixJoin)
-    /** what the server calls the way the songs run into one another: beside "Mixing" */
-    var mixEffect by mutableStateOf<String?>(null); private set
     private var blended by mutableStateOf<Blend?>(null)
     /** a bar of this song goes round in the join: its words fade away meanwhile, over this long, and the next song's come up on their own */
     class LoopFade(val song: String, val over: Int)
@@ -1131,7 +1129,6 @@ object PlayerModel {
         opened = exo.playbackState == Player.STATE_READY
         prune()
         blended = current?.let { Blend(it, p.it, p.join!!) }
-        mixEffect = p.join?.effectLabel
         p.join?.effect?.let { DebugLog.log("mix", "effect: $it") }
         // the screen shows a mix for as long as two songs are heard at once
         App.main {

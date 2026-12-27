@@ -582,7 +582,7 @@ private fun LyricsLayer(st: FullState, early: Boolean, woke: Int, showLyrics: Bo
         val q = st.qp
         if (phone) translationY = -max(0f, g.lifted(q) - g.lift).dp.toPx()
         // (beside the player the queue takes their place: they go before it comes)
-        alpha = ((if (!phone) 1 - 2 * q else if (q > 1) 2 - q else 1f) * if (fades()) st.words.value else max(0f, 1 - 1.3f * max(0f, st.cover))).coerceIn(0f, 1f)
+        alpha = ((if (!phone) 1 - 2 * q else ((1.95f - q) / 0.5f).coerceIn(0f, 1f) /* (gone before the full queue is there, but not for a pull that springs back) */) * if (fades()) st.words.value else max(0f, 1 - 1.3f * max(0f, st.cover))).coerceIn(0f, 1f)
         compositingStrategy = if (cut) CompositingStrategy.Offscreen else CompositingStrategy.Auto
     }.drawWithContent {
         drawContent()
@@ -925,7 +925,6 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier) {
             Row(Modifier.offset(y = (-25).dp).graphicsLayer { alpha = mix.value }.background(ink().color(0.16), CircleShape).padding(start = 11.dp, end = 11.dp, top = 5.dp, bottom = 5.dp).shimmer({ mix.value }, { light.value }), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
                 Sym(Ic.mix, 16, ink().color())
                 Txt("Mixing", q(13, ink().color()).copy(letterSpacing = 1.6.sp), Modifier.heavy(0.9f))
-                PlayerModel.mixEffect?.let { e -> Txt(e, q(13, ink().color()), Modifier.heavy(0.4f)) }
             }
         }
         Box(Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 6.dp)

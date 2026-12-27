@@ -148,11 +148,17 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
      *  heard of each while both are sung; until the second one is sung, or it is the one mostly heard, it stays with the first, also once
      *  that has nothing more to sing or is caught for a moment (a snare thrown); only a long chopping goes on to the second, whose words
      *  then wait to be sung. It never turns back, takes at least `over` seconds (a scratch is over sooner), and is complete by `shownTo`. `a`, `b`: when each is sung (`a` empty: not known). */
+    /* Two songs that never sing at once ("early": the second one's voice over the first one's music, whose own voice is taken out from
+       there on) change over quickly, as the second one's voice comes in. */
     fun course(a: List<ClosedFloatingPointRange<Double>>, b: List<ClosedFloatingPointRange<Double>>, over: Double = 2.5): MixCourse {
         val from = min(heardFrom, chop ?: Double.MAX_VALUE); val to = max(shownTo, from + 0.1); val step = 0.05; val n = kotlin.math.ceil((to - from) / step).toInt()
-        val w = max(1, (min(if (swift) 0.6 else over, (to - from) / 2) / step).toInt()); val ahead = (3 / step).toInt()
+        val ahead = (3 / step).toInt()
         fun t(i: Int) = from + i * step
-        val ones = DoubleArray(n + 1) { glow(a, false, t(it)) }; val twos = DoubleArray(n + 1) { glow(b, true, t(it)) }
+        val near = DoubleArray(n + 1) { glow(b, true, t(it), 0.4) }; val comes = near.indexOfFirst { it > 0 }
+        val ones = DoubleArray(n + 1) { if (effect == "early" && comes in 0..it) 0.0 else glow(a, false, t(it)) }
+        val apart = a.isNotEmpty() && comes >= 0 && (0..n).count { ones[it] > 0 && near[it] > 0 } < (0.6 / step).toInt()
+        val twos = if (apart) near else DoubleArray(n + 1) { glow(b, true, t(it)) }
+        val w = max(1, (min(if (swift || apart) 0.6 else over, (to - from) / 2) / step).toInt())
         var far = 0.0
         val raw = DoubleArray(n + 1) { i ->
             val k = eased(slowShare(t(i)))
@@ -177,10 +183,10 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
     /** The same, around the moment the second song becomes the current one. */
     val atSwitch: MixCourse get() { val half = max(0.05, min(if (quick) 0.3 else 1.0, min(switchAt - heardFrom, heardTo - switchAt))); return MixCourse(switchAt - half, half, doubleArrayOf(0.0, 0.5, 1.0)) }
     /** how bright a song's words are at `t`: by how loud its voice is, and not at all while it is too quiet or nobody sings in it */
-    fun glow(sung: List<ClosedFloatingPointRange<Double>>, second: Boolean, t: Double): Double {
+    fun glow(sung: List<ClosedFloatingPointRange<Double>>, second: Boolean, t: Double, lead: Double = 1.3): Double {
         if (if (second) t < starts else t > (chop ?: Double.MAX_VALUE)) return 0.0
         val v = voices(t); val mine = if (second) v.second else v.first; val at = if (second) wordsSecond(t) else wordsFirst(t)
-        if (mine <= 0.1 || sung.none { it.start - 1.3 <= at && at <= it.endInclusive + 0.5 }) return 0.0
+        if (mine <= 0.1 || sung.none { it.start - lead <= at && at <= it.endInclusive + 0.5 }) return 0.0
         return min(1.0, (mine - 0.1) / 0.25)
     }
     /** The first song's place as the bar and the clock show it: it goes on while the song is chopped up */
