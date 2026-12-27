@@ -487,7 +487,7 @@ private struct MusicPage: View {
         MixesKept(now: $kept)
         SGroup(title: "Sound", note: "A song can have its own: open it in full screen, then \u{22EE} and Equaliser. Boosting one part turns the rest down a little, so loud songs don't distort.") {
             ToggleRow(label: "Equaliser", value: $s.eqOn)
-            if s.eqOn { EqRows(bands: $s.eqBands) }
+            if s.eqOn { EqRows(bands: $s.eqBands, cover: nil) }
         }
         .animation(.easeOut(duration: 0.2), value: s.eqOn)
         SGroup(title: "Saved songs", note: "Songs you play are kept on this iPhone, so they play offline and use no data the next time.") {
@@ -502,52 +502,210 @@ private struct MusicPage: View {
     }
 }
 
-/// The equaliser's preset and its six sliders, as two rows.
+/// The equaliser's preset and its curve, as two rows. `cover`: the song whose colours it has (nil: Monarth's).
 struct EqRows: View {
     @Binding var bands: [Double]
+    let cover: URL?
     private var preset: Int { Eq.presets.firstIndex { $0.bands == bands } ?? -1 }
     var body: some View {
         SelectRow(label: "Preset", options: (preset < 0 ? [.init(value: -1, label: "Your own")] : []) + Eq.presets.indices.map { .init(value: $0, label: Eq.presets[$0].name) },
                   value: Binding(get: { preset }, set: { if $0 >= 0 { bands = Eq.presets[$0].bands } }))
-        HStack(spacing: 0) {
-            ForEach(Eq.at.indices, id: \.self) { i in EqSlider(name: Eq.names[i], value: Binding(get: { bands[i] }, set: { bands[i] = $0 })) }
-        }
-        .padding(.horizontal, 8).padding(.vertical, 14)
+        EqGraph(bands: $bands, cover: cover)
     }
 }
 
-/// One band: dragged up for louder, down for quieter, by as far as the finger moves. It catches at 0; a double tap puts it there.
-private struct EqSlider: View {
-    let name: String
-    @Binding var value: Double
-    @State private var began: Double?
-    private let H: CGFloat = 150
-    private var text: String { value == 0 ? "0" : String(format: value.truncatingRemainder(dividingBy: 1) == 0 ? "%+.0f" : "%+.1f", value) }
+/// The curve over the six bands. A dot is dragged up for louder and down for quieter, by as far as the finger moves (the one nearest
+/// the finger, wherever it is put down). It catches at 0; a double tap puts it there.
+private struct EqGraph: View {
+    @Binding var bands: [Double]
+    let cover: URL?
+    @State private var held: (i: Int, from: Double)?
+    @State private var ink: [SIMD3<Double>]
+
+    init(bands: Binding<[Double]>, cover: URL?) {
+        _bands = bands; self.cover = cover
+        _ink = State(initialValue: EqInk.of(cover.flatMap { CoverColours.cached($0) }))
+    }
 
     var body: some View {
-        let y = H / 2 * CGFloat(value / Eq.most)
-        VStack(spacing: 8) {
-            Text(text).font(.q(12)).monospacedDigit().foregroundStyle(value == 0 ? Color.dimText : Color.pink)
-            ZStack {
-                Capsule().fill(Color.white.opacity(0.1)).frame(width: 5, height: H)
-                Capsule().fill(Color.pink).frame(width: 5, height: abs(y)).offset(y: -y / 2)
-                Rectangle().fill(Color.white.opacity(0.25)).frame(width: 13, height: 1)
-                Circle().fill(Color(hex: 0xf4f4f6)).frame(width: 22, height: 22).shadow(color: .black.opacity(0.35), radius: 3, y: 1).offset(y: -y)
+        VStack(spacing: 6) {
+            GeometryReader { g in
+                let n = CGFloat(bands.count), w = g.size.width
+                let dot = { (x: CGFloat) -> Int in min(bands.count - 1, max(0, Int(x / w * n))) }
+                EqCurve(bands: EqVector(v: bands), held: held?.i, ink: ink)
+                    .animation(held == nil ? .easeOut(duration: 0.25) : nil, value: bands)
+                    .contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 3).onChanged { d in
+                        if held == nil { let i = dot(d.startLocation.x); held = (i, bands[i]) }
+                        guard let h = held else { return }
+                        var v = h.from - Double(d.translation.height / EqCurve.reach(g.size.height)) * Eq.most
+                        v = (min(Eq.most, max(-Eq.most, v)) * 2).rounded() / 2
+                        if abs(v) < 0.8 { v = 0 }
+                        if v != bands[h.i] { if v == 0 || abs(v) == Eq.most { UISelectionFeedbackGenerator().selectionChanged() }; bands[h.i] = v }
+                    }.onEnded { _ in held = nil })
+                    .simultaneousGesture(SpatialTapGesture(count: 2).onEnded { t in UISelectionFeedbackGenerator().selectionChanged(); bands[dot(t.location.x)] = 0 })
             }
-            .frame(maxWidth: .infinity).frame(height: H + 22).contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 3).onChanged { g in
-                let from = began ?? value
-                if began == nil { began = value }
-                var v = from - Double(g.translation.height / (H / 2)) * Eq.most
-                v = (min(Eq.most, max(-Eq.most, v)) * 2).rounded() / 2
-                if abs(v) < 0.8 { v = 0 }
-                if v != value { if v == 0 || abs(v) == Eq.most { UISelectionFeedbackGenerator().selectionChanged() }; value = v }
-            }.onEnded { _ in began = nil })
-            .onTapGesture(count: 2) { UISelectionFeedbackGenerator().selectionChanged(); withAnimation(.easeOut(duration: 0.15)) { value = 0 } }
-            Text(name).font(.q(12)).foregroundStyle(Color.dimText)
+            .frame(height: 210)
+            HStack(spacing: 0) { ForEach(Eq.names, id: \.self) { Text($0).font(.q(12)).foregroundStyle(Color.dimText).frame(maxWidth: .infinity) } }
         }
-        .accessibilityElement(children: .ignore).accessibilityLabel("\(name.replacingOccurrences(of: "k", with: " thousand")) hertz").accessibilityValue("\(text) decibels")
-        .accessibilityAdjustableAction { d in value = min(Eq.most, max(-Eq.most, value + (d == .increment ? 1 : -1))) }
+        .padding(.top, 10).padding(.bottom, 14)
+        .task(id: cover) {
+            guard let cover else { ink = EqInk.of(nil); return }
+            if let c = await CoverColours.load(cover), !Task.isCancelled { let i = EqInk.of(c); if i != ink { withAnimation(.easeInOut(duration: 0.4)) { ink = i } } }
+        }
+        .accessibilityRepresentation {
+            HStack { ForEach(Eq.at.indices, id: \.self) { i in
+                Slider(value: Binding(get: { bands[i] }, set: { bands[i] = $0 }), in: -Eq.most...Eq.most, step: 1) { Text("\(Eq.names[i].replacingOccurrences(of: "k", with: " thousand")) hertz") }
+                    .accessibilityValue("\(EqCurve.text(bands[i])) decibels")
+            } }
+        }
+    }
+}
+
+/// A few of a cover's colours, as unlike each other as it has, light enough for the dark page. Without a cover, and in Settings: Monarth's own.
+private enum EqInk {
+    static func of(_ cells: [Float]?) -> [SIMD3<Double>] {
+        let c = stride(from: 0, to: (cells?.count ?? 0) - 2, by: 3).map { SIMD3(Double(cells![$0]), Double(cells![$0 + 1]), Double(cells![$0 + 2])) }
+        guard !c.isEmpty else { return [SIMD3(0.80, 0.13, 0.19), SIMD3(0.88, 0.47, 0.54), SIMD3(1, 0.79, 0.80), SIMD3(0.84, 0.24, 0.31)] }
+        func sat(_ x: SIMD3<Double>) -> Double { x.max() - x.min() }
+        func far(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> Double { let d = a - b; return (d * d).sum().squareRoot() }
+        var out = [c.max { sat($0) * 1.4 + $0.max() * 0.5 < sat($1) * 1.4 + $1.max() * 0.5 }!]
+        while out.count < 4 {
+            func score(_ x: SIMD3<Double>) -> Double { out.map { far($0, x) }.min()! * (0.4 + 1.5 * sat(x) + 0.4 * x.max()) }
+            out.append(c.max { score($0) < score($1) }!)
+        }
+        return out.map { x in
+            let m = x.max()
+            guard m > 0.06 else { return SIMD3(repeating: 0.7) } // black: silver
+            let y = x * (0.92 / m), l = 0.299 * y.x + 0.587 * y.y + 0.114 * y.z
+            return l < 0.42 ? y + (SIMD3(repeating: 1) - y) * ((0.42 - l) / (1 - l)) : y // (a deep blue or red is lifted until it stands out)
+        }
+    }
+}
+
+private struct EqVector: VectorArithmetic {
+    var v: [Double]
+    static var zero: EqVector { .init(v: []) }
+    private static func with(_ a: EqVector, _ b: EqVector, _ f: (Double, Double) -> Double) -> EqVector {
+        .init(v: (0..<max(a.v.count, b.v.count)).map { f($0 < a.v.count ? a.v[$0] : 0, $0 < b.v.count ? b.v[$0] : 0) })
+    }
+    static func + (a: EqVector, b: EqVector) -> EqVector { with(a, b, +) }
+    static func - (a: EqVector, b: EqVector) -> EqVector { with(a, b, -) }
+    mutating func scale(by k: Double) { v = v.map { $0 * k } }
+    var magnitudeSquared: Double { v.reduce(0) { $0 + $1 * $1 } }
+}
+
+/// The picture: the line through the dots, and under it the song's colours, strongest at the line and gone at the bottom.
+private struct EqCurve: View, Animatable {
+    var bands: EqVector
+    let held: Int?
+    let ink: [SIMD3<Double>]
+    nonisolated var animatableData: EqVector { get { bands } set { bands = newValue } }
+
+    /// how far a dot goes from the middle (room above for its number)
+    static func reach(_ h: CGFloat) -> CGFloat { h / 2 - 28 }
+    static func text(_ v: Double) -> String { v == 0 ? "0" : String(format: v.truncatingRemainder(dividingBy: 1) == 0 ? "%+.0f" : "%+.1f", v) }
+
+    var body: some View {
+        Canvas { ctx, size in
+            let b = bands.v, n = b.count
+            guard n > 1 else { return }
+            let mid = size.height / 2 + 8, step = size.width / CGFloat(n), k = Self.reach(size.height) / Eq.most
+            func y(_ x: CGFloat) -> CGFloat { mid - CGFloat(Eq.curve(b, Double(x / step) - 0.5)) * k }
+            func colour(_ x: CGFloat, white: Double = 0) -> Color {
+                let u = min(1, max(0, Double(x / size.width))) * Double(ink.count - 1), i = min(ink.count - 2, Int(u))
+                let c = ink[i] + (ink[i + 1] - ink[i]) * (u - Double(i)), l = c + (SIMD3(repeating: 1) - c) * white
+                return Color(red: l.x, green: l.y, blue: l.z)
+            }
+            // under the line, a point at a time: each part fades from the line where it is
+            var line = Path()
+            for x in stride(from: CGFloat(0), to: size.width, by: 1) {
+                let top = y(x + 0.5), c = colour(x)
+                if x == 0 { line.move(to: CGPoint(x: 0, y: y(0))) }
+                line.addLine(to: CGPoint(x: x + 1, y: y(x + 1)))
+                ctx.fill(Path(CGRect(x: x, y: top, width: 1, height: max(0, size.height - top))), with: .linearGradient(
+                    Gradient(stops: [.init(color: c.opacity(0.72), location: 0), .init(color: c.opacity(0.30), location: 0.38), .init(color: c.opacity(0.08), location: 0.75), .init(color: c.opacity(0), location: 1)]),
+                    startPoint: CGPoint(x: x, y: top), endPoint: CGPoint(x: x, y: size.height)))
+            }
+            ctx.stroke(Path { p in p.move(to: CGPoint(x: 0, y: mid)); p.addLine(to: CGPoint(x: size.width, y: mid)) }, with: .color(.white.opacity(0.14)), style: StrokeStyle(lineWidth: 1, dash: [3, 5]))
+            ctx.stroke(line, with: .linearGradient(Gradient(colors: (0...8).map { colour(size.width * CGFloat($0) / 8, white: 0.35) }), startPoint: .zero, endPoint: CGPoint(x: size.width, y: 0)),
+                       style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+            for i in 0..<n {
+                let p = CGPoint(x: step * (CGFloat(i) + 0.5), y: mid - CGFloat(b[i]) * k), r: CGFloat = held == i ? 12 : 9
+                func circle(_ r: CGFloat) -> Path { Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)) }
+                if held == i { ctx.fill(circle(20), with: .color(colour(p.x).opacity(0.35))) }
+                ctx.fill(circle(r), with: .color(Color(hex: 0xf4f4f6)))
+                ctx.fill(circle(r - 4), with: .color(colour(p.x)))
+                let v = (b[i] * 2).rounded() / 2
+                if v != 0 || held == i { ctx.draw(Text(Self.text(v)).font(.q(12)).monospacedDigit().foregroundStyle(Color.white.opacity(0.85)), at: CGPoint(x: p.x, y: p.y - (held == i ? 30 : 20))) }
+            }
+        }
+    }
+}
+
+/// The songs' own equalisers belong to the account: the server keeps them, in the place Jellyfin has for an app's settings, one entry
+/// for each song. What is changed here is sent a moment later, or once the server can be reached again.
+@MainActor final class EqSync {
+    static let shared = EqSync()
+    /// changed here and not on the server yet (empty: taken away)
+    private var waiting = UserDefaults.standard.dictionary(forKey: "eqWaiting") as? [String: [Double]] ?? [:] { didSet { UserDefaults.standard.set(waiting, forKey: "eqWaiting") } }
+    private var busy = false, again = false
+    private var soon: Task<Void, Never>?
+    private static let path = "/DisplayPreferences/monarth-eq", prefix = "eq."
+
+    private init() {
+        NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in Task { @MainActor in EqSync.shared.sync() } }
+    }
+
+    func changed(_ id: String, _ b: [Double]?) {
+        whose()
+        waiting[id] = b ?? []
+        later(1)
+    }
+    private func later(_ s: Double) {
+        soon?.cancel()
+        soon = Task { try? await Task.sleep(for: .seconds(s)); if !Task.isCancelled { sync() } }
+    }
+
+    /// another account's are not this one's. (Those made before they were kept on the server are sent there.)
+    private func whose() {
+        let d = UserDefaults.standard, me = Session.shared.userId
+        guard let me, d.string(forKey: "eqUser") != me else { return }
+        if d.string(forKey: "eqUser") == nil { waiting = Settings.shared.eqSongs } else { waiting = [:]; Settings.shared.eqSongs = [:] }
+        d.set(me, forKey: "eqUser")
+    }
+
+    func sync() {
+        guard Session.shared.isSignedIn else { return }
+        whose()
+        if busy { again = true; return }
+        busy = true
+        Task {
+            do { try await run() } catch { if !waiting.isEmpty { later(30) } }
+            busy = false
+            if again { again = false; sync() }
+        }
+    }
+
+    private func run() async throws {
+        guard let me = Session.shared.userId else { return }
+        let q: [String: Any?] = ["userId": me, "client": "monarth"]
+        let d = try await Api.request(Self.path, query: q, quiet: true, live: true, keep: false)
+        guard me == Session.shared.userId, var all = try JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
+        var kept = all["CustomPrefs"] as? [String: Any] ?? [:]
+        let sent = waiting
+        for (id, b) in sent { kept[Self.prefix + id] = b.isEmpty ? nil : b.map { String($0) }.joined(separator: ",") }
+        var songs: [String: [Double]] = [:]
+        for (k, v) in kept where k.hasPrefix(Self.prefix) {
+            if let t = v as? String, let b = Eq.good(t.split(separator: ",").compactMap { Double($0) }) { songs[String(k.dropFirst(Self.prefix.count))] = b }
+        }
+        if songs != Settings.shared.eqSongs { Settings.shared.eqSongs = songs }
+        guard !sent.isEmpty else { return }
+        all["CustomPrefs"] = kept
+        _ = try await Api.request(Self.path, query: q, method: "POST", body: all, quiet: true)
+        guard me == Session.shared.userId else { return }
+        for (id, b) in sent where waiting[id] == b { waiting[id] = nil }
+        DebugLog.log("eq", "\(sent.count) sent, the account has \(songs.count)")
     }
 }
 
@@ -576,16 +734,16 @@ struct SongEqSheet: View {
                 Button("Done") { dismiss() }.font(.q(16)).foregroundStyle(Color.pink).frame(minHeight: 44)
             }
             .padding(.horizontal, 16).padding(.bottom, 16)
-            SGroup(note: own ? "Only this song sounds like this, on this iPhone." : s.eqOn ? "This song uses the equaliser in Settings." : "The equaliser in Settings is off, so this song plays as it is.") {
-                ToggleRow(label: "Custom for this song", value: Binding(get: { own }, set: { s.eqSongs[it.id] = $0 ? s.bands(for: nil) : nil }))
-                if own { EqRows(bands: Binding(get: { s.eqSongs[it.id] ?? Eq.flat }, set: { s.eqSongs[it.id] = $0 })) }
+            SGroup(note: "Saved to your account and used every time this song plays.") {
+                EqRows(bands: Binding(get: { s.bands(for: it.id) }, set: { s.ownEq(it.id, $0) }), cover: Pic.square(it, 160))
+                if own { ActRow(label: "Reset") { s.ownEq(it.id, nil) } }
             }
             Spacer(minLength: 0)
         }
         .animation(.easeOut(duration: 0.2), value: own)
         .padding(.horizontal, 20).padding(.top, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .presentationDetents([.height(480)]).presentationDragIndicator(.visible).presentationBackground(Color(hex: 0x121214))
+        .presentationDetents([.height(515)]).presentationDragIndicator(.visible).presentationBackground(Color(hex: 0x121214))
     }
 }
 

@@ -238,6 +238,15 @@ final class PlayerModel {
         pendingEnd = nil
     }
 
+    /// (Plugin.startRadio)
+    func radio(_ song: Item, _ rest: [Item], more: QueueMore?) {
+        guard current?.id == song.id else { play([song] + rest, more: more); return }
+        guard !rest.isEmpty else { return }
+        resetQueueState()
+        self.more = more
+        queue = Array(queue[...index]) + rest
+    }
+
     func play(_ songs: [Item], at start: Int = 0, more: QueueMore? = nil, shuffle: Bool = false) {
         guard !songs.isEmpty else { return }
         report("Stopped")

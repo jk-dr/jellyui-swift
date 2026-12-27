@@ -439,6 +439,19 @@ enum Mixes {
 /// Six bands, each louder or quieter by up to 12 dB: a shelf at either end, bells between them. The whole is turned down by as much as
 /// the loudest part is raised, so that a loud song never distorts.
 enum Eq {
+    /// The line drawn through the bands: `u` counts them (0 is the first one's dot), flat outside. Never past the dots it runs between.
+    static func curve(_ b: [Double], _ u: Double) -> Double {
+        let n = b.count
+        if u <= 0 { return b[0] }; if u >= Double(n - 1) { return b[n - 1] }
+        func slope(_ i: Int) -> Double {
+            guard i > 0, i < n - 1 else { return 0 }
+            let l = b[i] - b[i - 1], r = b[i + 1] - b[i]
+            return l * r <= 0 ? 0 : 2 * l * r / (l + r)
+        }
+        let i = Int(u), t = u - Double(i), t2 = t * t, t3 = t2 * t
+        return (2 * t3 - 3 * t2 + 1) * b[i] + (t3 - 2 * t2 + t) * slope(i) + (3 * t2 - 2 * t3) * b[i + 1] + (t3 - t2) * slope(i + 1)
+    }
+
     static let at: [Double] = [60, 150, 400, 1000, 3000, 10000]
     static let names = ["60", "150", "400", "1k", "3k", "10k"]
     static let most = 12.0
