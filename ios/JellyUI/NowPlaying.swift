@@ -574,7 +574,7 @@ struct NowPlaying: View {
                 }
                 .padding(.top, top + 76).padding(.bottom, 222 + bottom).padding(.trailing, 46)
                 .modifier(OverKeys(L: L, g: g))
-                .modifier(RidesUp(L: L, g: g, fades: true))
+                .modifier(RidesUp(L: L, g: g, fades: true, drawn: true))
                 .opacity(Double(max(0, 1 - 1.3 * v)))
                 .allowsHitTesting(showLyrics)
                 .id(turn)
@@ -1230,9 +1230,12 @@ private struct RidesUp: ViewModifier, Animatable {
     var L: CGFloat
     let g: QGeo
     var fades = false
+    /// moved only as it is drawn (see `Drawn`)
+    var drawn = false
     nonisolated var animatableData: CGFloat { get { L } set { L = newValue } }
     func body(content: Content) -> some View {
-        content.offset(y: -max(0, L - g.lift)).opacity(fades ? Double(max(0, min(1, (1.95 - g.level(L)) / 0.5))) : 1)
+        let up = max(0, L - g.lift)
+        content.offset(y: drawn ? 0 : -up).modifier(Drawn { _ in CGAffineTransform(translationX: 0, y: drawn ? -up : 0) }.ignoredByLayout()).opacity(fades ? Double(max(0, min(1, (1.95 - g.level(L)) / 0.5))) : 1)
     }
 }
 /// The lyrics end over the risen controls.

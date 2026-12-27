@@ -534,6 +534,13 @@ private struct Raise: ViewModifier, Animatable {
         content.visualEffect { [raised, below] c, g in c.offset(y: -min(0.2 * min(1, max(0, raised)) * max(0, g.size.height - 90), below)) }
     }
 }
+/// Moved only as it is drawn: the layout hears nothing of it. The spring past the small queue carries the lyrics up under the status bar for
+/// a moment: moved for the layout too, iOS made room for the bar at their top, a scroll to a line in that moment ended that much off, and
+/// the lines jumped up, down and back. (Taps go by the layout, so only for a movement that is over in a moment)
+struct Drawn: GeometryEffect {
+    let to: @Sendable (CGSize) -> CGAffineTransform
+    nonisolated func effectValue(size: CGSize) -> ProjectionTransform { ProjectionTransform(to(size)) }
+}
 
 struct LyricsView: View {
     let lines: [LyricLine]
