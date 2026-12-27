@@ -122,6 +122,17 @@ class CrossfadeTest {
         val plain = MixJoin("k", "/c", 44100, 11.0, 50.0, 10.0, 24.0, 5.0, listOf(0.0 to 14.0), 1, 1)
         assertEquals(null, plain.chop); assertEquals(0.0, plain.starts, 1e-9); assertEquals(57.0, plain.steadyFirst(7.0), 1e-9)
     }
+    @Test fun `when a mix is really heard`() {
+        // ten seconds at 8 kHz: the first song's own sound for 4 s, an echo from there on, the second song's own from 7 s on
+        val rate = 8000; val w = rate / 20; val r = java.util.Random(4)
+        fun song() = ShortArray(rate * 12 * 2).also { x -> var l = 0.0; for (i in 0 until x.size / 2) { l = 0.8 * l + r.nextGaussian() * 1500; x[2 * i] = l.toInt().toShort(); x[2 * i + 1] = l.toInt().toShort() } }
+        val a = song(); val b = song()
+        val clip = ShortArray(rate * 10 * 2) { i -> val t = i / 2.0 / rate; when { t < 4 -> a[i + 2 * 100]; t < 7 -> (a[i + 2 * 100] * 0.7 + a[i + 2 * 100 - 2 * 2000] * 0.5).toInt().toShort(); else -> b[i + 2 * 300] } }
+        assertEquals(4.0, firstChange(unlike(clip, a, 100, w))!! / 20.0, 0.051)
+        assertEquals(7.0, (lastChange(unlike(clip, b, 300, w))!! + 1) / 20.0, 0.051)
+        // a clip that is the song all along has no such moment; a song that is over before its end can't tell
+        assertEquals(null, firstChange(unlike(a.copyOf(rate * 10 * 2), a, 0, w))); assertEquals(null, lastChange(unlike(clip, b.copyOf(rate * 9 * 2), 300, w)))
+    }
     @Test fun `a course moved to another moment`() {
         val c = MixCourse(2.0, 1.0, doubleArrayOf(0.0, 0.5, 1.0)); val m = c.moved(7.0)
         assertEquals(3.0, c.middle, 1e-9); assertEquals(7.0, m.middle, 1e-9)

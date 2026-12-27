@@ -92,13 +92,34 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
         heardTo = if (shares.size > 1) min(joinB, max(to, switchAt + 0.3)) else joinB
     }
     /** the seconds of the clip in which anything is done to either song: from where the first one's speed or pitch changes or a bar of it
-     *  goes round, until the second one plays as it always does (never shorter than what is heard of both) */
-    val spanFrom: Double
-    val spanTo: Double
+     *  goes round, until the second one plays as it always does */
+    // (the server's word at first; then as measured in the sound: `measure`)
+    var spanFrom: Double; private set
+    var spanTo: Double; private set
     init {
         fun changed(m: List<Pair<Double, Double>>) = m.zipWithNext().filter { (a, b) -> b.first > a.first && kotlin.math.abs((b.second - a.second) / (b.first - a.first) - 1) > 0.01 }
         spanFrom = max(0.0, minOf(heardFrom, changed(mapA).firstOrNull()?.first?.first ?: heardFrom, chop ?: heardFrom))
         spanTo = min(joinB, maxOf(heardTo, changed(map).lastOrNull()?.second?.first ?: heardTo, starts))
+    }
+    /** when the mix is really heard: "Mixing" and the light on the bar go by this. (The plan says where the songs lie, not when an echo or a
+     *  filter begins.) Decodes both songs up to there: not on the main thread. */
+    fun measure(file: File, a: File?, b: File?) {
+        val c = try { piece(file, 0.0, joinB, true) } catch (e: IOException) { return }
+        val w = c.second / 20
+        // `spot`: a tenth of a second of the clip that is the song's own; the place of the clip's first sample in what is read of the song
+        fun own(song: File, place: Double, spot: Double): Pair<ShortArray, Int>? = try {
+            val from = max(0.0, place - 0.1); val s = piece(song, from, joinB + 0.2 + min(0.0, place), true)
+            if (s.second != c.second) null else {
+                val i = (spot * c.second).toInt(); val guess = ((place - from + spot) * c.second).roundToInt(); val slack = c.second / 10; val lo = max(0, guess - slack)
+                if (c.first.size / 2 < i + 2048 || s.first.size / 2 < lo + 2048) null
+                else align(c.first.copyOfRange(2 * i, 2 * (i + 2048)), s.first.copyOfRange(2 * lo, min(s.first.size, 2 * (guess + slack + 2048))), 2 * slack, guess - lo)?.let { s.first to lo + it - i }
+            }
+        } catch (e: IOException) { null }
+        val from = a?.let { own(it, outA, 0.3) }?.let { (s, at) -> firstChange(unlike(c.first, s, at, w)) }?.let { it * w / c.second.toDouble() }
+        // (the clip's last tenth of a second before the join is the second song's own)
+        val to = b?.let { own(it, inB - joinB, joinB - 0.2) }?.let { (s, at) -> lastChange(unlike(c.first, s, at, w)) }?.let { (it + 1) * w / c.second.toDouble() }
+        val f = from ?: spanFrom
+        spanTo = min(joinB, max(f + 0.3, to ?: spanTo)); spanFrom = f
     }
     /** the songs change over at once: nothing is shown of both */
     val quick: Boolean get() = heardTo - heardFrom < 3
@@ -279,16 +300,52 @@ fun align(ref: ShortArray, hay: ShortArray, most: Int, guess: Int): Int? {
 /** Whether the clip's sound from `at` on is in a song about where it should be (within 0.1 s). A saved copy can be another file than
  *  the server's and still be the same sound (other tags, another cover in it); where exactly it lies is found when it is joined. */
 fun sameSound(clip: File, at: Double, song: File, place: Double): Boolean = try {
-    fun piece(f: File, from: Double, n: Int): Pair<ShortArray, Int> = Pcm(f).use { p ->
-        val i = (from * p.rate).roundToInt(); val out = ShortArray(n * 2); var seen = 0; var have = 0
-        while (have < n) { val x = p.read() ?: break; val l = x.size / 2; val skip = (i - seen).coerceIn(0, l); val k = min(l - skip, n - have); x.copyInto(out, have * 2, skip * 2, (skip + k) * 2); have += k; seen += l }
-        if (have < n) throw IOException("too short")
-        out to p.rate
-    }
-    val (c, rate) = piece(clip, at, 2048); val slack = rate / 10
-    align(c, piece(song, max(0.0, place - 0.1), 2048 + 2 * slack).first, 2 * slack, slack) != null
+    val (c, rate) = frames(clip, at, 2048); val slack = rate / 10
+    align(c, frames(song, max(0.0, place - 0.1), 2048 + 2 * slack).first, 2 * slack, slack) != null
 } catch (e: IOException) { false }
 
+/** `n` frames of a file from a second on, and its rate (`short`: or as many as there are) */
+private fun frames(f: File, from: Double, n: Int, short: Boolean = false) = Pcm(f).use { p -> cut(p, from, n, short) }
+private fun piece(f: File, from: Double, seconds: Double, short: Boolean) = Pcm(f).use { p -> cut(p, from, (seconds * p.rate).toInt(), short) }
+private fun cut(p: Pcm, from: Double, n: Int, short: Boolean): Pair<ShortArray, Int> {
+    val i = (from * p.rate).roundToInt(); val out = ShortArray(n * 2); var seen = 0; var have = 0
+    while (have < n) { val x = p.read() ?: break; val l = x.size / 2; val skip = (i - seen).coerceIn(0, l); val k = min(l - skip, n - have); x.copyInto(out, have * 2, skip * 2, (skip + k) * 2); have += k; seen += l }
+    if (have < n && !short) throw IOException("too short")
+    return (if (have < n) out.copyOf(have * 2) else out) to p.rate
+}
+
+/** How unlike a clip is to a song, `w` frames at a time: 0 is the same sound. The clip's first frame lies at `at` in the song's; NaN where
+ *  the song has none. */
+fun unlike(clip: ShortArray, song: ShortArray, at: Int, w: Int): DoubleArray {
+    val n = clip.size / 2 / w; val d = DoubleArray(n); val p = DoubleArray(n)
+    for (i in 0 until n) {
+        if (at + i * w < 0 || at + (i + 1) * w > song.size / 2) { d[i] = Double.NaN; continue }
+        var e = 0.0; var x = 0.0; var y = 0.0; var q = i * w
+        // (four samples as one: the highest sounds differ with the least shift between the two files)
+        while (q + 4 <= (i + 1) * w) {
+            var u = 0; var v = 0
+            for (k in 0 until 8) { u += clip[2 * q + k]; v += song[2 * (at + q) + k] }
+            e += (u - v).toDouble() * (u - v); x += u.toDouble() * u; y += v.toDouble() * v; q += 4
+        }
+        d[i] = e; p[i] = max(x, y)
+    }
+    // (against how loud it is around there: what differs in a near silence isn't heard)
+    return DoubleArray(n) { i -> val r = max(0, i - 10)..min(n - 1, i + 10); d[i] / maxOf(p[i], 0.3 * r.sumOf { p[it] } / r.count(), w * 1e4) }
+}
+// (a smaller copy of the clip is a little unlike the song everywhere: as much as in the part that is the song's own)
+private fun limit(own: List<Double>) = min(0.5, max(0.12, 2 * (own.maxOrNull() ?: 0.0)))
+/** the first piece that isn't the song's own any more */
+fun firstChange(u: DoubleArray): Int? {
+    if (u.size < 20 || u.take(20).any { it.isNaN() }) return null
+    val l = limit(u.slice(2 until 14))
+    return (14 until u.size).firstOrNull { i -> u[i] > l && (i until min(u.size, i + 6)).count { u[it] > l } > 1 }
+}
+/** and the last one, looked at from the end */
+fun lastChange(u: DoubleArray): Int? {
+    if (u.size < 20 || u.takeLast(4).any { it.isNaN() }) return null
+    val l = limit(u.takeLast(4))
+    return u.indices.lastOrNull { i -> u[i] > l && (max(0, i - 5)..i).count { u[it] > l } > 1 }
+}
 /** A sound file turned into plain samples, 16 bits, left and right, one piece after the other from its start. */
 class Pcm(file: File) : AutoCloseable {
     private val ex = MediaExtractor()

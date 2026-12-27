@@ -965,7 +965,9 @@ object PlayerModel {
     class LoopFade(val song: String, val over: Int)
     var loopFade by mutableStateOf<LoopFade?>(null); private set
     private var both by mutableStateOf(false) // (the label stays up longer than both are heard)
-    val blend: Blend? get() = if (mixing && both) blended else null
+    val blend: Blend? get() = if (both) blended else null
+    /** (the screen can begin to go over a little before anything is heard) */
+    val joining: Boolean get() = mixing || both
     /** the join's clip `d` seconds from now */
     private fun clipAt(d: Double): Pair<MixJoin, Double>? {
         val p = made ?: return null; val c = cur ?: return null; val j = c.join ?: return null
@@ -1055,7 +1057,15 @@ object PlayerModel {
         }
         cutKey = c.key; prepared = t; joiner.armed = true
         DebugLog.log("mix", "ready: joins at ${join.outA.toInt()} s${if (clip.extension == "flac") "" else if (clip.name.endsWith("-high.m4a")) ", high clip" else ", small clip"}")
-        mixMark = MixMark(a.id, minOf(join.first(join.spanFrom), join.lastA), Double.MAX_VALUE, false) // (to the end of the bar)
+        fun mark() { mixMark = MixMark(a.id, minOf(join.first(join.spanFrom), join.lastA), Double.MAX_VALUE, false) } // (to the end of the bar)
+        mark()
+        // when "Mixing" shows, and the light on the bar: as heard, not as planned
+        if (known == null) {
+            val plan = join.spanFrom to join.spanTo; val fa = SongCache.cached(a.id)
+            withContext(Dispatchers.IO) { join.measure(clip, fa, file) }
+            DebugLog.log("mix", "heard from %.1f to %.1f s of the clip (planned %.1f to %.1f)".format(java.util.Locale.ROOT, join.spanFrom, join.spanTo, plan.first, plan.second))
+            if (mixPair == pair && prepared?.join === join) mark()
+        }
     }
 
     /** The server takes a while over a pair it hasn't joined before: the pair after this one is asked for from the start, not once this
@@ -1128,13 +1138,17 @@ object PlayerModel {
             val j = p.join!!; fun at() = exo.currentPosition / 1000.0 + JoinedSound.START
             suspend fun until(t: Double) { while (cur === p && at() < t) delay(((t - at()) * 1000).toLong().coerceIn(10, 250)) }
             both = false
-            until(j.spanFrom)
-            if (cur !== p) return@main
-            mixing = true
             // (from where a bar goes round, too: the next song's words come up then)
             until(minOf(j.heardFrom, j.chop ?: j.heardFrom)); if (cur === p) both = true
-            until(j.shownTo); while (cur === p && !p.shown) delay(16); if (cur === p) both = false
-            until(j.spanTo)
+            until(j.shownTo); while (cur === p && !p.shown) delay(16); if (cur === p || cur?.join == null) both = false
+        }
+        // and says "Mixing" for as long as it is heard that something is done to them
+        App.main {
+            val j = p.join!!; fun at() = exo.currentPosition / 1000.0 + JoinedSound.START
+            while (cur === p && at() < j.spanFrom) delay(((j.spanFrom - at()) * 1000).toLong().coerceIn(10, 250))
+            if (cur !== p) return@main
+            mixing = true
+            while (cur === p && (at() < j.spanTo || !p.shown)) delay(((j.spanTo - at()) * 1000).toLong().coerceIn(10, 250))
             if (cur === p || cur?.join == null) { mixing = false; mixTail = null }
         }
         val old = current?.id

@@ -459,7 +459,7 @@ fun NowPlaying() = BoxWithConstraints(Modifier.fillMaxSize()) {
     LaunchedEffect(showLyrics) { if (!showLyrics) delay(600); lyricsUp = showLyrics }
     // the colours of the cover for the text and the edges (no cover: Monarth's own dark red, as the backdrop behind them)
     val cover = it?.let { i -> Pic.square(i, 160) }
-    LaunchedEffect(cover) { val l = cover?.let { u -> CoverInk.load(u) } ?: CoverLook.monarth; st.turnTo(l, if (PlayerModel.mixing) 1500 else if (PlayerModel.smoothChange) 500 else 300) }
+    LaunchedEffect(cover) { val l = cover?.let { u -> CoverInk.load(u) } ?: CoverLook.monarth; st.turnTo(l, if (PlayerModel.joining) 1500 else if (PlayerModel.smoothChange) 500 else 300) }
     LaunchedEffect(PlayerModel.next?.id) { PlayerModel.next?.let { n -> Pic.square(n, 160) }?.let { u -> CoverInk.load(u); CoverColours.load(u) } }
     // nothing is drawn while the app is away, and lines that changed meanwhile would come back half way through their fades: the
     // lyrics are put up afresh, at their place
@@ -605,13 +605,13 @@ private fun LyricsLayer(st: FullState, early: Boolean, woke: Int, showLyrics: Bo
             up.leaving.removeAll { l -> l.song in songs }
             up.leaving.addAll(up.last.filter { l -> l.song !in songs })
             val before = up.last.map { it.song }; up.quiet.clear()
-            up.quiet += cols.filter { it.song in before || it.side == 2 || !PlayerModel.mixing && (up.last.isEmpty() || !PlayerModel.smoothChange) }.map { it.id }
+            up.quiet += cols.filter { it.song in before || it.side == 2 || !PlayerModel.joining && (up.last.isEmpty() || !PlayerModel.smoothChange) }.map { it.id }
         }
         up.last = cols
         for (c in up.leaving.toList() + cols) androidx.compose.runtime.key(c.id) {
             val gone = c in up.leaving
             val there = remember { Animatable(if (c.id in up.quiet) 1f else 0f) }
-            LaunchedEffect(gone) { there.animateTo(if (gone) 0f else 1f, tween(if (PlayerModel.mixing) 600 else 220, easing = if (gone) EaseOut else EaseIn)); if (gone) up.leaving.remove(c) }
+            LaunchedEffect(gone) { there.animateTo(if (gone) 0f else 1f, tween(if (PlayerModel.joining) 600 else 220, easing = if (gone) EaseOut else EaseIn)); if (gone) up.leaving.remove(c) }
             // two songs run into one another: their lines lie in the same place, and the second song's background and words fade in over the first's
             // (both songs' always make up one whole, so the screen is never without any)
             val single = remember { Animatable(if (c.side == 0) 1f else 0f) }
@@ -905,7 +905,7 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier) {
         if (playing && marked) while (true) { beam.value = (android.os.SystemClock.uptimeMillis() % 2200) / 2200f; delay(50) } else beam.value = -1f
     }
     // while two songs run into one another: its name over the bar
-    val mix = animateFloatAsState(if (PlayerModel.mixing) 1f else 0f, tween(600), label = "mix")
+    val mix = animateFloatAsState(if (PlayerModel.mixing) 1f else 0f, tween(if (PlayerModel.mixing) 200 else 500), label = "mix")
     val light = remember { mutableStateOf(0f) }
     LaunchedEffect(PlayerModel.mixing) { while (PlayerModel.mixing) androidx.compose.runtime.withFrameNanos { light.value = (it % 1_900_000_000L) / 1.9e9f * 1.8f - 0.4f } }
     // and the dot flashes softly: a little fainter and a little larger, and back

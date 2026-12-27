@@ -22,7 +22,7 @@ class SongTime(private val song: String?) {
     /** the place the words are shown for: a moment ahead of what is heard */
     val ahead: Double get() { val t = PlayerModel.blendPlace(song, Lyr.ahead); if (t != null) lastAhead = t else if (shown) lastAhead = PlayerModel.ahead(Lyr.ahead); return lastAhead ?: (last + Lyr.ahead) }
     /** two songs run into one another: the time can jump back without anyone skipping */
-    val mixing: Boolean get() = on && PlayerModel.mixing
+    val mixing: Boolean get() = on && PlayerModel.joining
     val loop: Pair<MixJoin.Loop, Boolean>? get() = if (shown) PlayerModel.loop(Lyr.ahead) else null
     val lead: Double? get() = PlayerModel.lead(song)
     val isPlaying: Boolean get() = on && PlayerModel.isPlaying
