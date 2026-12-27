@@ -43,7 +43,8 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
     /** there is a small copy of the clip, for mobile data */ val small: Boolean = false,
     /** a bar of the first song that goes round until `switchAt` */ val loop: Loop? = null,
     /** how much of what is heard comes from each song, and from each voice: [clip second, first, second, first voice, second voice], 0 to 1 */ levels: List<List<Double>> = emptyList(),
-    /** what the server did to run them into one another: an id for the log, and words to show as they are (missing in older clips) */ val effect: String? = null, val effectLabel: String? = null) {
+    /** what the server did to run them into one another: an id for the log, and words to show as they are (missing in older clips) */ val effect: String? = null, val effectLabel: String? = null,
+    /** and one that sounds the same as the full one, for Wi-Fi */ val high: Boolean = false) {
     /** from this second of the clip on; the bar in the song's seconds */
     class Loop(val clip: Double, val from: Double, val to: Double)
     /** clip seconds to the second song's seconds */
@@ -123,19 +124,21 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
         return a.first + (b.first - a.first) * u to a.second + (b.second - a.second) * u
     }
     /** How the screen goes over from the first song to the second, all of it together: lyrics, name, cover and background. By how much is
-     *  heard of each while both are sung; it stays with the first while only that one is sung (a pause of up to three seconds is part of it),
-     *  and goes to the second when the first is done, or it is only chopped up. It never turns back, takes at least `over` seconds
-     *  (a scratch is over sooner), and is complete when the join is. `a`, `b`: when each is sung (`a` empty: not known). */
+     *  heard of each while both are sung; until the second one is sung, or it is the one mostly heard, it stays with the first, also once
+     *  that has nothing more to sing or is caught for a moment (a snare thrown); only a long chopping goes on to the second, whose words
+     *  then wait to be sung. It never turns back, takes at least `over` seconds (a scratch is over sooner), and is complete by `shownTo`. `a`, `b`: when each is sung (`a` empty: not known). */
     fun course(a: List<ClosedFloatingPointRange<Double>>, b: List<ClosedFloatingPointRange<Double>>, over: Double = 2.5): MixCourse {
-        val from = min(heardFrom, chop ?: Double.MAX_VALUE); val to = max(heardTo, from + 0.1); val step = 0.05; val n = kotlin.math.ceil((to - from) / step).toInt()
-        val w = max(1, (min(if (quick && chop == null) 0.6 else over, (to - from) / 2) / step).toInt()); val ahead = (3 / step).toInt()
+        val from = min(heardFrom, chop ?: Double.MAX_VALUE); val to = max(shownTo, from + 0.1); val step = 0.05; val n = kotlin.math.ceil((to - from) / step).toInt()
+        val w = max(1, (min(if (swift) 0.6 else over, (to - from) / 2) / step).toInt()); val ahead = (3 / step).toInt()
         fun t(i: Int) = from + i * step
         val ones = DoubleArray(n + 1) { glow(a, false, t(it)) }; val twos = DoubleArray(n + 1) { glow(b, true, t(it)) }
         var far = 0.0
         val raw = DoubleArray(n + 1) { i ->
             val k = eased(slowShare(t(i)))
-            if (i >= n - w || chop != null && t(i) >= chop) far = 1.0
+            if (i >= n - w) far = 1.0
+            else if (chop != null && t(i) >= chop) { if (!caught || t(i) >= starts) far = 1.0 }
             else if (a.isEmpty()) far = max(far, k)
+            else if (twos[i] == 0.0 && share(t(i)) < 0.5) Unit
             else {
                 val one = (i..min(n, i + ahead)).maxOf { ones[it] }; val two = twos[i]; val x = (1 - k) * one; val y = k * two + 1 - max(one, two)
                 far = max(far, if (x + y > 0) y / (x + y) else 1.0)
@@ -145,6 +148,11 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
         var sum = 0.0
         return MixCourse(from, step, DoubleArray(n + 1) { i -> if (i > 0) sum += raw[i] - (if (i > w) raw[i - w] else 0.0); (sum / w).coerceIn(0.0, 1.0) })
     }
+    /** the first song is cut up only for a moment before the second one plays */
+    val caught: Boolean get() = chop != null && starts > chop + 0.02 && starts - chop <= 4
+    private val swift: Boolean get() = caught || quick && (chop == null || starts <= chop + 0.02)
+    /** until then both songs are on the screen */
+    val shownTo: Double get() = min(joinB, max(heardTo, starts) + (if (swift) 0.7 else 0.0))
     /** The same, around the moment the second song becomes the current one. */
     val atSwitch: MixCourse get() { val half = max(0.05, min(if (quick) 0.3 else 1.0, min(switchAt - heardFrom, heardTo - switchAt))); return MixCourse(switchAt - half, half, doubleArrayOf(0.0, 0.5, 1.0)) }
     /** how bright a song's words are at `t`: by how loud its voice is, and not at all while it is too quiet or nobody sings in it */
@@ -195,7 +203,7 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
             }.sortedBy { it.first }
             val loop = (o["loop"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.doubleOrNull }?.takeIf { it.size == 4 && it[1] > it[0] && it[3] > it[2] }?.let { Loop(it[0], it[2], it[3]) }
             val levels = (o["levels"] as? JsonArray).orEmpty().mapNotNull { p -> (p as? JsonArray)?.map { (it as? JsonPrimitive)?.doubleOrNull ?: return@mapNotNull null } }
-            return MixJoin(key, clip, rate, len, outA, joinB, inB, sw, points, a, b, mapA, o["low"] is JsonObject, loop, levels, s("effect"), s("effectLabel")?.takeIf { it.isNotEmpty() }) to 0.0
+            return MixJoin(key, clip, rate, len, outA, joinB, inB, sw, points, a, b, mapA, o["low"] is JsonObject, loop, levels, s("effect"), s("effectLabel")?.takeIf { it.isNotEmpty() }, o["high"] is JsonObject) to 0.0
         }
     }
 }
@@ -211,25 +219,40 @@ object Mixes {
         MixJoin.read(String(Api.request("/Monarth/Mix/$a/$b", quiet = true, keep = false)))
     } catch (e: CancellationException) { throw e } catch (e: ApiError) { if (e.status == 404) { supported = false; null to 0.0 } else null to 10.0 } catch (e: java.io.IOException) { null to 10.0 } catch (e: Exception) { null to 0.0 } // (no answer: asked again)
 
-    /** The clip on the phone. A key never changes what it stands for, so a clip is fetched once; the last 100 are kept. */
+    /** How many finished joins the server keeps for everybody (the phone keeps the last HERE itself). null: an older server. */
+    class Keep(val keep: Int?, val stored: Int, val min: Int, val max: Int, val canSet: Boolean)
+    const val HERE = 5
+    private fun keep(b: ByteArray): Keep? {
+        val o = Json.parseToJsonElement(String(b)) as? JsonObject ?: return null
+        fun n(k: String) = (o[k] as? JsonPrimitive)?.doubleOrNull?.toInt()
+        return Keep(n("keep"), n("stored") ?: return null, n("min") ?: return null, n("max") ?: return null, (o["canSet"] as? JsonPrimitive)?.content == "true")
+    }
+    suspend fun kept(): Keep? = try { keep(Api.request("/Monarth/Mix/Keep", quiet = true, keep = false)) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+    suspend fun keep(n: Int?): Keep? = try { keep(Api.request("/Monarth/Mix/Keep", method = "POST", body = mapOf("keep" to n), quiet = true, keep = false)) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+
+    /** The clip on the phone. A key never changes what it stands for, so a clip is fetched once; the last 5 are kept (the server keeps the others). */
+    // Three sizes of it: as good as the songs' own files, "high" (a third of that, on Wi-Fi) and "low" (a tenth, on mobile data). One that
+    // is here already is taken before a smaller one is fetched.
     suspend fun file(j: MixJoin): File? = withContext(Dispatchers.IO) {
-        val full = File(dir, j.key + ".flac"); val little = File(dir, j.key + ".m4a")
-        // on mobile data the small copy (a tenth of the size), unless the full one is here already
+        fun at(q: String?) = File(dir, j.key + when (q) { null -> ".flac"; "low" -> ".m4a"; else -> "-high.m4a" })
         val small = j.small && Net.metered
-        for (f in if (small) listOf(full, little) else listOf(full)) if (f.isFile) { f.setLastModified(System.currentTimeMillis()); return@withContext f }
+        for (f in listOfNotNull(at(null), at("high"), if (small) at("low") else null)) if (f.isFile) { f.setLastModified(System.currentTimeMillis()); return@withContext f }
         if (Net.metered && !small && Settings.songCacheWifi) return@withContext null
-        val f = if (small) little else full
         val part = File(dir, j.key + ".part")
         try {
-            val u = Api.httpUrl(j.clip, if (small) mapOf("q" to "low") else emptyMap()) ?: return@withContext null
-            dir.mkdirs()
-            songClient.newCall(Request.Builder().url(u).header("Authorization", Session.authHeader()).build()).execute().use { r ->
-                if (r.code != 200) return@withContext null
-                part.outputStream().use { o -> r.body.byteStream().copyTo(o) }
+            for (q in if (small) listOf("low") else if (j.high) listOf("high", null) else listOf(null)) {
+                val u = Api.httpUrl(j.clip, if (q != null) mapOf("q" to q) else emptyMap()) ?: return@withContext null
+                dir.mkdirs()
+                val code = songClient.newCall(Request.Builder().url(u).header("Authorization", Session.authHeader()).build()).execute().use { r ->
+                    if (r.code == 200) part.outputStream().use { o -> r.body.byteStream().copyTo(o) }
+                    r.code
+                }
+                if (code != 200) { if (q == "high") continue else return@withContext null } // (a size the server hasn't made after all: the full one)
+                if (!part.renameTo(at(q))) return@withContext null
+                dir.listFiles().orEmpty().sortedByDescending { it.lastModified() }.drop(HERE).forEach { it.delete() }
+                return@withContext at(q)
             }
-            if (!part.renameTo(f)) return@withContext null
-            dir.listFiles().orEmpty().sortedByDescending { it.lastModified() }.drop(100).forEach { it.delete() }
-            f
+            null
         } catch (e: IOException) { part.delete(); null }
     }
 }

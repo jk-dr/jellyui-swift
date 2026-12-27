@@ -47,6 +47,7 @@ for a, b in PAIRS:
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "s16le", "-ac", "2", "-ar", str(RATE), "-i", "-", "-c:a", "flac", os.path.join(OUT, key + ".flac")], check=True, input=clip.tobytes())
     # the small copy, for mobile data
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", os.path.join(OUT, key + ".flac"), "-c:a", "aac", "-b:a", "128k", os.path.join(OUT, key + ".m4a")], check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", os.path.join(OUT, key + ".flac"), "-c:a", "aac", "-b:a", "320k", os.path.join(OUT, key + "-high.m4a")], check=True)
     end = LEAD + OVER
     joinB = end + TAIL - 1
     inB = round(first * RATE + n1 * SPEED) / RATE + 1.0

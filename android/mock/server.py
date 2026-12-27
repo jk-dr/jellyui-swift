@@ -1240,7 +1240,30 @@ def _(h, k):
 def _(h, k):
     if h.q.get("q") == "low":
         return h.file(k + ".m4a", "audio/mp4")
+    if h.q.get("q") == "high":
+        return h.file(k + "-high.m4a", "audio/mp4")
     h.file(k + ".flac", "audio/flac")
+
+
+def kept(h):
+    return h.ok({"v": 1, "keep": getattr(S, "keep", None), "stored": getattr(S, "stored", 656), "min": 5, "max": 5000, "canSet": bool(USERS[h.me][1])})
+
+
+@on("/Monarth/Mix/Keep")
+def _(h):
+    kept(h)
+
+
+@on("/Monarth/Mix/Keep", "POST")
+def _(h):
+    boss(h)
+    n = (h.json({}) or {}).get("keep", 0)
+    if n is not None and not 5 <= n <= 5000:
+        raise Bad(400)
+    S.keep = n
+    if n is not None:
+        S.stored = min(n, getattr(S, "stored", 656))
+    kept(h)
 
 
 @on("/Monarth/Mix/{}/{}")
@@ -1287,6 +1310,9 @@ def _(h, a, b):
     small = path[:-5] + ".m4a"
     if os.path.isfile(small):
         plan["low"] = {"clipBytes": os.path.getsize(small)}
+    fine = path[:-5] + "-high.m4a"
+    if os.path.isfile(fine):
+        plan["high"] = {"clipBytes": os.path.getsize(fine)}
     return h.ok(plan)
 
 

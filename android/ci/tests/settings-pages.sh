@@ -57,3 +57,16 @@ shot first-changed           # Playback says 6 Mbps
 launch settings-playback     # kept after a restart
 see "Skip back, 15 s" 20
 assert_no_crash
+# how many mixes the server keeps: a number below what it has asks first
+launch settings-music
+see "Mixes kept" 20
+shot mixes-kept
+tap_text "Mixes kept"
+see "250"
+tap_text "250"
+see "Keep only 250 mixes?" 10
+shot mixes-ask
+tap_text "Remove"
+see "245 on your server" 10
+shot mixes-set
+assert_no_crash

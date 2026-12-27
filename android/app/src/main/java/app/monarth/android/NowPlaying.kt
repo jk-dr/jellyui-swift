@@ -510,7 +510,7 @@ fun NowPlaying() = BoxWithConstraints(Modifier.fillMaxSize()) {
             // the phone's layout, in the middle of a wider window; the other layouts place their parts in the whole of it
             val col = if (plan.kind == FullKind.column) Modifier.offset(x = plan.x.dp).width(plan.W.dp).fillMaxHeight() else Modifier.fillMaxSize()
             Box(Modifier.fillMaxSize().then(behind)) {
-                BackdropView(cover, PlayerModel.isPlaying, st.tint, Modifier.fillMaxSize(), smooth = PlayerModel.smoothChange, pair = blend?.let { x -> Pic.square(x.a, 160)?.let { a -> Pic.square(x.b, 160)?.let { a to it } } }, quick = blend?.join?.quick == true)
+                BackdropView(cover, PlayerModel.lit, st.tint, Modifier.fillMaxSize(), smooth = PlayerModel.smoothChange, pair = blend?.let { x -> Pic.square(x.a, 160)?.let { a -> Pic.square(x.b, 160)?.let { a to it } } }, quick = blend?.join?.quick == true)
                 if (late) GrainView()
             }
             if (showLyrics || lyricsUp || st.cross != null || (st.isCarried && st.canLyrics)) Box(col) { LyricsLayer(st, early, woke, showLyrics, queued) }
@@ -767,7 +767,7 @@ private fun Title(text: String, style: TextStyle, modifier: Modifier = Modifier,
 /** The fades over the top and the bottom of the screen: the cover's own edge colours, strong at the edge, clear toward the middle. */
 @Composable
 private fun EdgeFades(st: FullState) {
-    val a = animateFloatAsState(if (PlayerModel.isPlaying) 1f else 0.4f, tween(700, easing = EaseInOut), label = "edges")
+    val a = animateFloatAsState(if (PlayerModel.lit) 1f else 0.4f, tween(700, easing = EaseInOut), label = "edges")
     // (they change as the backdrop does, with the song and in a join: the backdrop says to what)
     val tint = st.tint
     LaunchedEffect(tint.from) { while (tint.from != null) androidx.compose.runtime.withFrameNanos { tint.tick.intValue++ } }

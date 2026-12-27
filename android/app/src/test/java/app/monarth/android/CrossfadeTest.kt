@@ -93,14 +93,20 @@ class CrossfadeTest {
             val j = levelled(levels)
             for (a in listOf(on, off, emptyList(), listOf(20.0..27.0, 29.0..29.5))) for (b in listOf(on, off, emptyList())) {
                 val c = j.course(a, b); var was = 0.0
-                assertEquals(0.0, c.at(j.heardFrom), 1e-9); assertEquals(1.0, c.at(j.heardTo), 1e-9)
+                assertEquals(0.0, c.at(j.heardFrom), 1e-9); assertEquals(1.0, c.at(j.shownTo), 1e-9)
                 var t = 0.0; while (t < 11) { val k = c.at(t); assert(k >= was - 1e-9) { "back at $t" }; assert(k - was < if (j.quick) 0.25 else 0.06) { "a jump at $t" }; was = k; t += 0.1 }
             }
         }
         for (l in listOf(blend, "")) { val j = levelled(l); assertEquals(0.5, j.atSwitch.at(j.switchAt), 1e-9); assertEquals(0.0, j.atSwitch.at(j.heardFrom), 1e-9); assertEquals(1.0, j.atSwitch.at(j.heardTo), 1e-9) }
         val j = levelled(blend)
         assert(j.course(on, off).at(4.0) < 0.3)   // only the first is sung: it stays
-        assert(j.course(off, on).at(4.0) > 0.99)  // the first is done: over in two and a half seconds
+        assertEquals(0.0, j.course(off, on).at(4.0), 1e-9) // the first is done, but the second isn't sung yet: it stays
+        assert(j.course(off, on).at(7.0) > 0.99)
+        // a snare thrown: the first song is caught at 4 s, the second plays from 5 s on. Its words come then, not before
+        val hit = MixJoin("k", "/c", 44100, 11.0, 50.0, 10.0, 14.0, 5.0, listOf(5.0 to 9.0), 1, 1, listOf(0.0 to 50.0, 4.0 to 54.0),
+            levels = listOf(listOf(0.0, 1.0, 0.0, 1.0, 0.0), listOf(4.9, 1.0, 0.0, 1.0, 0.0), listOf(5.0, 0.0, 1.0, 0.0, 1.0), listOf(10.0, 0.0, 1.0, 0.0, 1.0)))
+        val h = hit.course(on, listOf(9.0..60.0))
+        assertEquals(4.0, hit.chop!!, 1e-9); assertEquals(0.0, h.at(4.9), 1e-9); assertEquals(1.0, h.at(5.7), 1e-6); assertEquals(5.3, h.middle, 0.1)
     }
     @Test fun `chopped up songs`() {
         // the first song's time stops at 2 s, the second comes in as cuts and plays through from 6 s on

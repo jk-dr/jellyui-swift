@@ -60,7 +60,18 @@ object PlayerModel {
     private var queueS by mutableStateOf<List<Item>>(emptyList())
     var queue: List<Item> get() = queueS; set(v) { queueS = v; needPrep(); queueRev++; saveSoon() }
     var index by mutableIntStateOf(0)
-    var isPlaying by mutableStateOf(false)
+    private var sounds by mutableStateOf(false)
+    var isPlaying: Boolean
+        get() = sounds
+        set(v) {
+            sounds = v; litJob?.cancel()
+            if (v || !wantsPlay) lit = v
+            // not paused by the person: a skip within the song stops the sound for a moment, and the screen went dark for it
+            else litJob = App.main { delay(900); if (!sounds) lit = false }
+        }
+    /** the full screen is bright (playing, or about to go on) or dimmed (paused) */
+    var lit by mutableStateOf(false); private set
+    private var litJob: Job? = null
     /** updated about twice a second, for bars and labels */
     var position by mutableStateOf(0.0)
     var duration by mutableStateOf(0.0)
@@ -1018,7 +1029,7 @@ object PlayerModel {
             p.addMediaSource(media(t))
         }
         cutKey = c.key; prepared = t; joiner.armed = true
-        DebugLog.log("mix", "ready: joins at ${join.outA.toInt()} s${if (clip.extension == "m4a") ", small clip" else ""}")
+        DebugLog.log("mix", "ready: joins at ${join.outA.toInt()} s${if (clip.extension == "flac") "" else if (clip.name.endsWith("-high.m4a")) ", high clip" else ", small clip"}")
         mixMark = MixMark(a.id, minOf(join.first(join.spanFrom), join.lastA), Double.MAX_VALUE, false) // (to the end of the bar)
     }
 
@@ -1097,7 +1108,7 @@ object PlayerModel {
             mixing = true
             // (from where a bar goes round, too: the next song's words come up then)
             until(minOf(j.heardFrom, j.chop ?: j.heardFrom)); if (cur === p) both = true
-            until(maxOf(j.heardTo, j.starts)); if (cur === p) both = false
+            until(j.shownTo); if (cur === p) both = false
             until(j.spanTo)
             if (cur === p || cur?.join == null) { mixing = false; mixTail = null }
         }

@@ -410,6 +410,7 @@ private fun MusicPage() {
     SGroup("Between songs", if (Mixes.supported) "Songs run into one another, on the beat where they fit. Albums played in order stay as they are." else "Your server can't join songs yet.") {
         row { ToggleRow("Crossfade", Settings.crossfade) { Settings.crossfade = it; PlayerModel.needPrep() } }
     }
+    MixesKept()
     SGroup("Saved songs", "Songs you play are kept on this phone, so they play offline and use no data the next time.") {
         row { ToggleRow("Save played songs", Settings.songCache) { Settings.songCache = it } }
         if (Settings.songCache) {
@@ -418,6 +419,27 @@ private fun MusicPage() {
         }
     }
     SGroup { row { LinkRow(SettingsPage.storage, "Space used by songs", icon = false) } }
+}
+
+/** How many joins between songs are kept in all: the last few on this phone, the rest on the server (for everybody, so only administrators
+ *  can change it). 0: as many as fit there. */
+@Composable
+private fun MixesKept() {
+    var now by remember { mutableStateOf<Mixes.Keep?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { now = Mixes.kept() }
+    val k = now?.takeIf { it.canSet } ?: return
+    val total = k.keep?.let { it + Mixes.HERE } ?: 0
+    val fit = listOf(25, 50, 100, 250, 500, 1000).filter { it - Mixes.HERE in k.min..k.max }
+    val all = if (total > 0 && total !in fit) (fit + total).sorted() else fit
+    fun set(n: Int) { App.main { val r = Mixes.keep(if (n > 0) n - Mixes.HERE else null); if (r != null) now = r; failed = r == null } }
+    val where = if (total > 0) "The last ${Mixes.HERE} stay on this phone and ${total - Mixes.HERE} on your server." else "The last ${Mixes.HERE} stay on this phone, the rest on your server while there is room."
+    SGroup(null, if (failed) "That couldn't be changed. Try again." else "$where The server has ${k.stored} now. This is for everyone who uses it.") {
+        row { SelectRow("Mixes kept", listOf(0 to "No limit") + all.map { it to "$it" }, total) { n ->
+            if (n > 0 && k.stored > n - Mixes.HERE) Confirm.ask(ConfirmRequest("Keep only $n mixes?", "About ${k.stored - (n - Mixes.HERE)} of the oldest are removed from the server, for everyone. They are made again when they are needed.", "Remove") { set(n) })
+            else if (n != total) set(n)
+        } }
+    }
 }
 
 @Composable

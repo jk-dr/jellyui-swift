@@ -27,7 +27,7 @@ class SongTime(private val song: String?) {
     val lead: Double? get() = PlayerModel.lead(song)
     val isPlaying: Boolean get() = on && PlayerModel.isPlaying
     /** (lines left behind keep their brightness: they are not dimmed as paused ones are) */
-    val dimmed: Boolean get() = on && !PlayerModel.isPlaying
+    val dimmed: Boolean get() = on && !PlayerModel.lit
 }
 
 /** The sung line and the line to scroll to, changed only at the lines' own starts: nothing is polled frame by frame.
