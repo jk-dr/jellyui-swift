@@ -109,6 +109,30 @@ object PlayerModel {
     var wantsPlay = false; private set
     /** songs in a row that would not play: after a few the queue stops skipping (no signal would otherwise drain the whole queue) */
     private var failedInARow = 0
+    /** seconds of this song that really played; and the song last opened again because it ended far too early */
+    private var movedOn = 0.0
+    private var cutShort: String? = null
+
+    /** How long a song really is: a player can read an MP4 made in pieces as twice its length. The server's is taken then. */
+    fun length(d: Double, it: Item): Double = if (it.seconds > 5 && d > it.seconds * 1.05 + 2) it.seconds else d
+
+    /** A song that says it ended though much of it is left was cut short: it is opened again from there, once. Songs that end as soon as
+     *  they start stop the queue after a few (it ran through to its last song, one after the other). */
+    private fun endedEarly(): Boolean {
+        val it = current ?: return false
+        if (it.seconds <= 20 || cur == null) return false
+        val at = exoNow
+        if (at >= it.seconds - maxOf(10.0, it.seconds * 0.1)) { cutShort = null; return false }
+        // (played to the end of what there is: the song is only shorter than the server says)
+        val left = exo.duration.let { d -> if (d == C.TIME_UNSET) 99.0 else (d - exo.currentPosition) / 1000.0 }
+        if (movedOn >= 3 && left < 1) return false
+        DebugLog.log("player", "ended at ${at.toInt()} of ${it.seconds.toInt()} s, heard ${movedOn.toInt()} s${if (cutShort == it.id) ", again" else ""}")
+        if (cutShort != it.id) { cutShort = it.id; load(autoplay = wantsPlay, at = maxOf(0.0, at)); return true }
+        if (movedOn >= 3) return false
+        if (++failedInARow < 3) return false
+        loading = false; wantsPlay = false; load(autoplay = false)
+        return true
+    }
     /** bumped when the queue is replaced: a fetch started for the old queue then adds nothing to the new one */
     private var queueGeneration = 0
     /** the song ended at the end of the queue while more songs were on their way (the value is `auto`) */
@@ -191,7 +215,7 @@ object PlayerModel {
         }
         override fun onPlaybackStateChanged(state: Int) {
             if (quiet > 0) return
-            when (state) { Player.STATE_READY -> ready(); Player.STATE_ENDED -> if (cur != null && !broke) nextSong(auto = true) }
+            when (state) { Player.STATE_READY -> ready(); Player.STATE_ENDED -> if (cur != null && !broke && !endedEarly()) nextSong(auto = true) }
         }
         override fun onPlayWhenReadyChanged(on: Boolean, reason: Int) {
             // another app took the audio for good, or the headphones came out
@@ -731,8 +755,8 @@ object PlayerModel {
     /** The song is ready: at its start, at the place it was opened at, or after a seek. */
     private fun ready() {
         val first = !opened
-        opened = true; loading = false; failedInARow = 0
-        exo.duration.let { if (it != C.TIME_UNSET && it > 0 && cutKey == null) cur?.let { c -> if (c.shown) duration = c.place(it / 1000.0) } }
+        opened = true; loading = false
+        exo.duration.let { if (it != C.TIME_UNSET && it > 0 && cutKey == null) cur?.let { c -> if (c.shown) duration = length(c.place(it / 1000.0), c.it) } }
         val s = pendingStart ?: seekTarget
         if (s == null) { if (first) tell(); return }
         if (pendingStart != null) { pendingStart = null; seekToken++ }
@@ -1202,7 +1226,7 @@ object PlayerModel {
         triedUniversal = false
         prune()
         startHeard(p)
-        duration = exo.duration.takeIf { it != C.TIME_UNSET && it > 0 }?.let { p.place(it / 1000.0) } ?: n.seconds
+        duration = exo.duration.takeIf { it != C.TIME_UNSET && it > 0 }?.let { length(p.place(it / 1000.0), n) } ?: n.seconds
         position = if (mixed) now else 0.0
         if (mixed) heard = position // what sounded before it was shown isn't a part skipped
         SongCache.precache(queue, index, discoverIds)
@@ -1523,6 +1547,7 @@ object PlayerModel {
     }
 
     private fun startHeard(t: Track) {
+        movedOn = 0.0
         // (the same song asked for again after its connection dropped: what was heard so far counts on)
         if (heardId == t.it.id) { heardKey = t.key; heardT = -1.0; return }
         if (heardId.isNotEmpty()) finishHeard()
@@ -1534,9 +1559,9 @@ object PlayerModel {
         val p = made ?: return
         if (heardId.isEmpty() || !heardHere) return
         val t = p.currentPosition / 1000.0
-        if (heardT >= 0 && p.playWhenReady) { val d = t - heardT; if (d > 0 && d <= 1.5) heard += d }
+        if (heardT >= 0 && p.playWhenReady) { val d = t - heardT; if (d > 0 && d <= 1.5) { heard += d; movedOn += d; if (movedOn >= 4) failedInARow = 0 } }
         heardT = t
-        if (cutKey == null && cur?.join == null && p.duration != C.TIME_UNSET && p.duration > 0) heardDur = p.duration / 1000.0
+        if (cutKey == null && cur?.join == null && p.duration != C.TIME_UNSET && p.duration > 0) heardDur = (p.duration / 1000.0).let { d -> current?.takeIf { it.id == heardId }?.let { length(d, it) } ?: d }
         // kept every 5 s, so a play cut short by the app being closed is still reported at the next launch
         if (clockMs() - heardSaved > 5000) { heardSaved = clockMs(); Prefs.set("scorePending", "$heardId|$heard|$heardDur") }
     }

@@ -128,6 +128,17 @@ object CoverInk {
         return Rgb(minOf(255.0, round(c.r * k)), minOf(255.0, round(c.g * k)), minOf(255.0, round(c.b * k)))
     }
 
+    /** A fade is never much darker than the backdrop it lies on: a cover with a black edge and light shapes made a hard black bar of it.
+     *  The darker it is, the more it takes the backdrop's own colour, a little darker. */
+    fun soft(c: Rgb, palette: FloatArray): Rgb {
+        val n = palette.size / 3 - 1; val k = 255 * 0.62 * 0.85 / n
+        fun mean(o: Int) = (1..n).sumOf { palette[it * 3 + o].toDouble() } * k
+        val m = Rgb(mean(0), mean(1), mean(2)); val least = luma(m); val own = luma(c)
+        if (least <= 0.5 || own >= least) return c
+        val t = 1 - own / least
+        return Rgb(c.r + (m.r - c.r) * t, c.g + (m.g - c.g) * t, c.b + (m.b - c.b) * t)
+    }
+
     /** The text colour for a cover whose dominant colour is `c`. */
     fun inkFor(c: Rgb): Ink {
         val d = maxOf(c.r, c.g, c.b) - minOf(c.r, c.g, c.b)
@@ -193,7 +204,9 @@ object CoverInk {
     suspend fun load(u: String): CoverLook? {
         looks[u]?.let { return it }
         val px = cells(u, N) ?: return null
-        val look = CoverLook(inkFor(dominant(px, N, 0, N)).let { i -> CoverColours.load(u)?.let { fit(i, Lava.palette(it)) } ?: i }, edgeColour(px, N, 0, 10), edgeColour(px, N, N - 10, N))
+        val lamp = CoverColours.load(u)?.let { Lava.palette(it) }
+        fun edge(y0: Int, y1: Int) = edgeColour(px, N, y0, y1).let { c -> lamp?.let { soft(c, it) } ?: c }
+        val look = CoverLook(inkFor(dominant(px, N, 0, N)).let { i -> lamp?.let { fit(i, it) } ?: i }, edge(0, 10), edge(N - 10, N))
         looks[u] = look
         if (looks.size > 20) looks.remove(looks.keys.first { it != u })
         return look
