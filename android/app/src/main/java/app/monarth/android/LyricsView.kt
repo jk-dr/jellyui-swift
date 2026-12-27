@@ -267,8 +267,8 @@ private fun LyricRow(i: Int, line: LyricLine, row: LyricRows.Row, geo: LyricRows
     // out of focus: sharp at once when it comes into focus; going out, it first finishes shrinking (0.8 s), then blurs over 0.7 s
     val blur = remember { Animatable(if (look.soft) 1f else 0f) }
     LaunchedEffect(look.soft) { val to = if (look.soft) 1f else 0f; blur.animateTo(to, if (was.blurQuick) QUICK else if (look.soft) tween(700, 840, EaseInOut) else tween(250, easing = EaseOut)) }
-    // a long silence's dots come up softly each time
-    val up = remember { Animatable(0f) }
+    // a long silence's dots come up softly each time, but are simply there when the app has just come back (the lyrics are then put up afresh)
+    val up = remember { Animatable(if (active && android.os.SystemClock.uptimeMillis() - cameBack < 1500) 1f else 0f) }
     if (line.brk) LaunchedEffect(active) { if (active) up.animateTo(1f, tween(600, easing = EaseInOut)) else up.snapTo(0f) }
 
     val frame = remember { mutableIntStateOf(0) }
@@ -323,6 +323,9 @@ private class Before { var geo: LyricRows? = null; var scroll: ScrollState? = nu
 private class Look(var look: RowLook) { var levelNow = false; var levelQuick = false; var sizeQuick = false; var blurQuick = false }
 /** a seek to somewhere else: every line takes its new look quickly, together */
 private val QUICK = tween<Float>(300, easing = EaseOut)
+
+/** when the lyrics were last put up afresh because the app came back */
+internal var cameBack = -10_000L
 
 /** Three dots for a long silence: each in turn lights over its third of the break and swells as it does. */
 private fun DrawScope.dots(l: LyricLine, t: Double, ink: Ink, s: Float) {

@@ -466,7 +466,7 @@ fun NowPlaying() = BoxWithConstraints(Modifier.fillMaxSize()) {
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner) {
         var away = false
-        val o = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_STOP) away = true else if (e == Lifecycle.Event.ON_START && away) { away = false; woke++ } }
+        val o = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_STOP) away = true else if (e == Lifecycle.Event.ON_START && away) { away = false; cameBack = android.os.SystemClock.uptimeMillis(); woke++ } }
         owner.lifecycle.addObserver(o); onDispose { owner.lifecycle.removeObserver(o) }
     }
     // fully up and not being dragged: what is behind it stops moving (it carries on the moment the sheet moves)
