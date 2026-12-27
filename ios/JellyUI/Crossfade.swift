@@ -26,6 +26,8 @@ struct MixPlan: Decodable {
     var levels: [[Double]]?
     /// what the server did to run them into one another: an id for the log, and words to show as they are (missing in older clips)
     var effect: String?, effectLabel: String?
+    /// from this second of the clip on the first song's voice is taken out
+    var solo: Double?
     struct Low: Decodable { var clipBytes: Int64? }
     var sizeA: Int64?, sizeB: Int64?
 }
@@ -45,6 +47,8 @@ struct MixJoin {
     let loop: (clip: Double, from: Double, to: Double)?
     let sizeA: Int64, sizeB: Int64
     let effect: String?, effectLabel: String?
+    /// from this second of the clip on the first song's voice is taken out, and only the second one's is heard
+    let solo: Double?
     /// from this second of the clip on the first song isn't sung on: a bar of it goes round, it is chopped up, or its time has stopped
     let chop: Double?
     /// from this second of the clip on the second song plays through (before it: nothing of it, or only cuts)
@@ -88,9 +92,9 @@ struct MixJoin {
         let from = min(heard.from, chop ?? .infinity), to = max(shownTo, from + 0.1), step = 0.05, n = Int(((to - from) / step).rounded(.up))
         let ahead = Int(3 / step)
         let ts = (0...n).map { from + Double($0) * step }
-        let early = effect == "early", near = ts.map { glow(b, second: true, $0, lead: 0.4) }
+        let near = ts.map { $0 < solo ?? 0 ? 0 : glow(b, second: true, $0, lead: 0.4) }
         var ones = ts.map { glow(a, second: false, $0) }
-        if early, let i = near.firstIndex(where: { $0 > 0 }) { for k in i..<ones.count { ones[k] = 0 } }
+        if let solo { for k in ones.indices where ts[k] >= solo { ones[k] = 0 } }
         let apart = !a.isEmpty && near.contains { $0 > 0 } && zip(ones, near).filter { min($0, $1) > 0 }.count < Int(0.6 / step)
         let twos = apart ? near : ts.map { glow(b, second: true, $0) }
         let w = max(1, Int(min(swift || apart ? 0.6 : over, (to - from) / 2) / step))
@@ -142,6 +146,8 @@ struct MixJoin {
               outA > 1, inB >= 0, sw >= 1, sw <= joinB, joinB >= 1.5, len >= joinB + 0.5, len < 120 else { return nil }
         self.key = key; self.clip = clip; clipLen = len; self.outA = outA; self.joinB = joinB; self.inB = inB; switchAt = sw; sizeA = a; sizeB = b
         effect = p.effect; effectLabel = p.effectLabel.flatMap { $0.isEmpty ? nil : $0 }
+        // (older plans don't say when, but in these two it is where the second song comes in)
+        solo = p.solo ?? (["early", "voiceswap"].contains(p.effect ?? "") ? p.switchAt : nil)
         map = (p.map ?? []).filter { $0.second && $0.clip < joinB }.sorted { $0.clip < $1.clip } + [.init(clip: joinB, second: true, at: inB)]
         mapA = (p.mapA ?? []).filter { $0.count == 2 && $0[0] >= 0 }.map { (clip: $0[0], at: $0[1]) }.sorted { $0.clip < $1.clip }
         small = p.low != nil; high = p.high != nil
@@ -161,7 +167,7 @@ struct MixJoin {
 
     /// the same join for copies of the songs that run `a` and `b` seconds later than the server's
     init(_ j: MixJoin, a: Double, b: Double) {
-        key = j.key; clip = j.clip; clipLen = j.clipLen; joinB = j.joinB; switchAt = j.switchAt; sizeA = j.sizeA; sizeB = j.sizeB; effect = j.effect; effectLabel = j.effectLabel
+        key = j.key; clip = j.clip; clipLen = j.clipLen; joinB = j.joinB; switchAt = j.switchAt; sizeA = j.sizeA; sizeB = j.sizeB; effect = j.effect; effectLabel = j.effectLabel; solo = j.solo
         outA = j.outA + a; inB = j.inB + b
         map = j.map.map { .init(clip: $0.clip, second: true, at: $0.at + b) }
         mapA = j.mapA.map { (clip: $0.clip, at: $0.at + a) }; small = j.small; high = j.high
