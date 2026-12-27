@@ -77,6 +77,8 @@ final class PlayerModel {
     /// a song whose saved copy isn't the server's file: fetched again once it isn't the one playing
     @ObservationIgnored private var staleSong: String?
     /// two songs are running into one another right now (the full screen says so)
+    /// (the screen can begin to go over a little before anything is heard)
+    var joining: Bool { mixing || blend != nil }
     private(set) var mixing = false { didSet { if !mixing, blend != nil { blend = nil } } }
     /// the two songs of the join under way, for the screen: both songs' lyrics and colours are shown, by how much is heard of each
     struct Blend: Equatable {
@@ -1059,6 +1061,11 @@ final class PlayerModel {
             laterA = s
         }
         if laterA != 0 || laterB != 0 { DebugLog.log("mix", String(format: "the copies run %.1f and %.1f ms later", laterA * 1000, laterB * 1000)); j = MixJoin(j, a: laterA, b: laterB) }
+        // when "Mixing" shows, and the light on the bar: as heard, not as planned
+        let real = await Mixes.changes(clip, j, a: SongCache.shared.cached(a.id), b: SongCache.shared.cached(b.id)), plan = j.span
+        let from = real.from ?? plan.from
+        j.span = (from, min(j.joinB, max(from + 0.3, real.to ?? plan.to)))
+        DebugLog.log("mix", String(format: "heard from %.1f to %.1f s of the clip (planned %.1f to %.1f)", j.span.from, j.span.to, plan.from, plan.to))
         return alive() ? (j, clip) : nil
     }
 

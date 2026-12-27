@@ -61,8 +61,8 @@ struct MixJoin {
     /// the seconds of the clip in which both songs are heard: a second for a scratch or a spin, longer for a blend
     let heard: (from: Double, to: Double)
     /// the seconds of the clip in which anything is done to either song: from where the first one's speed or pitch changes or a bar of it
-    /// goes round, until the second one plays as it always does (never shorter than `heard`)
-    let span: (from: Double, to: Double)
+    /// goes round, until the second one plays as it always does. The server's word at first; then as measured in the sound (`Mixes.changes`)
+    var span: (from: Double, to: Double)
     private static func changed(_ m: [(clip: Double, at: Double)]) -> [(from: Double, to: Double)] {
         zip(m, m.dropFirst()).filter { a, b in b.clip > a.clip && abs((b.at - a.at) / (b.clip - a.clip) - 1) > 0.01 }.map { ($0.clip, $1.clip) }
     }
@@ -315,8 +315,49 @@ enum Mixes {
         return (Double(best * 2) < Double(power) * limit || (unlike < limit && abs(gain - 1) < 0.18) ? later : nil, unlike, later, gain)
     }
 
-    /// `count` samples (left and right mixed) from a second on
-    private static func samples(_ u: URL, from: Double, count: Int, rate: Double, early: Double) async -> [Float]? {
+    /// When the mix is really heard, in the clip's seconds: from where its sound is no longer the first song's own, up to where it is the
+    /// second song's own again. A twentieth of a second at a time; nil for what can't be told. (The server's plan says where the songs
+    /// lie, not when an echo or a filter begins: "Mixing" came up seconds after the first chops, or seconds before anything was heard.)
+    static func changes(_ clip: URL, _ j: MixJoin, a: URL?, b: URL?) async -> (from: Double?, to: Double?) {
+        let rate = 48000.0, w = 2400, n = Int(j.joinB * rate), skip = max(0, j.joinB - j.inB)
+        guard let c = await samples(clip, from: 0, count: n, rate: rate, early: 0, short: true) else { return (nil, nil) }
+        func unlike(_ s: [Float], _ at: Int) -> [Double] {
+            let k = min(s.count, c.count - at) / w
+            var d = [Double](repeating: 0, count: max(0, k)), p = d
+            for i in d.indices {
+                var e: Float = 0, x: Float = 0, y: Float = 0
+                // (four samples as one: the highest sounds differ with the least shift between the two files)
+                for q in stride(from: i * w, to: (i + 1) * w, by: 4) {
+                    let g = at + q, u = c[g] + c[g + 1] + c[g + 2] + c[g + 3], v = s[q] + s[q + 1] + s[q + 2] + s[q + 3]
+                    e += (u - v) * (u - v); x += u * u; y += v * v
+                }
+                d[i] = Double(e); p[i] = Double(max(x, y))
+            }
+            // (against how loud it is around there: what differs in a near silence isn't heard)
+            return d.indices.map { i in let r = max(0, i - 10)...min(d.count - 1, i + 10); return d[i] / max(p[i], 0.3 * r.reduce(0) { $0 + p[$1] } / Double(r.count), 0.02) }
+        }
+        // (a smaller copy of the clip is a little unlike the song everywhere: as much as in the second that is the song's own)
+        func limit(_ own: ArraySlice<Double>) -> Double { min(0.5, max(0.12, 2 * (own.max() ?? 0))) }
+        var from: Double?, to: Double?
+        if let a, let s = await samples(a, from: j.outA, count: n, rate: rate, early: 0.5, short: true) {
+            let u = unlike(s, 0)
+            if u.count > 20 {
+                let l = limit(u[2..<14])
+                from = u.indices.dropFirst(14).first { i in u[i] > l && u[i..<min(u.count, i + 6)].filter { $0 > l }.count > 1 }.map { Double($0 * w) / rate }
+            }
+        }
+        if let b, let s = await samples(b, from: j.inB - j.joinB + skip, count: n - Int(skip * rate), rate: rate, early: 0.5, short: true) {
+            let at = Int(skip * rate), u = unlike(s, at), whole = (n - at) / w
+            if u.count > 20, u.count >= whole {
+                let l = limit(u[(u.count - 4)...])
+                to = u.indices.last { i in u[i] > l && u[max(0, i - 5)...i].filter { $0 > l }.count > 1 }.map { Double(at + ($0 + 1) * w) / rate }
+            }
+        }
+        return (from, to)
+    }
+
+    /// `count` samples (left and right mixed) from a second on (`short`: or as many as there are)
+    private static func samples(_ u: URL, from: Double, count: Int, rate: Double, early: Double, short: Bool = false) async -> [Float]? {
         let a = AVURLAsset(url: u, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         guard from >= 0, let t = try? await a.loadTracks(withMediaType: .audio).first, let r = try? AVAssetReader(asset: a) else { return nil }
         let o = AVAssetReaderTrackOutput(track: t, outputSettings: [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false, AVLinearPCMIsBigEndianKey: false])
@@ -333,6 +374,7 @@ enum Mixes {
         }
         guard let f = first else { return nil }
         let i = Int(((from - f) * rate).rounded())
+        if short, i >= 0, out.count > i { return Array(out[i..<min(out.count, i + count)]) }
         return i >= 0 && out.count >= i + count ? Array(out[i..<(i + count)]) : nil
     }
 
