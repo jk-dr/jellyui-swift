@@ -162,7 +162,7 @@ struct SongMenuItems: View {
             Button { pm.enqueueNext(it) } label: { Label("Play next", sym: "text.insert") }
             Button { pm.enqueueLast(it) } label: { Label("Add to queue", sym: "text.badge.plus") }
         }
-        Button { Task { await Plugin.startRadio(it.id) } } label: { Label("Start radio", sym: "dot.radiowaves.left.and.right") }
+        Button { Task { await Plugin.startRadio(it) } } label: { Label("Start radio", sym: "dot.radiowaves.left.and.right") }
         Menu {
             Button { PlaylistEditor.shared.open(PlaylistTarget(songs: [it])) } label: { Label("New playlist…", sym: "plus") }
             ForEach(pls.addable) { p in

@@ -54,9 +54,11 @@ final class Settings {
     /// the equaliser for every song that has none of its own
     var eqOn: Bool { didSet { d.set(eqOn, forKey: "s.eqOn"); if eqOn != oldValue { equalise() } } }
     var eqBands: [Double] { didSet { d.set(eqBands, forKey: "s.eqBands"); if eqBands != oldValue { equalise() } } }
-    /// and the songs' own, by id (kept when the settings are reset: they belong to the songs)
+    /// and the songs' own, by id: the account's, kept on the server (EqSync). Kept when the settings are reset: they belong to the songs
     var eqSongs: [String: [Double]] { didSet { d.set(eqSongs, forKey: "eqSongs"); if eqSongs != oldValue { equalise() } } }
     func bands(for id: String?) -> [Double] { id.flatMap { eqSongs[$0] } ?? (eqOn ? eqBands : Eq.flat) }
+    /// a song's own from now on, or (nil) the one above again
+    func ownEq(_ id: String, _ b: [Double]?) { eqSongs[id] = b; Task { @MainActor in EqSync.shared.changed(id, b) } }
     private func equalise() { Task { @MainActor in PlayerModel.shared.equalise() } }
     var songCache: Bool { didSet { d.set(songCache, forKey: "s.songCache") } }
     var songCacheMb: Int { didSet { d.set(songCacheMb, forKey: "s.songCacheMb") } }
@@ -395,6 +397,13 @@ enum Plugin {
         let first = await radio(seed)
         guard !first.isEmpty else { return }
         PlayerModel.shared.play(first, at: 0, more: QueueMore(.radio(seed, first.count)))
+    }
+    /// From a song: that song first (the server sends only what follows it). When it is playing already it plays on, and the radio
+    /// takes the place of what was queued after it.
+    @MainActor
+    static func startRadio(_ song: Item) async {
+        let rest = await radio(song.id).filter { $0.id != song.id }
+        PlayerModel.shared.radio(song, rest, more: rest.isEmpty ? nil : QueueMore(.radio(song.id, rest.count)))
     }
 
     /// Songs the server lacks, picked from the person's listening (GET /Monarth/Discover/Music). A playable one
