@@ -1,4 +1,5 @@
 import AVFoundation
+import MediaToolbox
 
 /// How two songs join, worked out by the server (GET /Monarth/Mix/{A}/{B}): a ready-made clip that begins as the first song and ends
 /// as the second. Its first second is the first song's own sound, its last second the second song's.
@@ -358,7 +359,18 @@ enum Mixes {
     var turnAt: Double { turn ?? join.switchAt }
     var marks: [Any] = []
 
-    init?(a: String, b: Item, join j: MixJoin, clip: URL, file: URL) async {
+    /// the equaliser in the clip, from the first song's to the second's, and in the rest of the second song (none while both are flat)
+    private var clipEq: EqSound?, songEq: EqSound?
+    private var silentStart = true, end: Double?
+    private func tune() { item.audioMix = Self.sound(clipTrack, song, join, silentStart: silentStart, end: end, clipEq, songEq) }
+    private func fit(_ a: [Double], _ b: [Double]) {
+        clipEq = EqSound(a, b, shares: stride(from: 0, through: join.joinB + 0.1, by: 0.1).map { join.share($0) }); songEq = EqSound(b)
+    }
+    func equalise(_ a: [Double], _ b: [Double]) {
+        if let c = clipEq { c.set(a, b); songEq?.set(b) } else if a != Eq.flat || b != Eq.flat { fit(a, b); tune() }
+    }
+
+    init?(a: String, b: Item, join j: MixJoin, clip: URL, file: URL, eqA: [Double] = Eq.flat, eqB: [Double] = Eq.flat) async {
         func open(_ u: URL) -> AVURLAsset { AVURLAsset(url: u, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]) }
         let c = open(clip), s = open(file), comp = AVMutableComposition()
         guard let ct = try? await c.loadTracks(withMediaType: .audio).first, let st = try? await s.loadTracks(withMediaType: .audio).first, let whole = try? await s.load(.duration), let long = try? await c.load(.duration),
@@ -372,7 +384,8 @@ enum Mixes {
         } catch { return nil }
         self.a = a; self.b = b; join = j; clipTrack = k1; song = k2
         item = AVPlayerItem(asset: comp)
-        item.audioMix = Self.sound(k1, k2, j, silentStart: true, end: nil)
+        if eqA != Eq.flat || eqB != Eq.flat { fit(eqA, eqB) }
+        tune()
         player.automaticallyWaitsToMinimizeStalling = false
         player.insert(item, after: nil)
     }
@@ -381,23 +394,25 @@ enum Mixes {
     private static func over(_ from: Double, _ long: Double) -> CMTimeRange { CMTimeRange(start: t(from), duration: t(long)) }
 
     /// `end`: where in the item the second song hands over in its turn
-    private static func sound(_ clip: AVMutableCompositionTrack, _ song: AVMutableCompositionTrack, _ j: MixJoin, silentStart: Bool, end: Double?) -> AVAudioMix {
+    private static func sound(_ clip: AVMutableCompositionTrack, _ song: AVMutableCompositionTrack, _ j: MixJoin, silentStart: Bool, end: Double?, _ clipEq: EqSound?, _ songEq: EqSound?) -> AVAudioMix {
         let m = AVMutableAudioMix(), c = AVMutableAudioMixInputParameters(track: clip), s = AVMutableAudioMixInputParameters(track: song), meet = over(j.joinB + 0.2, 0.01)
         if silentStart { c.setVolume(0, at: .zero); c.setVolumeRamp(fromStartVolume: 0, toEndVolume: 1, timeRange: over(swap, blend)) }
         c.setVolumeRamp(fromStartVolume: 1, toEndVolume: 0, timeRange: meet)
         s.setVolume(0, at: .zero); s.setVolumeRamp(fromStartVolume: 0, toEndVolume: 1, timeRange: meet)
         if let end { s.setVolumeRamp(fromStartVolume: 1, toEndVolume: 0, timeRange: over(end + swap, blend)) }
+        c.audioTapProcessor = clipEq?.tap(); s.audioTapProcessor = songEq?.tap()
         m.inputParameters = [c, s]
         return m
     }
     /// the clip is heard from here on, whatever its place
-    func loud() { item.audioMix = Self.sound(clipTrack, song, join, silentStart: false, end: nil) }
+    func loud() { silentStart = false; end = nil; tune() }
     /// the second song's own hand-over to the song after it, at `s` in the song (nil: none)
-    func fade(at s: Double?) { item.audioMix = Self.sound(clipTrack, song, join, silentStart: false, end: s.map { join.item($0) }) }
-    /// a plain song's hand-over at `s`
-    static func fade(_ track: AVAssetTrack, at s: Double) -> AVAudioMix {
+    func fade(at s: Double?) { silentStart = false; end = s.map { join.item($0) }; tune() }
+    /// a plain song's sound, handing over at `fade`
+    static func plain(_ track: AVAssetTrack, fade: Double?, eq: EqSound?) -> AVAudioMix {
         let m = AVMutableAudioMix(), p = AVMutableAudioMixInputParameters(track: track)
-        p.setVolumeRamp(fromStartVolume: 1, toEndVolume: 0, timeRange: over(s + swap, blend))
+        if let s = fade { p.setVolumeRamp(fromStartVolume: 1, toEndVolume: 0, timeRange: over(s + swap, blend)) }
+        p.audioTapProcessor = eq?.tap()
         m.inputParameters = [p]
         return m
     }
@@ -417,4 +432,149 @@ enum Mixes {
     }
 
     func close() { for m in marks { player.removeTimeObserver(m) }; marks = []; player.pause(); player.removeAllItems() }
+}
+
+// MARK: - The equaliser
+
+/// Six bands, each louder or quieter by up to 12 dB: a shelf at either end, bells between them. The whole is turned down by as much as
+/// the loudest part is raised, so that a loud song never distorts.
+enum Eq {
+    static let at: [Double] = [60, 150, 400, 1000, 3000, 10000]
+    static let names = ["60", "150", "400", "1k", "3k", "10k"]
+    static let most = 12.0
+    static let flat = [Double](repeating: 0, count: at.count)
+    static let presets: [(name: String, bands: [Double])] = [
+        ("Flat", flat), ("Bass boost", [6, 4, 1, 0, 0, 0]), ("Less bass", [-6, -4, -1, 0, 0, 0]), ("Treble boost", [0, 0, 0, 1, 4, 6]),
+        ("Less treble", [0, 0, 0, -1, -4, -6]), ("Bass and treble", [5, 3, -1, -1, 3, 5]), ("Vocals", [-3, -2, 1, 4, 3, 0]), ("Warm", [3, 2, 1, 0, -2, -3]),
+    ]
+    static func good(_ b: [Double]?) -> [Double]? {
+        guard let b, b.count == at.count, b.allSatisfy(\.isFinite) else { return nil }
+        return b.map { min(most, max(-most, $0)) }
+    }
+
+    /// one band's filter: b0, b1, b2, a1, a2
+    static func filter(_ i: Int, _ db: Double, rate: Double) -> (Double, Double, Double, Double, Double) {
+        let g = pow(10, db / 40), w = 2 * Double.pi * min(at[i], rate * 0.45) / rate, c = cos(w), s = sin(w)
+        if i > 0, i < at.count - 1 {
+            let al = s / (2 * 0.9), a0 = 1 + al / g
+            return ((1 + al * g) / a0, -2 * c / a0, (1 - al * g) / a0, -2 * c / a0, (1 - al / g) / a0)
+        }
+        let al = s / 2 * 2.0.squareRoot(), r = 2 * g.squareRoot() * al, k = i == 0 ? 1.0 : -1.0 // (a low shelf, or its mirror image)
+        let a0 = (g + 1) + k * (g - 1) * c + r
+        return (g * ((g + 1) - k * (g - 1) * c + r) / a0, k * 2 * g * ((g - 1) - k * (g + 1) * c) / a0, g * ((g + 1) - k * (g - 1) * c - r) / a0,
+                -k * 2 * ((g - 1) + k * (g + 1) * c) / a0, ((g + 1) + k * (g - 1) * c - r) / a0)
+    }
+    /// how much all bands together raise (dB) at one pitch
+    static func gain(_ b: [Double], at f: Double, rate: Double = 48000) -> Double {
+        let w = 2 * Double.pi * f / rate, c1 = cos(w), s1 = sin(w), c2 = cos(2 * w), s2 = sin(2 * w)
+        return b.indices.reduce(0) { sum, i in
+            let q = filter(i, b[i], rate: rate)
+            let n = pow(q.0 + q.1 * c1 + q.2 * c2, 2) + pow(q.1 * s1 + q.2 * s2, 2), d = pow(1 + q.3 * c1 + q.4 * c2, 2) + pow(q.3 * s1 + q.4 * s2, 2)
+            return sum + 10 * log10(n / d)
+        }
+    }
+    /// how far all of it is turned down, dB (0 or less)
+    static func headroom(_ b: [Double]) -> Double {
+        b.allSatisfy { $0 <= 0 } ? 0 : -max(0, (0...60).map { gain(b, at: 20 * pow(1000, Double($0) / 60)) }.max() ?? 0)
+    }
+}
+
+/// The equaliser of one track of a player's item: its sound runs through here. In a join's clip it goes from the first song's bands to the
+/// second's as the songs do.
+final class EqSound: @unchecked Sendable {
+    private let lock = NSLock()
+    private var from: [Double], to: [Double]
+    /// how much is the second song's, every tenth of a second
+    private let shares: [Double]
+    private var now: [Double]?
+    private var q = [(Double, Double, Double, Double, Double)](repeating: (1, 0, 0, 0, 0), count: Eq.at.count), loud = 1.0
+    private var kept = [Double](repeating: 0, count: Eq.at.count * 2 * 8)
+    private var idle = 0, gliding = false
+    private var rate = 48000.0, plain = false
+
+    /// (the turning down is one more number that glides along)
+    private static func all(_ b: [Double]) -> [Double] { b + [Eq.headroom(b)] }
+    init(_ a: [Double], _ b: [Double]? = nil, shares: [Double] = []) { from = Self.all(a); to = Self.all(b ?? a); self.shares = shares }
+    func set(_ a: [Double], _ b: [Double]? = nil) {
+        let x = Self.all(a), y = Self.all(b ?? a)
+        lock.lock(); from = x; to = y; lock.unlock()
+    }
+
+    fileprivate func ready(_ f: AudioStreamBasicDescription) {
+        lock.lock(); defer { lock.unlock() }
+        plain = f.mFormatID != kAudioFormatLinearPCM || f.mFormatFlags & kAudioFormatFlagIsFloat == 0 || f.mBitsPerChannel != 32
+        if f.mSampleRate > 0, f.mSampleRate != rate { rate = f.mSampleRate; tune() }
+    }
+    private func tune() {
+        guard let now else { return }
+        for i in q.indices { q[i] = Eq.filter(i, now[i], rate: rate) }
+        loud = pow(10, now[q.count] / 20)
+    }
+    fileprivate func run(_ list: UnsafeMutableAudioBufferListPointer, _ frames: Int, at t: Double) {
+        lock.lock(); defer { lock.unlock() }
+        guard !plain, frames > 0 else { return }
+        var done = 0
+        while done < frames {
+            let n = min(gliding ? 32 : 128, frames - done), n0 = now, loud0 = loud
+            var k = 0.0
+            if !shares.isEmpty, t.isFinite { k = shares[min(shares.count - 1, max(0, Int((t + Double(done) / rate) * 10)))] }
+            // (a change glides in over about a tenth of a second: at once, it clicked)
+            let step = min(1, Double(n) / rate / 0.1)
+            var next = n0 ?? self.from, moved = n0 == nil
+            for i in next.indices {
+                let want = self.from[i] + (to[i] - self.from[i]) * k, d = want - next[i]
+                if d == 0 { continue }
+                next[i] = n0 == nil || abs(d) < 0.005 ? want : next[i] + d * step; moved = true
+            }
+            gliding = moved
+            if moved { now = next; tune(); idle = 0 }
+            let from = n0 == nil ? loud : loud0, up = (loud - from) / Double(n)
+            // flat: the sound is left exactly as it is, once what the filters still hold has died away
+            if !moved, next.allSatisfy({ $0 == 0 }) { if idle > 8192 { done += n; continue }; idle += n }
+            var ch = 0
+            for b in list {
+                let wide = max(1, Int(b.mNumberChannels))
+                guard let p = b.mData?.assumingMemoryBound(to: Float.self) else { continue }
+                for c in 0..<wide where ch < 8 {
+                    for i in 0..<n {
+                        var x = Double(p[(done + i) * wide + c]) * (from + up * Double(i + 1))
+                        for j in 0..<q.count {
+                            let z = (ch * q.count + j) * 2, y = q[j].0 * x + kept[z]
+                            kept[z] = q[j].1 * x - q[j].3 * y + kept[z + 1]; kept[z + 1] = q[j].2 * x - q[j].4 * y
+                            x = y
+                        }
+                        p[(done + i) * wide + c] = Float(x)
+                    }
+                    ch += 1
+                }
+            }
+            for i in kept.indices where abs(kept[i]) < 1e-15 { kept[i] = 0 }
+            done += n
+        }
+    }
+
+    /// A tap that runs a track's sound through here (a new one for every mix it is put in; what the filters hold goes on).
+    func tap() -> MTAudioProcessingTap? {
+        var c = MTAudioProcessingTapCallbacks(version: kMTAudioProcessingTapCallbacksVersion_0, clientInfo: Unmanaged.passRetained(self).toOpaque(),
+            init: { _, info, out in out.pointee = info },
+            finalize: { Unmanaged<EqSound>.fromOpaque(MTAudioProcessingTapGetStorage($0)).release() },
+            prepare: { t, _, f in Unmanaged<EqSound>.fromOpaque(MTAudioProcessingTapGetStorage(t)).takeUnretainedValue().ready(f.pointee) },
+            unprepare: nil,
+            process: { t, n, _, list, got, flags in
+                var r = CMTimeRange.invalid
+                guard MTAudioProcessingTapGetSourceAudio(t, n, list, flags, &r, got) == noErr else { got.pointee = 0; return }
+                Unmanaged<EqSound>.fromOpaque(MTAudioProcessingTapGetStorage(t)).takeUnretainedValue().run(UnsafeMutableAudioBufferListPointer(list), got.pointee, at: r.start.seconds)
+            })
+        var t: MTAudioProcessingTap?
+        guard MTAudioProcessingTapCreate(kCFAllocatorDefault, &c, kMTAudioProcessingTapCreationFlag_PreEffects, &t) == noErr else { return nil }
+        return t
+    }
+}
+
+/// How a plain song's item sounds: its equaliser, and its fade where it hands over to a join.
+@MainActor final class ItemSound {
+    let track: AVAssetTrack
+    var eq: EqSound?, fade: Double?
+    init(_ t: AVAssetTrack) { track = t }
+    var mix: AVAudioMix? { eq == nil && fade == nil ? nil : Mix.plain(track, fade: fade, eq: eq) }
 }

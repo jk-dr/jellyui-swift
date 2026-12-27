@@ -59,7 +59,7 @@ private struct SettingHit: Identifiable {
         .init(label: "Show subtitles", page: .subtitles, words: "mode captions forced"), .init(label: "Subtitle language", page: .subtitles, words: "captions"),
         .init(label: "Text size", page: .subtitles, words: "subtitles font"), .init(label: "Bold text", page: .subtitles, words: "subtitles font"),
         .init(label: "Dark background", page: .subtitles, words: "subtitles box"), .init(label: "Subtitle timing", page: .subtitles, words: "offset delay sync"),
-        .init(label: "Show lyrics", page: .music, words: "hide cover"), .init(label: "Crossfade", page: .music, words: "mix blend beat gapless between songs"), .init(label: "Save played songs", page: .music, words: "offline cache"),
+        .init(label: "Show lyrics", page: .music, words: "hide cover"), .init(label: "Crossfade", page: .music, words: "mix blend beat gapless between songs"), .init(label: "Equaliser", page: .music, words: "equalizer eq bass treble bands sound"), .init(label: "Save played songs", page: .music, words: "offline cache"),
         .init(label: "Songs saved ahead", page: .music, words: "queue offline preload"), .init(label: "Save songs on Wi-Fi only", page: .music, words: "mobile data cellular"),
         .init(label: "Download quality", page: .downloads, words: "films episodes size"), .init(label: "Download on Wi-Fi only", page: .downloads, words: "mobile data cellular"),
         .init(label: "Slideshow", page: .photos, words: "delay seconds pictures"),
@@ -485,6 +485,11 @@ private struct MusicPage: View {
         }
         .task { kept = await Mixes.kept() } // (on a view that is there: one with nothing in it yet never runs it)
         MixesKept(now: $kept)
+        SGroup(title: "Sound", note: "A song can have its own: open it in full screen, then \u{22EE} and Equaliser. Boosting one part turns the rest down a little, so loud songs don't distort.") {
+            ToggleRow(label: "Equaliser", value: $s.eqOn)
+            if s.eqOn { EqRows(bands: $s.eqBands) }
+        }
+        .animation(.easeOut(duration: 0.2), value: s.eqOn)
         SGroup(title: "Saved songs", note: "Songs you play are kept on this iPhone, so they play offline and use no data the next time.") {
             ToggleRow(label: "Save played songs", value: $s.songCache)
             if s.songCache {
@@ -494,6 +499,93 @@ private struct MusicPage: View {
         }
         .animation(.easeOut(duration: 0.2), value: s.songCache)
         SGroup { LinkRow(page: .storage, label: "Space used by songs", icon: false) }
+    }
+}
+
+/// The equaliser's preset and its six sliders, as two rows.
+struct EqRows: View {
+    @Binding var bands: [Double]
+    private var preset: Int { Eq.presets.firstIndex { $0.bands == bands } ?? -1 }
+    var body: some View {
+        SelectRow(label: "Preset", options: (preset < 0 ? [.init(value: -1, label: "Your own")] : []) + Eq.presets.indices.map { .init(value: $0, label: Eq.presets[$0].name) },
+                  value: Binding(get: { preset }, set: { if $0 >= 0 { bands = Eq.presets[$0].bands } }))
+        HStack(spacing: 0) {
+            ForEach(Eq.at.indices, id: \.self) { i in EqSlider(name: Eq.names[i], value: Binding(get: { bands[i] }, set: { bands[i] = $0 })) }
+        }
+        .padding(.horizontal, 8).padding(.vertical, 14)
+    }
+}
+
+/// One band: dragged up for louder, down for quieter, by as far as the finger moves. It catches at 0; a double tap puts it there.
+private struct EqSlider: View {
+    let name: String
+    @Binding var value: Double
+    @State private var began: Double?
+    private let H: CGFloat = 150
+    private var text: String { value == 0 ? "0" : String(format: value.truncatingRemainder(dividingBy: 1) == 0 ? "%+.0f" : "%+.1f", value) }
+
+    var body: some View {
+        let y = H / 2 * CGFloat(value / Eq.most)
+        VStack(spacing: 8) {
+            Text(text).font(.q(12)).monospacedDigit().foregroundStyle(value == 0 ? Color.dimText : Color.pink)
+            ZStack {
+                Capsule().fill(Color.white.opacity(0.1)).frame(width: 5, height: H)
+                Capsule().fill(Color.pink).frame(width: 5, height: abs(y)).offset(y: -y / 2)
+                Rectangle().fill(Color.white.opacity(0.25)).frame(width: 13, height: 1)
+                Circle().fill(Color(hex: 0xf4f4f6)).frame(width: 22, height: 22).shadow(color: .black.opacity(0.35), radius: 3, y: 1).offset(y: -y)
+            }
+            .frame(maxWidth: .infinity).frame(height: H + 22).contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 3).onChanged { g in
+                let from = began ?? value
+                if began == nil { began = value }
+                var v = from - Double(g.translation.height / (H / 2)) * Eq.most
+                v = (min(Eq.most, max(-Eq.most, v)) * 2).rounded() / 2
+                if abs(v) < 0.8 { v = 0 }
+                if v != value { if v == 0 || abs(v) == Eq.most { UISelectionFeedbackGenerator().selectionChanged() }; value = v }
+            }.onEnded { _ in began = nil })
+            .onTapGesture(count: 2) { UISelectionFeedbackGenerator().selectionChanged(); withAnimation(.easeOut(duration: 0.15)) { value = 0 } }
+            Text(name).font(.q(12)).foregroundStyle(Color.dimText)
+        }
+        .accessibilityElement(children: .ignore).accessibilityLabel("\(name.replacingOccurrences(of: "k", with: " thousand")) hertz").accessibilityValue("\(text) decibels")
+        .accessibilityAdjustableAction { d in value = min(Eq.most, max(-Eq.most, value + (d == .increment ? 1 : -1))) }
+    }
+}
+
+/// The song whose own equaliser is open.
+@MainActor @Observable final class SongEq {
+    static let shared = SongEq()
+    var song: Item?
+    /// (a moment later: a sheet asked for while the menu it was chosen from is still closing is dropped)
+    func open(_ it: Item) { DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.song = it } }
+}
+
+struct SongEqSheet: View {
+    let it: Item
+    @State private var s = Settings.shared
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let own = s.eqSongs[it.id] != nil
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Equaliser").font(.q(22)).foregroundStyle(Color.pink).accessibilityAddTraits(.isHeader)
+                    Text(it.title).font(.q(14)).foregroundStyle(Color.dimText).lineLimit(1)
+                }
+                Spacer()
+                Button("Done") { dismiss() }.font(.q(16)).foregroundStyle(Color.pink).frame(minHeight: 44)
+            }
+            .padding(.horizontal, 16).padding(.bottom, 16)
+            SGroup(note: own ? "Only this song sounds like this, on this iPhone." : s.eqOn ? "This song uses the equaliser in Settings." : "The equaliser in Settings is off, so this song plays as it is.") {
+                ToggleRow(label: "Custom for this song", value: Binding(get: { own }, set: { s.eqSongs[it.id] = $0 ? s.bands(for: nil) : nil }))
+                if own { EqRows(bands: Binding(get: { s.eqSongs[it.id] ?? Eq.flat }, set: { s.eqSongs[it.id] = $0 })) }
+            }
+            Spacer(minLength: 0)
+        }
+        .animation(.easeOut(duration: 0.2), value: own)
+        .padding(.horizontal, 20).padding(.top, 24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .presentationDetents([.height(480)]).presentationDragIndicator(.visible).presentationBackground(Color(hex: 0x121214))
     }
 }
 

@@ -70,7 +70,8 @@ final class PlayerModel {
     @ObservationIgnored private var found: [FoundMix] = []
     private static func savedSize(_ id: String) -> Int64 { SongCache.shared.cached(id).map(Mixes.size) ?? -1 }
     /// the first song's item fades out at the join once this is set: what to give it, made when the join is
-    @ObservationIgnored private var mixOut: AVAudioMix?
+    /// how the plain songs' items sound, by item
+    @ObservationIgnored private var sounds: [ObjectIdentifier: ItemSound] = [:]
     /// the end of a song left through a join: counts as heard once the next is shown
     @ObservationIgnored private var restHeard = 0.0
     /// a song whose saved copy isn't the server's file: fetched again once it isn't the one playing
@@ -650,6 +651,7 @@ final class PlayerModel {
 
     /// Watches an item that is (or is about to be) the playing one: its end, and whether it plays.
     private func attach(_ avItem: AVPlayerItem, _ it: Item) {
+        if riding?.item !== avItem { equalise(avItem, it.id) }
         // a song sent with no length never starts unless the player may buffer first; every other one starts at once
         player.automaticallyWaitsToMinimizeStalling = chunked.contains(it.id)
         if let o = endObserver { NotificationCenter.default.removeObserver(o) }
@@ -975,10 +977,9 @@ final class PlayerModel {
         guard alive() else { return }
         if let r = riding, j.outA < r.join.inB + 1 { return }
         // a stream that was skipped in no longer knows its place exactly
-        guard realign == nil, let av = currentAV, let m = await Mix(a: a.id, b: b, join: j, clip: clip, file: fb), alive(), currentAV === av else { return }
+        guard realign == nil, let av = currentAV, let m = await Mix(a: a.id, b: b, join: j, clip: clip, file: fb, eqA: eq(a.id), eqB: eq(b.id)), alive(), currentAV === av else { return }
         if riding == nil {
-            guard let track = try? await av.asset.loadTracks(withMediaType: .audio).first, alive(), currentAV === av else { return }
-            mixOut = Mix.fade(track, at: j.outA)
+            guard await sound(of: av) != nil, alive(), currentAV === av else { return }
         }
         while m.item.status == .unknown { guard await wait(0.1) else { return } }
         guard m.item.status == .readyToPlay, realign == nil, j.outA - now > 1 else { m.close(); return }
@@ -986,7 +987,7 @@ final class PlayerModel {
         // told now, not just before the join: the phone prepares sound ahead (further while it is locked), and a fade set too late
         // left both players sounding at once
         m.faded = true
-        if let r = riding { r.fade(at: j.outA) } else { av.audioMix = mixOut }
+        fadeOut(av, at: j.outA)
         m.readying = true; m.prerolled = await m.player.preroll(atRate: 1); m.readying = false
         DebugLog.log("mix", "ready: joins at \(Int(j.outA)) s\(clip.pathExtension == "flac" ? "" : clip.lastPathComponent.hasSuffix("-high.m4a") ? ", high clip" : ", small clip")")
         mixMark = MixMark(id: a.id, from: min(j.first(j.span.from), j.lastA), to: .infinity, tail: false) // (to the end of the bar)
@@ -1103,8 +1104,8 @@ final class PlayerModel {
         mixTask?.cancel(); mixTask = nil; aheadTask?.cancel(); aheadTask = nil
         mixPair = nil
         if mixMark != nil { mixMark = nil }
-        if let m = mix { if m.faded { if let r = riding { r.fade(at: nil) } else { currentAV?.audioMix = nil } }; m.close() }
-        mix = nil; mixOut = nil
+        if let m = mix { if m.faded, let av = currentAV { fadeOut(av, at: nil) }; m.close() }
+        mix = nil
     }
     /// what plays is an ordinary song again (or nothing)
     private func endRide() {
@@ -1121,7 +1122,7 @@ final class PlayerModel {
         sampleHeard()
         restHeard = max(0, heardDur - now)
         if let r = riding { for x in r.marks { r.player.removeTimeObserver(x) }; r.marks = [] }
-        mixTask?.cancel(); mixTask = nil; aheadTask?.cancel(); aheadTask = nil; mix = nil; mixOut = nil; mixPair = nil
+        mixTask?.cancel(); mixTask = nil; aheadTask?.cancel(); aheadTask = nil; mix = nil; mixPair = nil
         if let o = timeObserver { player.removeTimeObserver(o) }
         rateObserver = nil
         player.pause(); player.removeAllItems()
@@ -1266,6 +1267,39 @@ final class PlayerModel {
     private func pruneTees() {
         let keep = Set([currentAV, prepared?.item].compactMap { $0 }.map(ObjectIdentifier.init))
         for (k, t) in tees where !keep.contains(k) { t.cancel(); tees[k] = nil }
+        sounds = sounds.filter { keep.contains($0.key) }
+    }
+
+    // MARK: the equaliser
+
+    /// a song's own bands, or those of Settings
+    private func eq(_ id: String?) -> [Double] { Settings.shared.bands(for: id) }
+    private func sound(of av: AVPlayerItem) async -> ItemSound? {
+        let k = ObjectIdentifier(av)
+        if let s = sounds[k] { return s }
+        guard let t = try? await av.asset.loadTracks(withMediaType: .audio).first else { return nil }
+        if let s = sounds[k] { return s }
+        guard av === currentAV || av === prepared?.item else { return nil }
+        let s = ItemSound(t); sounds[k] = s
+        return s
+    }
+    private func fadeOut(_ av: AVPlayerItem, at t: Double?) {
+        if let r = riding { r.fade(at: t) } else if let s = sounds[ObjectIdentifier(av)] { s.fade = t; av.audioMix = s.mix }
+    }
+    /// A plain song's item goes through the equaliser. While its bands are flat it plays untouched, with nothing put in its way.
+    private func equalise(_ av: AVPlayerItem, _ id: String) {
+        if let e = sounds[ObjectIdentifier(av)]?.eq { e.set(eq(id)); return }
+        guard eq(id) != Eq.flat else { return }
+        Task { @MainActor in
+            guard let s = await sound(of: av) else { return }
+            if let e = s.eq { e.set(eq(id)) } else { s.eq = EqSound(eq(id)); av.audioMix = s.mix }
+        }
+    }
+    /// The bands were changed: what plays, and what waits behind it, goes over to them.
+    func equalise() {
+        if let r = riding { r.equalise(eq(r.a), eq(r.b.id)) } else if let av = currentAV, let c = current { equalise(av, c.id) }
+        if let m = mix, m !== riding { m.equalise(eq(m.a), eq(m.b.id)) }
+        if let p = prepared { equalise(p.item, p.id) }
     }
 
     // MARK: online songs (stream start, docs 2026-12-19)
@@ -1541,6 +1575,7 @@ final class PlayerModel {
         player.insert(item, after: cur)
         prepared = (n.id, item)
         pruneTees()
+        equalise(item, n.id)
     }
 
     // MARK: heard time (Monarth score)
