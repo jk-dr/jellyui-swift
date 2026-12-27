@@ -23,7 +23,7 @@ final class SongTime {
     /// the place the words are shown for: a moment ahead of what is heard
     var ahead: Double { if let t = player.blendPlace(song, Lyr.ahead) { lastAhead = t } else if shown { lastAhead = player.ahead(Lyr.ahead) }; return lastAhead ?? last + Lyr.ahead }
     /// two songs run into one another: the time can jump back without anyone skipping
-    var mixing: Bool { on && player.mixing }
+    var mixing: Bool { on && player.joining }
     var loop: (from: Double, to: Double, on: Bool)? { shown ? player.loop(Lyr.ahead) : nil }
     var isPlaying: Bool { on && player.isPlaying }
     var lead: Double? { player.lead(song) }

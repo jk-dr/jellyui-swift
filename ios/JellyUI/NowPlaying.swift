@@ -434,8 +434,8 @@ struct NowPlaying: View {
             // the last song's lines stay, still, and fade out as the new ones come up: taken away at once, the column
             // was empty for the moment the new one needed to find its place
             // (in a join always softly, also after a song that was put on by hand)
-            .transition(.asymmetric(insertion: pm.mixing ? .opacity.animation(.easeInOut(duration: 0.6)) : pm.smoothChange ? .opacity.animation(.easeIn(duration: 0.22)) : .identity,
-                                    removal: .opacity.animation(.easeOut(duration: pm.mixing ? 0.6 : 0.22))))
+            .transition(.asymmetric(insertion: pm.joining ? .opacity.animation(.easeInOut(duration: 0.6)) : pm.smoothChange ? .opacity.animation(.easeIn(duration: 0.22)) : .identity,
+                                    removal: .opacity.animation(.easeOut(duration: pm.joining ? 0.6 : 0.22))))
     }
     /// the song's name and artist, large under the cover or small beside it; in a join both songs', one going as the other comes
     @ViewBuilder private func names(_ it: Item?, center: Bool, hidden: Bool) -> some View {
@@ -851,7 +851,7 @@ struct NowPlaying: View {
             if let u = cover { l = await CoverInk.load(u) }
             if Task.isCancelled { return }
             // (no cover: Monarth's own dark red at the edges, as the backdrop behind them)
-            withAnimation(.easeInOut(duration: pm.mixing ? 1.5 : (pm.smoothChange ? 0.5 : 0.3))) { look = l ?? .monarth }
+            withAnimation(.easeInOut(duration: pm.joining ? 1.5 : (pm.smoothChange ? 0.5 : 0.3))) { look = l ?? .monarth }
         }
         .task(id: pm.next?.id) { if let n = pm.next, let u = Pic.square(n, 160) { _ = await CoverInk.load(u); _ = await CoverColours.load(u) } }
         .onChange(of: pm.current == nil) { _, none in if none { requestClose() } }
@@ -1367,7 +1367,7 @@ struct PlayBar: View {
                             if let e = pm.mixEffect { Text(e).font(.q(13)).heavy(0.4).lineLimit(1).padding(.leading, 2) }
                         }.foregroundStyle(ink.color()).shimmer(pm.mixing)
                             .padding(.horizontal, 12).padding(.vertical, 5).background(ink.color(0.16), in: Capsule())
-                            .opacity(pm.mixing ? 1 : 0).animation(.easeInOut(duration: 0.6), value: pm.mixing)
+                            .opacity(pm.mixing ? 1 : 0).animation(.easeInOut(duration: pm.mixing ? 0.2 : 0.5), value: pm.mixing)
                             .offset(y: -25).allowsHitTesting(false).accessibilityHidden(!pm.mixing)
                     }
                 HStack { now; Spacer(minLength: 0); total }.padding(.horizontal, 6)
