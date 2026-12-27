@@ -13,6 +13,10 @@ import SwiftUI
     fileprivate(set) var on = false
     /// it is out of sight and still kept the processor busy: the player's screens are taken down until it is back
     fileprivate(set) var bare = false
+    /// when they were put back: the full screen is simply there again, as it was left (it slid up anew, with its queue closed)
+    @ObservationIgnored fileprivate(set) var restored = Date.distantPast
+    /// how far the full screen's queue is open: 0 closed, 1 small, 2 full (and whether its button opened it)
+    @ObservationIgnored var queue: (level: CGFloat, byButton: Bool) = (0, false)
     /// when the lyrics were last put up afresh because the app came back
     @ObservationIgnored var back = Date.distantPast
 }
@@ -36,7 +40,7 @@ extension View { func endless(_ a: Animation, _ move: @escaping (Bool) -> Void) 
     static func start() {
         let nc = NotificationCenter.default
         nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in away = true; Away.shared.on = true; watch() }
-        nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in away = false; Away.shared.on = false; if Away.shared.bare { Away.shared.bare = false } }
+        nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in away = false; Away.shared.on = false; if Away.shared.bare { Away.shared.restored = Date(); Away.shared.bare = false } }
     }
     /// The log says so when the app is busy out of sight. iOS closes an app that is at 80 % for 48 seconds, so well before that
     /// whatever is being drawn is taken down.

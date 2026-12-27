@@ -118,6 +118,9 @@ enum Tour {
                 case "next": player.nextSong()
                 case "back": player.previous()
                 case "full": player.showFull = true
+                case "nofull": player.showFull = false
+                case "eq": SongEq.shared.song = player.current
+                case "noeq": SongEq.shared.song = nil
                 case "mini", "nomini": NotificationCenter.default.post(name: .tourQueue, object: a.1 == "mini" ? 1 : 0)
                 case "drop": player.clearUpcoming()
                 default: if a.1.hasPrefix("seek=") { player.seek(to: Double(a.1.dropFirst(5)) ?? 0) }
