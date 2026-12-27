@@ -1114,7 +1114,7 @@ object PlayerModel {
         }
         val old = current?.id
         loopFade = null
-        p.join?.chop?.let { from -> App.main {
+        p.join?.takeIf { !it.caught }?.chop?.let { from -> App.main {
             fun at() = exo.currentPosition / 1000.0 + JoinedSound.START
             while (cur === p && !p.shown && at() < from) delay(((from - at()) * 1000).toLong().coerceIn(10, 250))
             if (cur === p && !p.shown && old != null) { loopFade = LoopFade(old, ((p.turnAt - at() - 0.2) * 1000).toInt().coerceIn(400, 1500)); while (cur === p) delay(500); loopFade = null }

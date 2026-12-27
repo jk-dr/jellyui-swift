@@ -1307,6 +1307,12 @@ def _(h, a, b):
         o = plan["outA"]; at = lambda t: plan["inB"] - plan["joinB"] + t
         plan["mapA"] = [[0, o], [1.5, o + 1.5]]
         plan["map"] = [[2, "B", at(6)], [2.8, "B", at(6.8)], [2.801, "B", at(6)], [4.4, "B", at(7.6)], [4.401, "B", at(6)], [5.999, "B", at(7.598)], [6, "B", at(6)]]
+    if kind == "throw":  # a snare thrown: the first song is caught at 4 s, its voice gone from 3 s on; the second plays, sung, from 5 s on
+        o = plan["outA"]
+        plan["mapA"] = [[0, o], [4, o + 4]]
+        plan["map"] = [[5, "B", plan["inB"] - plan["joinB"] + 5]]
+        plan["effect"], plan["effectLabel"] = "throw", "Snare throw"
+        plan["levels"] = [[0, 1, 0, 1, 0], [3, 1, 0, 1, 0], [3.1, 1, 0, 0, 0], [4.9, 0.6, 0, 0, 0], [5, 0, 1, 0, 1], [plan["joinB"], 0, 1, 0, 1]]
     small = path[:-5] + ".m4a"
     if os.path.isfile(small):
         plan["low"] = {"clipBytes": os.path.getsize(small)}
