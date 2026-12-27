@@ -28,7 +28,7 @@ final class SongTime {
     var isPlaying: Bool { on && player.isPlaying }
     var lead: Double? { player.lead(song) }
     /// (lines left behind keep their brightness: they are not dimmed as paused ones are)
-    var dimmed: Bool { on && !player.isPlaying }
+    var dimmed: Bool { on && !player.lit }
 }
 
 // MARK: - Clock: the current and scroll-target row, changed only at row boundaries
@@ -533,9 +533,11 @@ struct LyricsView: View {
     var unseen = false
     var topInset: CGFloat = 40
     var bottomInset: CGFloat = 200
-    /// where the sung line rests, down the column (0.4; higher while the small queue covers the lower part)
-    var anchor: CGFloat = 0.4
-    /// how long the lines take to a new resting place
+    /// where the sung line rests, down the column
+    private static let rest: CGFloat = 0.4
+    /// How much higher it stands while the small queue covers the lower part. The column is moved as a whole, with the queue, and not
+    /// scrolled: a scroll for the queue and one to the next line got in each other's way, and the lines jumped a second later.
+    var raised: CGFloat = 0
 
     @Environment(\.ink) private var ink
     @State private var clock = LyricsClock()
@@ -550,8 +552,8 @@ struct LyricsView: View {
     @State private var seekedAt = Date.distantPast // a seek (the bar let go, a line tapped, the lock screen) just landed
 
     // written out (not the memberwise one): the private state above would make that initializer private
-    init(lines: [LyricLine], player: PlayerModel, song: String? = nil, unseen: Bool = false, topInset: CGFloat = 40, bottomInset: CGFloat = 200, anchor: CGFloat = 0.4) {
-        self.anchor = anchor
+    init(lines: [LyricLine], player: PlayerModel, song: String? = nil, unseen: Bool = false, topInset: CGFloat = 40, bottomInset: CGFloat = 200, raised: CGFloat = 0) {
+        self.raised = raised
         self.lines = lines
         self.player = player
         _time = State(initialValue: SongTime(song, player))
@@ -603,7 +605,7 @@ struct LyricsView: View {
                                     if let lt = lines[i].t {
                                     let to = max(0, lt - 1)
                                     clock.hold(i, from: to)
-                                    if clock.sidx == i { browsing = false; withAnimation(.timingCurve(0.45, 0.05, 0.15, 1, duration: 0.4)) { proxy.scrollTo(i, anchor: UnitPoint(x: 0.5, y: anchor)) } }
+                                    if clock.sidx == i { browsing = false; withAnimation(.timingCurve(0.45, 0.05, 0.15, 1, duration: 0.4)) { proxy.scrollTo(i, anchor: UnitPoint(x: 0.5, y: Self.rest)) } }
                                     player.seek(to: to); hold = .distantPast; Task { try? await Task.sleep(for: .milliseconds(60)); start() } } }
                             )
                             .equatable()
@@ -624,6 +626,11 @@ struct LyricsView: View {
                 // the same margin both sides: a line scrolled to is centred, and uneven margins put its centre off the column's,
                 // which slid every line sideways a little at each line change
                 .padding(.horizontal, 18)
+                // (never further than it is scrolled: the first line stays whole at the top)
+                .visualEffect { [raised] c, g in
+                    let b = g.bounds(of: .scrollView) ?? .zero
+                    return c.offset(y: -min(raised * max(0, b.height - 90), max(0, b.minY)))
+                }
             }
             .simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { _ in hold = Date().addingTimeInterval(3); if !browsing { browsing = true } })
             .onChange(of: clock.sidx) { old, new in
@@ -633,21 +640,21 @@ struct LyricsView: View {
                 if browsing { browsing = false }
                 // a bar that repeats in a join: a line or two back, by a short glide
                 if new < old, new >= 0, old - new <= 4, time.mixing, Date().timeIntervalSince(seekedAt) > 1 {
-                    withAnimation(.timingCurve(0.45, 0.05, 0.15, 1, duration: 0.4)) { proxy.scrollTo(new, anchor: UnitPoint(x: 0.5, y: anchor)) }
+                    withAnimation(.timingCurve(0.45, 0.05, 0.15, 1, duration: 0.4)) { proxy.scrollTo(new, anchor: UnitPoint(x: 0.5, y: Self.rest)) }
                     return
                 }
                 if new < old {
                     var t = Transaction(); t.disablesAnimations = true
-                    withTransaction(t) { proxy.scrollTo(max(0, new), anchor: UnitPoint(x: 0.5, y: anchor)) }
+                    withTransaction(t) { proxy.scrollTo(max(0, new), anchor: UnitPoint(x: 0.5, y: Self.rest)) }
                     // a slide to the next line that was still running could win over it, and left the tapped line above its place: put
                     // there once more by a short slide of its own (which takes the running one over), and checked when both are over
                     Task {
                         try? await Task.sleep(for: .milliseconds(50))
                         guard clock.sidx == new, Date() > hold else { return }
-                        withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(max(0, new), anchor: UnitPoint(x: 0.5, y: anchor)) }
+                        withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(max(0, new), anchor: UnitPoint(x: 0.5, y: Self.rest)) }
                         try? await Task.sleep(for: .milliseconds(850))
                         guard clock.sidx == new, Date() > hold else { return }
-                        proxy.scrollTo(max(0, new), anchor: UnitPoint(x: 0.5, y: anchor))
+                        proxy.scrollTo(max(0, new), anchor: UnitPoint(x: 0.5, y: Self.rest))
                     }
                     return
                 }
@@ -658,11 +665,11 @@ struct LyricsView: View {
                 let opening = Date().timeIntervalSince(openedAt) < 0.8 && (!placed || old < 0 || new > old + 1)
                 if opening || new > old + 3 {
                     var t = Transaction(); t.disablesAnimations = true
-                    withTransaction(t) { proxy.scrollTo(new, anchor: UnitPoint(x: 0.5, y: anchor)) }
+                    withTransaction(t) { proxy.scrollTo(new, anchor: UnitPoint(x: 0.5, y: Self.rest)) }
                     return
                 }
                 withAnimation(.timingCurve(0.45, 0.05, 0.15, 1, duration: 0.8)) {
-                    proxy.scrollTo(new, anchor: UnitPoint(x: 0.5, y: anchor))
+                    proxy.scrollTo(new, anchor: UnitPoint(x: 0.5, y: Self.rest))
                 }
             }
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in slide.at(y, own: browsing) }
@@ -682,7 +689,7 @@ struct LyricsView: View {
                 @MainActor func place() {
                     guard synced, clock.sidx >= 0 else { return }
                     var t = Transaction(); t.disablesAnimations = true
-                    withTransaction(t) { proxy.scrollTo(clock.sidx, anchor: UnitPoint(x: 0.5, y: anchor)) }
+                    withTransaction(t) { proxy.scrollTo(clock.sidx, anchor: UnitPoint(x: 0.5, y: Self.rest)) }
                 }
                 // the lazy column has no layout yet on the first pass: place it, then place it again once it has, then show it
                 place()
@@ -700,11 +707,7 @@ struct LyricsView: View {
             .onChange(of: player.seeks) { _, _ in seekedAt = Date(); hold = .distantPast; start() }
             // the seek has only begun (the bar let go): the rows are set for the new place now, not when the audio gets there
             .onChange(of: player.seekStarts) { _, _ in seekedAt = Date(); hold = .distantPast; start() }
-            // the small queue opened or closed: the sung line glides to its new resting place, with the queue's own curve
-            .onChange(of: anchor) { _, a in
-                guard synced, clock.sidx >= 0 else { return }
-                withAnimation(.timingCurve(0.5, 0, 0.2, 1, duration: 0.27)) { proxy.scrollTo(clock.sidx, anchor: UnitPoint(x: 0.5, y: a)) }
-            } // a seek (bar, lock screen, a line) re-syncs the lines at once
+            // a seek (bar, lock screen, a line) re-syncs the lines at once
             // a seek (a row tap or the bar) while paused: the paused sung row is redrawn, as it is not on a timeline
             // only this tiny view reads the position (it changes twice a second): the column itself is not redrawn for it
             .background { if !playing { SeekWatch(player: player) { seekTick += 1 } } }
@@ -717,18 +720,18 @@ struct LyricsView: View {
     /// The rows are laid out as they are needed, so a jump far down goes by a guess of the heights in between, and now and then
     /// the lines came to lie somewhere else than at the sung one. So they are sent there once more when they are at rest: nothing
     /// moves if they lay right.
-    private func again(_ proxy: ScrollViewProxy) async {
+    private func again(_ proxy: ScrollViewProxy, gently: Bool = false) async {
         guard !browsing, Date() > hold, clock.sidx >= 0, lines.contains(where: { $0.t != nil }), Date().timeIntervalSince(spot.glide) > 0.85 else { return }
         let was = spot.y, i = clock.sidx
-        var t = Transaction(); t.disablesAnimations = true
-        withTransaction(t) { proxy.scrollTo(i, anchor: UnitPoint(x: 0.5, y: anchor)) }
-        try? await Task.sleep(for: .milliseconds(60))
+        var t = Transaction(animation: gently ? .easeInOut(duration: 0.3) : nil); t.disablesAnimations = !gently
+        withTransaction(t) { proxy.scrollTo(i, anchor: UnitPoint(x: 0.5, y: Self.rest)) }
+        try? await Task.sleep(for: .milliseconds(gently ? 340 : 60))
         if let was, let y = spot.y, clock.sidx == i, abs(y - was) > 4 { DebugLog.log("lyrics", "line \(i) lay \(Int(y - was)) off its place") }
     }
     private func check(_ proxy: ScrollViewProxy, _ i: Int) {
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(950))
-            if clock.sidx == i { await again(proxy) }
+            if clock.sidx == i { await again(proxy, gently: true) }
         }
     }
     /// The same for the first moments on the screen, over and over.

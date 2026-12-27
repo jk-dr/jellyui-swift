@@ -33,6 +33,9 @@ final class FrameMonitor: NSObject {
         link = l
     }
 
+    /// watched only while it matters (two songs running into one another on the full screen)
+    func stop() { link?.invalidate(); link = nil; last = 0; windowStart = 0; frames = 0; slow = 0; worst = 0 }
+
     @objc private func tick(_ l: CADisplayLink) {
         let t = l.timestamp
         if last > 0 {

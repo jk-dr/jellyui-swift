@@ -17,6 +17,8 @@ struct MixPlan: Decodable {
     var mapA: [[Double]]?
     /// a small copy of the clip for mobile data
     var low: Low?
+    /// and one that sounds the same as the full one, for Wi-Fi
+    var high: Low?
     /// the first song's bar that goes round: [clip from, clip to, song from, song to]
     var loop: [Double]?
     /// how much of what is heard comes from each song: [clip second, first, second, first voice, second voice], 0 to 1
@@ -37,7 +39,7 @@ struct MixJoin {
     let map: [MixPlan.Point]
     /// (the first song may run faster or slower, or repeat its last bar: its place then jumps back)
     let mapA: [(clip: Double, at: Double)]
-    let small: Bool
+    let small: Bool, high: Bool
     /// a bar of the first song goes round from this second of the clip on, until `switchAt`
     let loop: (clip: Double, from: Double, to: Double)?
     let sizeA: Int64, sizeB: Int64
@@ -76,20 +78,21 @@ struct MixJoin {
         }
     }
     /// How the screen goes over from the first song to the second, all of it together: lyrics, name, cover and background. By how much is
-    /// heard of each while both are sung; it stays with the first while only that one is sung (a pause of up to three seconds is part of
-    /// it), and goes to the second when the first is done, or it is only chopped up. It never turns back, takes at least `over`
-    /// seconds (a scratch is over sooner), and is complete when the join is. `a`, `b`: when each is sung (`a` empty: not known).
+    /// heard of each while both are sung. Until the second one is sung, or it is the one mostly heard, it stays with the first, also once
+    /// that has nothing more to sing or is caught for a moment (a snare thrown); only a long chopping goes on to the second, whose words
+    /// then wait to be sung. It never turns back, takes at least `over` seconds (a scratch is over sooner), and is complete by `shownTo`. `a`, `b`: when each is sung (`a` empty: not known).
     func course(_ a: [ClosedRange<Double>], _ b: [ClosedRange<Double>], over: Double = 2.5) -> MixCourse {
-        let from = min(heard.from, chop ?? .infinity), to = max(heard.to, from + 0.1), step = 0.05, n = Int(((to - from) / step).rounded(.up))
-        let w = max(1, Int(min(quick && chop == nil ? 0.6 : over, (to - from) / 2) / step)), ahead = Int(3 / step)
+        let from = min(heard.from, chop ?? .infinity), to = max(shownTo, from + 0.1), step = 0.05, n = Int(((to - from) / step).rounded(.up))
+        let w = max(1, Int(min(swift ? 0.6 : over, (to - from) / 2) / step)), ahead = Int(3 / step)
         let ts = (0...n).map { from + Double($0) * step }
         let ones = ts.map { glow(a, second: false, $0) }, twos = ts.map { glow(b, second: true, $0) }
         var far = 0.0
         let raw = ts.indices.map { i -> Double in
             let k = Self.eased(slowShare(ts[i]))
             if i >= n - w { far = 1 }
-            else if let c = chop, ts[i] >= c { far = 1 }
+            else if let c = chop, ts[i] >= c { if !caught || ts[i] >= starts { far = 1 } }
             else if a.isEmpty { far = max(far, k) }
+            else if twos[i] == 0, share(ts[i]) < 0.5 { }
             else {
                 let one = ones[i...min(n, i + ahead)].max() ?? 0, two = twos[i], x = (1 - k) * one, y = k * two + 1 - max(one, two)
                 far = max(far, x + y > 0 ? y / (x + y) : 1)
@@ -99,6 +102,11 @@ struct MixJoin {
         var sum = 0.0
         return MixCourse(from: from, step: step, v: raw.indices.map { i in if i > 0 { sum += raw[i] - (i > w ? raw[i - w] : 0) }; return min(1, max(0, sum / Double(w))) })
     }
+    /// the first song is cut up only for a moment before the second one plays
+    var caught: Bool { chop.map { starts > $0 + 0.02 && starts - $0 <= 4 } ?? false }
+    private var swift: Bool { caught || quick && (chop.map { starts <= $0 + 0.02 } ?? true) }
+    /// until then both songs are on the screen
+    var shownTo: Double { min(joinB, max(heard.to, starts) + (swift ? 0.7 : 0)) }
     /// The same, around the moment the second song becomes the current one.
     var atSwitch: MixCourse {
         let half = max(0.05, min(quick ? 0.3 : 1, switchAt - heard.from, heard.to - switchAt))
@@ -128,7 +136,7 @@ struct MixJoin {
         effect = p.effect; effectLabel = p.effectLabel.flatMap { $0.isEmpty ? nil : $0 }
         map = (p.map ?? []).filter { $0.second && $0.clip < joinB }.sorted { $0.clip < $1.clip } + [.init(clip: joinB, second: true, at: inB)]
         mapA = (p.mapA ?? []).filter { $0.count == 2 && $0[0] >= 0 }.map { (clip: $0[0], at: $0[1]) }.sorted { $0.clip < $1.clip }
-        small = p.low != nil
+        small = p.low != nil; high = p.high != nil
         shares = (p.levels ?? []).filter { $0.count >= 3 && $0.allSatisfy { $0 >= 0 } && $0[1] + $0[2] > 0.02 }.map { l in
             let all = l[2] / (l[1] + l[2])
             return (clip: l[0], all: all, voices: l.count >= 5 ? (l[3], l[4]) : (l[1], l[2]))
@@ -148,7 +156,7 @@ struct MixJoin {
         key = j.key; clip = j.clip; clipLen = j.clipLen; joinB = j.joinB; switchAt = j.switchAt; sizeA = j.sizeA; sizeB = j.sizeB; effect = j.effect; effectLabel = j.effectLabel
         outA = j.outA + a; inB = j.inB + b
         map = j.map.map { .init(clip: $0.clip, second: true, at: $0.at + b) }
-        mapA = j.mapA.map { (clip: $0.clip, at: $0.at + a) }; small = j.small
+        mapA = j.mapA.map { (clip: $0.clip, at: $0.at + a) }; small = j.small; high = j.high
         loop = j.loop.map { ($0.clip, $0.from + a, $0.to + a) }; shares = j.shares; heard = j.heard; span = j.span; chop = j.chop; starts = j.starts
     }
 
@@ -228,29 +236,44 @@ enum Mixes {
         catch { if !(error is CancellationError) { DebugLog.log("mix", "no answer: \(error)") }; return nil }
     }
 
-    /// The clip on the phone. A key never changes what it stands for, so a clip is fetched once.
-    static func file(_ j: MixJoin, wifiOnly: Bool) async -> URL? {
-        let fm = FileManager.default, full = dir.appendingPathComponent(j.key + ".flac"), little = dir.appendingPathComponent(j.key + ".m4a")
-        // on mobile data the small copy (a tenth of the size), unless the full one is here already
-        let small = j.small && !SongCache.shared.wifiNow
-        for f in small ? [full, little] : [full] where fm.fileExists(atPath: f.path) { try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: f.path); return f }
-        let f = small ? little : full
-        guard let u = Api.url(j.clip, small ? ["q": "low"] : [:]) else { return nil }
-        var r = URLRequest(url: u)
-        r.setValue(await Session.shared.authHeader(), forHTTPHeaderField: "Authorization")
-        if wifiOnly, !small { r.allowsCellularAccess = false; r.allowsExpensiveNetworkAccess = false }
-        guard let (tmp, resp) = try? await Api.session.download(for: r), (resp as? HTTPURLResponse)?.statusCode == 200, !Task.isCancelled else { return nil }
-        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        try? fm.moveItem(at: tmp, to: f)
-        prune()
-        return fm.fileExists(atPath: f.path) ? f : nil
+    /// How many finished joins the server keeps for everybody (the phone keeps the last `here` itself). nil: an older server.
+    struct Keep: Decodable { var keep: Int?; var stored: Int; var min: Int; var max: Int; var canSet: Bool }
+    static let here = 5
+    static func kept() async -> Keep? { try? JSONDecoder().decode(Keep.self, from: try await Api.request("/Monarth/Mix/Keep", quiet: true, live: true, keep: false)) }
+    static func keep(_ n: Int?) async throws -> Keep {
+        try JSONDecoder().decode(Keep.self, from: try await Api.request("/Monarth/Mix/Keep", method: "POST", body: ["keep": n.map { $0 as Any } ?? NSNull()]))
     }
 
-    /// the last 100 are kept
+    /// The clip on the phone. A key never changes what it stands for, so a clip is fetched once.
+    /// Three sizes of it: as good as the songs' own files, "high" (a third of that, on Wi-Fi) and "low" (a tenth, on mobile data).
+    /// One that is here already is taken before a smaller one is fetched.
+    static func file(_ j: MixJoin, wifiOnly: Bool) async -> URL? {
+        let fm = FileManager.default
+        func at(_ q: String?) -> URL { dir.appendingPathComponent(j.key + (q == nil ? ".flac" : q == "low" ? ".m4a" : "-high.m4a")) }
+        let small = j.small && !SongCache.shared.wifiNow
+        for f in [at(nil), at("high")] + (small ? [at("low")] : []) where fm.fileExists(atPath: f.path) { try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: f.path); return f }
+        let sizes: [String?] = small ? ["low"] : j.high ? ["high", nil] : [nil]
+        for q in sizes {
+            guard let u = Api.url(j.clip, q.map { ["q": $0] } ?? [:]) else { return nil }
+            var r = URLRequest(url: u)
+            r.setValue(await Session.shared.authHeader(), forHTTPHeaderField: "Authorization")
+            if wifiOnly, !small { r.allowsCellularAccess = false; r.allowsExpensiveNetworkAccess = false }
+            guard let (tmp, resp) = try? await Api.session.download(for: r), !Task.isCancelled else { return nil }
+            // (a size the server hasn't made after all: the full one)
+            guard let code = (resp as? HTTPURLResponse)?.statusCode, code == 200 else { if q == "high" { continue }; return nil }
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? fm.moveItem(at: tmp, to: at(q))
+            prune()
+            return fm.fileExists(atPath: at(q).path) ? at(q) : nil
+        }
+        return nil
+    }
+
+    /// the last 5 are kept (the server keeps the others)
     private static func prune() {
         let fm = FileManager.default
         let all = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        let old = all.map { ($0, (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast) }.sorted { $0.1 > $1.1 }.dropFirst(100)
+        let old = all.map { ($0, (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast) }.sorted { $0.1 > $1.1 }.dropFirst(here)
         for (u, _) in old { try? fm.removeItem(at: u) }
     }
 
