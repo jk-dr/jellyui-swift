@@ -42,7 +42,8 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
      *  place then jumps back) */ private val mapA: List<Pair<Double, Double>> = emptyList(),
     /** there is a small copy of the clip, for mobile data */ val small: Boolean = false,
     /** a bar of the first song that goes round until `switchAt` */ val loop: Loop? = null,
-    /** how much of what is heard comes from each song, and from each voice: [clip second, first, second, first voice, second voice], 0 to 1 */ levels: List<List<Double>> = emptyList()) {
+    /** how much of what is heard comes from each song, and from each voice: [clip second, first, second, first voice, second voice], 0 to 1 */ levels: List<List<Double>> = emptyList(),
+    /** what the server did to run them into one another: an id for the log, and words to show as they are (missing in older clips) */ val effect: String? = null, val effectLabel: String? = null) {
     /** from this second of the clip on; the bar in the song's seconds */
     class Loop(val clip: Double, val from: Double, val to: Double)
     /** clip seconds to the second song's seconds */
@@ -194,7 +195,7 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
             }.sortedBy { it.first }
             val loop = (o["loop"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.doubleOrNull }?.takeIf { it.size == 4 && it[1] > it[0] && it[3] > it[2] }?.let { Loop(it[0], it[2], it[3]) }
             val levels = (o["levels"] as? JsonArray).orEmpty().mapNotNull { p -> (p as? JsonArray)?.map { (it as? JsonPrimitive)?.doubleOrNull ?: return@mapNotNull null } }
-            return MixJoin(key, clip, rate, len, outA, joinB, inB, sw, points, a, b, mapA, o["low"] is JsonObject, loop, levels) to 0.0
+            return MixJoin(key, clip, rate, len, outA, joinB, inB, sw, points, a, b, mapA, o["low"] is JsonObject, loop, levels, s("effect"), s("effectLabel")?.takeIf { it.isNotEmpty() }) to 0.0
         }
     }
 }

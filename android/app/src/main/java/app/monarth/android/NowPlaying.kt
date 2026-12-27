@@ -919,6 +919,7 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier) {
             Row(Modifier.offset(y = (-25).dp).graphicsLayer { alpha = mix.value }.background(ink().color(0.16), CircleShape).padding(start = 11.dp, end = 11.dp, top = 5.dp, bottom = 5.dp).shimmer({ mix.value }, { light.value }), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
                 Sym(Ic.mix, 16, ink().color())
                 Txt("Mixing", q(13, ink().color()).copy(letterSpacing = 1.6.sp), Modifier.heavy(0.9f))
+                PlayerModel.mixEffect?.let { e -> Txt(e, q(13, ink().color()), Modifier.heavy(0.4f)) }
             }
         }
         Box(Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 6.dp)

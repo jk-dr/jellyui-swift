@@ -26,6 +26,9 @@ class CrossfadeTest {
         assertEquals(40.01, j.second(41.538), 1e-9)
         assertEquals(0.0, j.second(0.0), 1e-9)
         assertEquals(5120344L, j.sizeA)
+        assertEquals(null, j.effectLabel) // (made before the server gave them names)
+        val named = MixJoin.read(ready.dropLast(1) + ""","effect":"swap","effectLabel":"Bass swap 64"}""").first!!
+        assertEquals("swap", named.effect); assertEquals("Bass swap 64", named.effectLabel)
     }
     @Test fun `the first song repeats its last bar`() {
         val j = MixJoin.read(ready.dropLast(1) + ""","mapA":[[0,115.63],[2,117.63],[2.001,115.63],[4,117.629],[4.001,115.63]],"low":{"clipBytes":690000}}""").first!!

@@ -1278,6 +1278,8 @@ def _(h, a, b):
         o = plan["outA"]
         plan["loop"] = [0.5, 5.2, o - 8, o + 4]
         plan["mapA"] = [[0, o], [0.5, o + 0.5], [0.501, o - 8], [5.2, o - 3.3]]
+    if kind != "first":  # ("first" is a clip from before they had names)
+        plan["effect"], plan["effectLabel"] = {"chops": ("chop", "Fader chop"), "scratch": ("cut", "Clean cut")}.get(kind, ("swap", "Bass swap 64"))
     if kind == "chops":  # the first song's words stop early, and the second one comes in cut up: it plays through only from 6 s on
         o = plan["outA"]; at = lambda t: plan["inB"] - plan["joinB"] + t
         plan["mapA"] = [[0, o], [1.5, o + 1.5]]
