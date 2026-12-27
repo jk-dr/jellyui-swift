@@ -74,6 +74,8 @@ final class PlayerModel {
     struct LoopFade: Equatable { let song: String, over: Double }
     private(set) var loopFade: LoopFade?
     @ObservationIgnored private var blends: Blend?
+    /// what the server calls the way the songs run into one another: beside "Mixing"
+    private(set) var mixEffect: String?
     /// how the screen goes over in the join under way (nil: when its songs are sung isn't known)
     @ObservationIgnored private(set) var course: (key: String, way: MixCourse)?
     /// The full screen says how it goes over. The second song becomes the current one half way: the bar, the times and the lock screen
@@ -1113,6 +1115,8 @@ final class PlayerModel {
         player = m.player
         riding = m
         blends = Blend(key: m.join.key, a: a, b: m.b, join: m.join)
+        mixEffect = m.join.effectLabel
+        if let e = m.join.effect { DebugLog.log("mix", "effect: \(e)") }
         for t in [m.join.heard.from, m.join.heard.to, m.join.span.from, m.join.span.to, m.join.starts] + (m.join.chop.map { [$0] } ?? []) where t > m.item.currentTime().seconds {
             m.marks.append(m.player.addBoundaryTimeObserver(forTimes: [NSValue(time: Mix.t(t + 0.01))], queue: .main) { [weak self] in MainActor.assumeIsolated { self?.mixSpan() } })
         }

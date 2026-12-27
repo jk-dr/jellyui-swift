@@ -21,6 +21,8 @@ struct MixPlan: Decodable {
     var loop: [Double]?
     /// how much of what is heard comes from each song: [clip second, first, second, first voice, second voice], 0 to 1
     var levels: [[Double]]?
+    /// what the server did to run them into one another: an id for the log, and words to show as they are (missing in older clips)
+    var effect: String?, effectLabel: String?
     struct Low: Decodable { var clipBytes: Int64? }
     var sizeA: Int64?, sizeB: Int64?
 }
@@ -39,6 +41,7 @@ struct MixJoin {
     /// a bar of the first song goes round from this second of the clip on, until `switchAt`
     let loop: (clip: Double, from: Double, to: Double)?
     let sizeA: Int64, sizeB: Int64
+    let effect: String?, effectLabel: String?
     /// from this second of the clip on the first song isn't sung on: a bar of it goes round, it is chopped up, or its time has stopped
     let chop: Double?
     /// from this second of the clip on the second song plays through (before it: nothing of it, or only cuts)
@@ -122,6 +125,7 @@ struct MixJoin {
               let len = p.clipLen, let outA = p.outA, let joinB = p.joinB, let inB = p.inB, let sw = p.switchAt, let a = p.sizeA, let b = p.sizeB,
               outA > 1, inB >= 0, sw >= 1, sw <= joinB, joinB >= 1.5, len >= joinB + 0.5, len < 120 else { return nil }
         self.key = key; self.clip = clip; clipLen = len; self.outA = outA; self.joinB = joinB; self.inB = inB; switchAt = sw; sizeA = a; sizeB = b
+        effect = p.effect; effectLabel = p.effectLabel.flatMap { $0.isEmpty ? nil : $0 }
         map = (p.map ?? []).filter { $0.second && $0.clip < joinB }.sorted { $0.clip < $1.clip } + [.init(clip: joinB, second: true, at: inB)]
         mapA = (p.mapA ?? []).filter { $0.count == 2 && $0[0] >= 0 }.map { (clip: $0[0], at: $0[1]) }.sorted { $0.clip < $1.clip }
         small = p.low != nil
@@ -141,7 +145,7 @@ struct MixJoin {
 
     /// the same join for copies of the songs that run `a` and `b` seconds later than the server's
     init(_ j: MixJoin, a: Double, b: Double) {
-        key = j.key; clip = j.clip; clipLen = j.clipLen; joinB = j.joinB; switchAt = j.switchAt; sizeA = j.sizeA; sizeB = j.sizeB
+        key = j.key; clip = j.clip; clipLen = j.clipLen; joinB = j.joinB; switchAt = j.switchAt; sizeA = j.sizeA; sizeB = j.sizeB; effect = j.effect; effectLabel = j.effectLabel
         outA = j.outA + a; inB = j.inB + b
         map = j.map.map { .init(clip: $0.clip, second: true, at: $0.at + b) }
         mapA = j.mapA.map { (clip: $0.clip, at: $0.at + a) }; small = j.small

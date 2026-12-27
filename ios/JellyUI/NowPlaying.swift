@@ -1361,6 +1361,7 @@ struct PlayBar: View {
                         HStack(spacing: 6) {
                             Sym("mix", 14)
                             Text("Mixing").font(.q(13)).tracking(1.6).padding(.trailing, -1.6).heavy(0.9)
+                            if let e = pm.mixEffect { Text(e).font(.q(13)).heavy(0.4).lineLimit(1).padding(.leading, 2) }
                         }.foregroundStyle(ink.color()).shimmer(pm.mixing)
                             .padding(.horizontal, 12).padding(.vertical, 5).background(ink.color(0.16), in: Capsule())
                             .opacity(pm.mixing ? 1 : 0).animation(.easeInOut(duration: 0.6), value: pm.mixing)
