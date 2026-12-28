@@ -14,8 +14,13 @@ full 5 4 9 3
 key MEDIA_PAUSE; sleep 1 # (the screen can only be read while the words stand still)
 room '{"start":[8,3,10],"may":"control"}'
 tap $SHARE; sleep 2; shot menu
-tap_text "Join Invitation"; sleep 3; shot join
-see "Manual Code"; sleep 2; adb shell input text 1111; sleep 3; shot wrong
+# the camera first (nothing to read before it here), then the boxes
+adb shell pm grant "$PKG" android.permission.CAMERA
+tap_text "Join Invitation"; sleep 4; shot join
+see "Camera. Point it"
+for _ in $(seq 10); do adb logcat -d | grep -q "the camera is on" && break; sleep 1; done
+adb logcat -d | grep -q "the camera is on" || fail "the camera does not start"
+shot camera; tap_text "Manual Code"; sleep 2; see "Scan QR Code"; sleep 1; adb shell input text 1111; sleep 3; shot wrong
 see "That code doesn" 15
 adb shell input text 0427; sleep 6; shot joined
 notes | grep -q "in, as a guest, 3 songs" || fail "the code does not join"

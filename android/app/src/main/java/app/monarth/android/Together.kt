@@ -127,7 +127,9 @@ object Together {
     }
     fun typing() { joinJob?.cancel(); stage = Stage.Typing; failed = null }
     /** Typed: straight in. */
-    fun join(c: String) { code = mapOf("code" to c); stage = Stage.Looking; failed = null; enter("") }
+    fun join(c: String) = joinWith(mapOf("code" to c))
+    /** Scanned: the same. */
+    fun joinWith(c: Map<String, Any?>) { code = c; stage = Stage.Looking; failed = null; enter("") }
     fun join() { val s = stage as? Stage.Found ?: return; stage = Stage.Waiting(s.name); failed = null; enter(s.name) }
     /** the person's other device plays: this one joins it */
     fun joinOther() { code = emptyMap(); stage = Stage.Waiting(""); failed = null; enter("") }
@@ -707,6 +709,11 @@ object Together {
 fun JoinSheet() {
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true); val scope = rememberCoroutineScope()
     var code by remember { mutableStateOf("") }
+    val context = androidx.compose.ui.platform.LocalContext.current; val camera = remember { Scan.camera(context) }
+    // (the boxes for the code, in place of the camera)
+    var manual by remember { mutableStateOf(camera == null) }
+    // (what was last read: a picture held before the camera is read many times a second)
+    var seen by remember { mutableStateOf<Pair<Map<String, Any?>, Long>?>(null) }
     LaunchedEffect(Unit) { Together.askDigits() }
     LaunchedEffect(Together.failed) { if (Together.failed != null) code = "" }
     ModalBottomSheet({ Together.open = false }, sheetState = state, containerColor = hex(0x121214), shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
@@ -719,11 +726,18 @@ fun JoinSheet() {
                 is Together.Stage.Found -> { Who(if (s.own) "Your other device" else s.name, "Listen together"); Wide("Join", Color.Black, Color.White) { Together.join() } }
                 is Together.Stage.Waiting -> { Who(s.name.ifEmpty { "Your other device" }, "Connecting"); Wide("Cancel", Danger, SurfaceHi) { Together.cancel(); code = "" } }
                 else -> {
-                    Txt("Manual Code", q(16, MidText), Modifier.padding(start = 16.dp).offset(y = 4.dp))
-                    Tiles(code, s is Together.Stage.Looking) { c ->
+                    if (camera == null) Txt("Manual Code", q(16, MidText), Modifier.padding(start = 16.dp).offset(y = 4.dp))
+                    if (camera != null && !manual) {
+                        Finder(camera, s is Together.Stage.Typing) { t ->
+                            val c = Scan.invitation(t); val now = SystemClock.elapsedRealtime()
+                            if (c != null && seen.let { it == null || it.first != c || now - it.second > 4000 }) { seen = c to now; DebugLog.log("scan", "an invitation"); Together.joinWith(c) }
+                        }
+                        Wide("Manual Code", Color.White, SurfaceHi) { Together.typing(); manual = true }
+                    } else Tiles(code, s is Together.Stage.Looking) { c ->
                         val t = Together.clean(c, Together.digits)
                         if (t != code) { code = t; if (t.length == Together.digits || Together.digits == 0 && t.length == 6) Together.join(t) else if (t.isNotEmpty()) Together.typing() }
                     }
+                    if (camera != null && manual) Wide("Scan QR Code", Color.White, SurfaceHi) { manual = false; code = ""; Together.typing() }
                     if (Together.other != null) { Wide("Join Your Other Device", Color.Black, Color.White) { Together.joinOther() } }
                 }
             }
@@ -734,7 +748,7 @@ fun JoinSheet() {
 @Composable
 private fun Tiles(code: String, busy: Boolean, typed: (String) -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    // (there is nothing else to do here: the keyboard comes with the page)
+    // (there is nothing else to do here: the keyboard comes with the boxes)
     val here = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(Unit) { delay(350); runCatching { here.requestFocus() } }
     BasicTextField(code, typed, Modifier.fillMaxWidth().focusRequester(here).onFocusChanged { focused = it.isFocused }.semantics { contentDescription = "Manual Code" }, singleLine = true,

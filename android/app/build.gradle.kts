@@ -64,5 +64,6 @@ dependencies {
     implementation(libs.media3.ui); implementation(libs.media3.cast); implementation(libs.media3.okhttp)
     implementation(libs.serialization); implementation(libs.coroutines); implementation(libs.okhttp)
     implementation(libs.coil); implementation(libs.coil.okhttp); implementation(libs.coil.svg); implementation(libs.haze); implementation(libs.haze.glass); implementation(libs.haze.blur)
+    implementation(libs.zxing) // (reads QR codes; the camera is Android's own)
     testImplementation(libs.junit)
 }
