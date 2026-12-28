@@ -132,7 +132,7 @@ object Invite {
         /** (only a picture from the person's own server is loaded) */
         val picture: String? get() = cover?.takeIf { it.startsWith("/") && !it.startsWith("//") }?.let { Session.server + it }
     }
-    @Serializable data class Live(val url: String, val code: String, val codeEnds: String, val ends: String, val rotate: Int, val askGuests: Boolean, val askSongs: Boolean,
+    @Serializable data class Live(/** its own name, the same however often the code changes; an older server has none */ val id: String? = null, val url: String, val code: String, val codeEnds: String, val ends: String, val rotate: Int, val askGuests: Boolean, val askSongs: Boolean,
                                   val guests: List<Guest> = emptyList(), val requests: List<Ask> = emptyList(), /** new guests are kept out until then: too many wrong codes */ val paused: String? = null,
                                   /** the link was made on this device: the songs come here, and to no other of the account's */ val here: Boolean = false, /** the server's clock */ val now: String? = null,
                                   /** which songs need the host's OK: "none", "external" or "all". An older server only knows askSongs */ val approval: String? = null,
@@ -391,7 +391,7 @@ object Invite {
     private suspend fun send(path: String, method: String, body: Map<String, Any?>? = null) {
         failed = null; turn++
         try {
-            val d = Api.request("/Monarth/Invite$path", method = method, body = body, quiet = true, keep = false)
+            val d = Api.request("/Monarth/Invite$path", if (path.isEmpty() && method == "POST") emptyMap() else mapOf("id" to live?.id), method = method, body = body, quiet = true, keep = false)
             turn++
             // (a guest let in or removed: more changes than that guest, the code too)
             if (path.isEmpty() && method != "DELETE") take(decode<Answer>(d).live) else look()
@@ -400,6 +400,7 @@ object Invite {
     private fun why(e: Exception): String = when ((e as? ApiError)?.message) {
         "no_address" -> "Connect with the server's public address first. Guests can't reach the one you use at home."
         "already_refused", "already_accepted" -> "That was already answered on another device."
+        "changed" -> "That invitation has ended."
         "other_device" -> "Your other device already has an invitation."
         "sign_in" -> "Sign in again first."
         else -> if ((e as? ApiError)?.status == 429) "Too many tries. Wait a moment, then try again." else AGAIN

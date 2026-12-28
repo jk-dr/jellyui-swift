@@ -1481,7 +1481,7 @@ def entry(o, by="admin"):
 class Room:
     def __init__(self, owner):
         self.id, self.rev, self.qrev, self.queue, self.owner, self.inside, self.may, self.line = "room1", 1, 1, [], owner, False, "control", None
-        self.away, self.mix, self.other = False, None, True  # other: what the pretended device says to a mix (None: nothing)
+        self.lead, self.away, self.mix, self.other = "d1", False, None, True  # other: what the pretended device says to a mix (None: nothing)
 
     def at(self):
         """the song and place by now, as the devices work it out too"""
@@ -1553,13 +1553,13 @@ class Room:
     def tell(self, queue=False):
         self.rev += 1
         self.qrev += queue
-        S.push({"type": "together", "room": self.id, "rev": self.rev, "queueRev": self.qrev, "now": ms(), "timeline": self.now()})
+        S.push({"type": "together", "room": self.id, "rev": self.rev, "queueRev": self.qrev, "now": ms(), "timeline": self.now(), "lead": self.lead})
 
     def now(self):
         return self.line and dict(self.line, **({"mix": dict(self.mix)} if self.mix else {}))
 
     def shown(self):
-        d = [{"id": "d1", "name": "admin", "device": None, "you": self.owner, "owner": True, "fill": True}, {"id": "d2", "name": "kid", "device": None, "you": not self.owner, "owner": False, "fill": False}]
+        d = [{"id": "d1", "name": "admin", "device": None, "you": self.owner, "owner": True, "fill": True, "lead": self.lead == "d1"}, {"id": "d2", "name": "kid", "device": None, "you": not self.owner, "owner": False, "fill": False, "lead": self.lead == "d2"}]
         r = {"id": self.id, "rev": self.rev, "queueRev": self.qrev, "owner": self.owner, "name": "admin", "in": self.inside, "devices": d}
         if self.inside:
             r.update(may="control" if self.owner else self.may, timeline=self.now(), queue=self.queue)
@@ -1646,7 +1646,7 @@ def _(h):
 def _(h):
     if not S.room or not S.room.inside:
         bad(404, "no_room")
-    if not S.room.owner and S.room.may == "none":
+    if not S.room.owner and S.room.may == "none" and S.room.lead != "d2":
         bad(403, "no_playback")
     S.room.do(h.json({}))
     answer(h)
@@ -1673,7 +1673,7 @@ def _(h):
     r = S.room
     if not r or not r.inside:
         bad(404, "no_room")
-    if not r.owner:
+    if r.lead != ("d1" if r.owner else "d2"):
         bad(403, "not_yours")
     if h.command == "DELETE":
         if r.mix and r.mix["out"] - r.at()[1] > 4000:
@@ -1737,6 +1737,9 @@ def room(o):
         r.may, S.code = o.get("may", "control"), o.get("code", "0427" if S.sw["digits"] else "8HFVCG")
         r.queue = [entry({"key": "p%d" % i, "itemId": "50%030d" % n}) for i, n in enumerate(o["start"])]
         r.set("p0", o.get("position", 0), True, 600)
+    elif "lead" in o:  # the host role goes to d1 (whose invitation it is) or d2
+        r.lead = o["lead"]
+        r.tell()
     elif "mixother" in o:
         r.other = o["mixother"]
     elif o.get("offer"):  # the pretended host offers a mix of what plays with what is next

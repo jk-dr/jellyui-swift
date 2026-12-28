@@ -50,4 +50,7 @@ adb shell am start -a android.intent.action.VIEW -d "'monarth://join?secret=s3cr
 tap_text "Join"; sleep 6
 key MEDIA_NEXT; sleep 1; shot locked
 sleep 2; song "Late Words" || fail "a guest without permission skipped"
+# the host's phone is lost: this one stands in for it, and may skip until it is back
+room '{"lead":"d2"}'; sleep 2; key MEDIA_NEXT; song "Two Voices" || fail "the one who stands in for the host can't skip"
+room '{"lead":"d1"}'; sleep 2; key MEDIA_NEXT; sleep 3; shot back; song "Two Voices" || fail "it may still skip with the host back"
 assert_no_crash

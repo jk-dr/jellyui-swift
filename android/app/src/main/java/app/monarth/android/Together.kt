@@ -241,7 +241,7 @@ object Together {
         } catch (e: CancellationException) { throw e } catch (e: Exception) { if ((e as? ApiError)?.status in listOf(404, 410)) look() }
     }
 
-    @Serializable private data class Told(val room: String? = null, val rev: Int? = null, val queueRev: Int? = null, val timeline: Line? = null, val want: Boolean? = null, val ended: Boolean? = null, val left: String? = null)
+    @Serializable private data class Told(val room: String? = null, val rev: Int? = null, val queueRev: Int? = null, val timeline: Line? = null, val want: Boolean? = null, val ended: Boolean? = null, val left: String? = null, val lead: String? = null)
     /** The server's live message. */
     fun told(text: String) {
         val m = runCatching { decode<Told>(text.toByteArray()) }.getOrNull() ?: return
@@ -255,8 +255,19 @@ object Together {
             return
         }
         if (m.rev != null) { if (m.rev < r.rev) return; room = r.copy(rev = m.rev) }
+        m.lead?.let { led(it) }
         if (m.queueRev != null && m.queueRev != r.queueRev) App.main { look() } // (its queue first: the song may not be in this one)
         else if (m.left == null) set(m.timeline)
+    }
+
+    /** Who the host is changed: its phone lost its connection, and another stands in until it is back. */
+    private fun led(by: String) {
+        val r = room ?: return; val d = r.devices ?: return
+        if (d.firstOrNull { it.lead == true }?.id == by) return
+        if (d.none { it.id == by }) { App.main { look() }; return } // (somebody who came in just now)
+        room = r.copy(devices = d.map { it.copy(lead = it.id == by) })
+        DebugLog.log("together", if (host) "this device is the host" else "another device is the host")
+        PlayerModel.needPrep()
     }
 
     // MARK: the queue
@@ -417,7 +428,7 @@ object Together {
     fun press(what: String, more: Map<String, Any?> = emptyMap()): Boolean {
         if (!on || applying) return false
         if (locked) { no(); return true }
-        if ((what == "seek" || "position" in more) && may) hold = ServerClock.host() + 1500
+        if ((what == "seek" || "position" in more) && (may || host)) hold = ServerClock.host() + 1500
         val before = doing
         doing = App.main {
             before?.join()
@@ -516,7 +527,7 @@ object Together {
     private val answered = HashSet<String>()
     private var offered: String? = null
     /** this device is the one whose DJ button counts */
-    val mixes: Boolean get() = on && fills && (room?.owner == true || host)
+    val mixes: Boolean get() = host
     /** a mix is agreed on, as shown on a device whose button doesn't count */
     val mixOn: Boolean get() = room?.timeline?.mix?.on == true
     private fun pairKey(a: String, b: String) = (listOf(a, b) + room?.devices.orEmpty().map { it.id }.sorted()).joinToString("|")
