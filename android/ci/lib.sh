@@ -57,7 +57,8 @@ typed() { adb shell input text "${1// /%s}"; }                                 #
 
 # at_text TEXT: prints where the middle of the first thing is whose text or description is exactly TEXT (nothing if there is none now)
 at_text() {
-  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
+  # (gone first: a screen that moves can't be read, and the last reading would be taken for this one)
+  adb shell "rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml" >/dev/null 2>&1 || true
   adb exec-out cat /sdcard/ui.xml 2>/dev/null | python3 -c '
 import re, sys, html
 for n in re.findall(r"<node [^>]*>", sys.stdin.read()):

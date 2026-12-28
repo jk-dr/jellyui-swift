@@ -19,7 +19,9 @@ shot large-name
 tap_text "Go to artist"; sleep 5
 shot artist
 full 5 4 9 3
+key MEDIA_PAUSE; sleep 1                                 # (the screen can only be read while nothing on it moves)
 tap $MORE; sleep 2
 shot menu
+[ -n "$(at_text "Equaliser")" ] || fail "the three dots' menu can't be read"
 [ -z "$(at_text "Go to album")" ] || fail "the three dots still have Go to album"
 assert_no_crash
