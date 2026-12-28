@@ -1071,10 +1071,9 @@ struct NowPlaying: View {
                     let up = v.predictedEndTranslation.height < dy
                     var to = at.rounded()
                     if flick { to = up ? min(2, qBase + 1, at.rounded(.up)) : max(0, qBase - 1, at.rounded(.down)) }
-                    // one long swipe, from no queue to near the top of the screen: the full queue, not only the next level
-                    if qBase == 0, at >= 1.5 || (at > 1.1 && v.location.y < H * 0.25) { to = 2 }
-                    // a really quick swipe up from no queue goes all the way too, however short it was (about 2400 points a second)
-                    if qBase == 0, speed < -600 { to = 2 }
+                    // one long swipe, from no queue to the top of the screen: the full queue, not only the next level. (By how far the
+                    // finger went, never by how quick it was: a quick swipe is for the small queue)
+                    if qBase == 0 { to = at >= 1.5 || (at > 1.3 && v.location.y < H * 0.15) ? 2 : min(1, to) }
                     // let go while moving back to where it came from: it goes there, at any speed
                     if (at > qBase + 0.02 && speed > 30) || (at < qBase - 0.02 && speed < -30) { to = qBase }
                     // on the way to the full queue and brought back: the small queue, however far down the finger ends
