@@ -1375,6 +1375,16 @@ final class PlayerModel {
         updateNowPlayingPosition()
     }
 
+    /// In how many seconds something begins to be done to the songs (below 0: it is), and for how long. Nil: no mix is ready.
+    var mixComing: (in: Double, length: Double)? {
+        if let r = riding {
+            let t = r.item.currentTime().seconds, end = max(r.join.span.to, r.join.shownTo)
+            if t.isFinite, t < end { return (r.join.span.from - t, min(180, end - r.join.span.from)) }
+        }
+        guard let j = mix?.join, mixMark != nil else { return nil }
+        return (j.outA - now + j.span.from, min(180, max(j.span.to, j.shownTo) - j.span.from))
+    }
+
     /// Two songs are heard at once from here on, or no longer.
     private func mixSpan() {
         let t = riding?.item.currentTime().seconds ?? -1

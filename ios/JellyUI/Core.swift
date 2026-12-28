@@ -434,7 +434,7 @@ enum Api {
     @discardableResult
     static func addToPlaylist(_ pid: String, _ ids: [String]) async -> Bool {
         let ok = await saved("Couldn’t add to the playlist") { try await Playlists.add(pid, ids) }
-        if ok { await MainActor.run { Playlists.changed(pid); Toast.shared.say("Added to \(PlaylistCache.shared.list.first { $0.id == pid }?.title ?? "the playlist")") } }
+        if ok { await MainActor.run { Playlists.changed(pid); let to = PlaylistCache.shared.list.first { $0.id == pid }?.title; Toast.shared.say("Added to \(to ?? "the playlist")", "music.note.list", to) } }
         return ok
     }
 

@@ -45,6 +45,7 @@ SWITCHES = {
     "invitehome": False,   # no public address is known: an invitation can't be made
     "invitelost": 0,       # that many answers about a request are lost on their way: it is done, and the app hears of a failure
     "invitelate": 0,       # that many of the next looks at the invitation are answered 1.5 s late, with what was so before
+    "hosts": [],           # who has an invitation running ([{"id", "name", "own"}]); empty: the pretended device, "h1", if it has a room
     "joinwait": 0,         # that many times a device that wants to join is told to wait for the host
     "inviteaway": False,   # the invitation belongs to another device of the account
     "invite": False,       # guests can be let into the queue (/Monarth/Invite)
@@ -1350,7 +1351,7 @@ def guest(o):
         l["guests"].append(g)
     if o.get("do"):
         l["said"]["cid"] = l["said"].get("cid", 0) + 1
-        l["commands"].append({"cid": "c%d" % l["said"]["cid"], "do": o["do"], "by": o["name"], "at": time.time(), **{k: o[k] for k in ("key", "index") if k in o}})
+        l["commands"].append({"cid": "c%d" % l["said"]["cid"], "do": o["do"], "by": o["name"], "at": time.time(), **{k: o[k] for k in ("key", "index", "position") if k in o}})
     if o.get("song") or o.get("online"):
         it = S.found_online(o["online"], 0) if o.get("online") else S.lib.items[mk(KIND["song"], int(o["song"]))]
         rid, ext = "r%d" % (len(l["ids"]) + 1), bool(o.get("external") or o.get("online"))
@@ -1563,10 +1564,15 @@ def _(h):
     answer(h)
 
 
+@on("/Monarth/Together/Active", "GET")
+def _(h):
+    h.ok({"v": 1, "hosts": S.sw["hosts"] or ([{"id": "h1", "name": "admin", "own": False}] if S.room and not S.room.owner else [])})
+
+
 @on("/Monarth/Together/Join", "POST")
 def _(h):
     o = h.json({}) or {}
-    if o.get("code", S.code) != S.code or not S.room or o.get("secret", "s3cret") != "s3cret":
+    if o.get("code", S.code) != S.code or o.get("host", "h1") != "h1" or not S.room or o.get("secret", "s3cret") != "s3cret":
         bad(404, "no_code")
     if o.get("look"):
         return answer(h, state="found", name="admin", own=S.room.owner, room=None)

@@ -157,8 +157,8 @@ enum Tour {
                 case "eq": SongEq.shared.song = player.current
                 case "dj": Settings.shared.crossfade.toggle()
                 case "invite": Invite.shared.show()
-                case "party": Task { await Invite.shared.start(hours: 4, rotate: 20, askGuests: true, approval: "none", playback: "control", empty: true) }
-                case "partyq": Task { await Invite.shared.start(hours: 4, rotate: 20, askGuests: true, approval: "none", playback: "control") }
+                case "party": Task { await Invite.shared.start(hours: 4, rotate: 20, approval: "none", playback: "control", empty: true) }
+                case "partyq": Task { await Invite.shared.start(hours: 4, rotate: 20, approval: "none", playback: "control") }
                 case "lock": Task { // starts at a moment a second ahead, five times, and says how far off it is after
                     ServerClock.shared.start(); try? await Task.sleep(for: .seconds(2))
                     DebugLog.log("lock", String(format: "clock %.3f ms", ServerClock.shared.offset ?? -1))
@@ -176,7 +176,8 @@ enum Tour {
                     DebugLog.log("lock", "at \(PlayerModel.shared.exact ?? -1) host \(ServerClock.host())")
                 }
                 case "join": Together.shared.open = true
-                case "code": Together.shared.find(["code": "8HFVCG"])
+                case "code": Together.shared.join(code: Together.code(in: "https://example.com/i#k=abc&c=8hfvcg") ?? "")
+                case "link": Together.shared.open = true; Together.shared.find(["secret": "s3cret"])
                 case "yes": Together.shared.join()
                 case "leave": Together.shared.leave()
                 case "watch": Task { // how far this device is from where the server's time says it should be, several times a second
