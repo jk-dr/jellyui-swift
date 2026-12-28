@@ -65,7 +65,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: # one simulated phone per group: the tests whose names start with one of these
-        group: [start tabs, player, full-art full-bar full-close full-controls full-dots full-share full-invite, full-kinds full-lyrics full-queue, home, music, films live, search downloads, video, settings notes, edit, photos, books, wide-films wide-music wide-more, wide-fold wide-video, wide-full, extras, release]
+        group: [start tabs, player, full-art full-bar full-close full-controls full-dots full-share full-invite, full-guests full-together, full-kinds full-lyrics full-queue, home, music, films live, search downloads, video, settings notes, edit, photos, books, wide-films wide-music wide-more, wide-fold wide-video, wide-full, extras, release]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,6 +78,9 @@ jobs:
           MSG: ${{ github.event.head_commit.message }}
         run: |
           # "[test: video full]" in the commit message (or the input) runs only tests starting with those words
+          # (a test that no group takes would never run, and nobody would know)
+          all=$(sed -n 's/^ *group: \[\(.*\)\]$/\1/p' .github/workflows/android.yml | tr -d ',')
+          for f in android/ci/tests/*.sh; do n=$(basename "$f" .sh); in=; for g in $all; do case $n in $g*) in=1;; esac; done; [ -n "$in" ] || { echo "no group runs $n"; exit 1; }; done
           only=$ONLY; [ -n "$only" ] || only=$(printf '%s' "$MSG" | sed -n 's/.*\[test: \([a-z0-9 -]*\)\].*/\1/p' | head -1)
           list=
           for f in android/ci/tests/*.sh; do n=$(basename "$f" .sh)
