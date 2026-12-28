@@ -11,5 +11,7 @@ for _ in $(seq 24); do [ "$(said Playing | grep -c "^$(song 4) ")" -lt 2 ] || br
 [ "$(said Playing | grep -c "^$(song 4) ")" = 2 ] || { said Playing; fail "the second time was not told"; }
 said Stopped | grep -q "^$(song 4) \(59\|60\) " || { said Stopped; fail "the first time was not told as played to its end"; }
 sleep 3; shot second-time
-l=$(said Progress | tail -1); set -- $l; [ "${2:-99}" -lt 25 ] || fail "it is at $l, not near the beginning"
+# (told every ten seconds: the last word may still be about the first time)
+for _ in $(seq 14); do l=$(said Progress | tail -1); set -- $l; [ "${2:-99}" -ge 25 ] || break; sleep 1; done
+[ "${2:-99}" -lt 25 ] || fail "it is at $l, not near the beginning"
 assert_no_crash
