@@ -337,6 +337,8 @@ struct NowPlaying: View {
     /// (0...1). They don't take part in the spring: they come to rest at the small queue's height, and only what is below bounces.
     @State private var low: CGFloat = 0
     @State private var high: CGFloat = 0
+    /// how those two move. (Set in the same moment as the queue's level, they would go by its animation, or it by theirs: one update has one)
+    @State private var calm = Animation.spring(response: 0.3, dampingFraction: 1)
     private var keepAwake: Bool { !coverOnly && !settings.lyricsHidden && !lines.isEmpty && pm.isPlaying && qp < 1.5 }
     @State private var zoneDrag = false // a swipe from the controls is moving the queue: the list under it must not scroll
     @State private var qBase: CGFloat = 0 // the level when the drag began
@@ -491,6 +493,7 @@ struct NowPlaying: View {
             .padding(.top, y).padding(.trailing, 12)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             .modifier(RidesUp(ride: ride, fades: true))
+            .animation(calm, value: [low, high])
             .allowsHitTesting(qp < 1.2)
             .zIndex(4)
     }
@@ -583,8 +586,9 @@ struct NowPlaying: View {
                     }
                 }
                 .padding(.top, top + 76).padding(.bottom, 222 + bottom).padding(.trailing, 46)
-                .modifier(OverKeys(ride: ride))
                 .modifier(RidesUp(ride: ride, fades: true, drawn: true))
+                .animation(calm, value: [low, high])
+                .modifier(OverKeys(L: L, g: g))
                 .opacity(Double(max(0, 1 - 1.3 * v)))
                 .allowsHitTesting(showLyrics)
                 .id(turn)
@@ -679,6 +683,7 @@ struct NowPlaying: View {
                     .accessibilityHidden(!showLyrics)
                 }
                 .modifier(RidesUp(ride: ride))
+                .animation(calm, value: [low, high])
                 .animation(.easeOut(duration: 0.25), value: nameH) // (the spinner under the name going)
                 .allowsHitTesting(false)
 
@@ -923,6 +928,7 @@ struct NowPlaying: View {
 
     /// the queue follows the finger to this level. (Pulled up from no queue, the page above stops at the small queue's height)
     private func pullQ(_ l: CGFloat) {
+        calm = .interactiveSpring(response: 0.13, dampingFraction: 0.9)
         withAnimation(.interactiveSpring(response: 0.13, dampingFraction: 0.9)) { qp = l; low = min(1, max(0, l)); high = qBase == 0 ? 0 : max(0, l - 1) }
     }
 
@@ -930,13 +936,12 @@ struct NowPlaying: View {
     private func setQ(_ level: CGFloat, elastic: Bool = false) {
         zoneDrag = false
         if level < 1.5 && level > 0.5 { qFromButton = false } // the small queue: from here the full one returns to it
+        calm = .spring(response: 0.3, dampingFraction: level == 1 ? 1 : 0.92) // (the lyrics and what is above them: there without the bounce)
         // a short spring: snappy, and it carries on smoothly from wherever the finger let go. A quick flick up into the
         // small queue overshoots a little and springs back into place, and so does the small queue reached from above (the full one
         // lowered, or let go on the way up to it).
         Away.shared.queue = (level, qFromButton)
-        withAnimation(elastic || (level == 1 && qp > 1.03) ? .spring(response: 0.42, dampingFraction: 0.6) : .spring(response: 0.3, dampingFraction: 0.92)) { qp = level }
-        // (the lyrics and what is above them: there without the bounce)
-        withAnimation(.spring(response: 0.3, dampingFraction: level == 1 ? 1 : 0.92)) { low = min(1, level); high = max(0, level - 1) }
+        withAnimation(elastic || (level == 1 && qp > 1.03) ? .spring(response: 0.42, dampingFraction: 0.6) : .spring(response: 0.3, dampingFraction: 0.92)) { qp = level; low = min(1, level); high = max(0, level - 1) }
         qBase = level
     }
 
@@ -1264,15 +1269,16 @@ private struct RidesUp: ViewModifier, Animatable {
 }
 /// The lyrics end over the risen controls, also while those spring past the small queue and the lyrics don't.
 private struct OverKeys: ViewModifier, Animatable {
-    var ride: Ride
-    nonisolated var animatableData: AnimatablePair<CGFloat, CGFloat> { get { ride.data } set { ride.data = newValue } }
+    var L: CGFloat
+    let g: QGeo
+    nonisolated var animatableData: CGFloat { get { L } set { L = newValue } }
     func body(content: Content) -> some View {
         content.mask(alignment: .top) {
             // (the box's own padding under the lines, 222 + the bottom inset, is part of the masked area)
             VStack(spacing: 0) {
                 Rectangle()
-                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 0.14 * max(0, min(ride.g.lift, ride.L)))
-                Color.clear.frame(height: 222 + ride.g.bottom + max(0, ride.L - ride.up))
+                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 0.14 * max(0, min(g.lift, L)))
+                Color.clear.frame(height: 222 + g.bottom + max(0, min(L, g.H - 222 - g.bottom)))
             }
         }
     }
