@@ -304,7 +304,7 @@ object Together {
     private fun take(r: Room) {
         room?.let { if (on && it.id == r.id && r.rev < it.rev) return }
         room = r
-        if (editing != null) { set(r.timeline); return } // (a change made here is on its way: its answer brings the queue)
+        if (editing?.isActive == true) { set(r.timeline); return } // (a change made here is on its way: its answer brings the queue)
         val songs = r.queue.orEmpty(); val lost = ArrayList<String>()
         base = songs.map { it.key }
         val q = songs.map { s ->
@@ -457,6 +457,8 @@ object Together {
     private var lengths = mapOf<String, Double>()
     private var ticking: Job? = null
     private var starting: Job? = null
+    /** (looked at itself: a start that ends at once is over before `starting` is set, and nothing was ever started again) */
+    private val starts: Boolean get() = starting?.isActive == true
     private var readied: String? = null
     /** the sound here was stopped by a call, a film or headphones coming out: only here, until it is played again */
     var away = false; private set
@@ -629,18 +631,18 @@ object Together {
 
     private fun step() {
         val l = line; val zero = ServerClock.offset; val p = PlayerModel
-        if (!on || away || l == null || zero == null || editing != null || p.video != null || p.onTelevision) return
+        if (!on || away || l == null || zero == null || editing?.isActive == true || p.video != null || p.onTelevision) return
         val now = ServerClock.host(); val e = place(l)
         p.followRepeat(l.repeat ?: "none")
         plays = e.playing
-        watchSlow(e.playing && l.at - zero < now && l.loading != true && p.exact == null && starting == null, now)
+        watchSlow(e.playing && l.at - zero < now && l.loading != true && p.exact == null && !starts, now)
         // (in the middle of a mix that isn't played here, as for a device that came later: silent until the next song, and in with it)
         val m = l.mix
         if (m != null && m.on && e.key == m.from && e.pos >= m.out && p.rides != m.clip && !p.mixBegins(m.clip)) {
             if (p.current?.tk == m.from && p.isPlaying && e.playing) return
             val i = p.queue.indexOfFirst { it.tk == m.to }; if (i < 0) return
             if (p.current?.tk != m.to) apply { p.go(i, m.into / 1000) }
-            if (!e.playing || starting != null || !p.canStart) return
+            if (!e.playing || starts || !p.canStart) return
             starting = App.main {
                 val ok = p.start(now + m.out + m.length - e.pos, lead) { h -> place(l, h + zero).let { if (it.key == m.to) it.pos else m.into } / 1000 }
                 starting = null
@@ -662,7 +664,7 @@ object Together {
         }
         if (!e.playing) { starting?.cancel(); starting = null; apply { p.rest((spot(e) ?: e.pos) / 1000) }; return }
         if (l.loading == true && readied != "${l.key}${l.at}" && p.canStart) { readied = "${l.key}${l.at}"; App.main { attempt { send("/Ready", "POST", mapOf("key" to l.key)) } } }
-        if (starting != null) return
+        if (starts) return
         val x = p.exact
         // (it plays already, and is on its way to be there at that moment: only what is counted from is new, and nothing is set anew)
         val ahead = l.at - zero - now
