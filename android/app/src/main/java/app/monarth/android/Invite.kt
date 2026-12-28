@@ -119,7 +119,8 @@ import kotlinx.serialization.json.JsonPrimitive
 object Invite {
     @Serializable data class Guest(val id: String, val name: String, val state: String, val added: Int = 0, val account: Boolean = false) { val inside get() = state == "in" }
     @Serializable data class Ask(val rid: String, val name: String, val title: String, val artist: String? = null, val cover: String? = null, val seconds: Double? = null,
-                                 val external: Boolean = false, val state: String? = null, val itemId: String? = null) {
+                                 val external: Boolean = false, val state: String? = null, val itemId: String? = null,
+                                 /** where the guest wants it: "next" or "last" */ val place: String? = null) {
         /** it waits for the host (an accepted one waits for this phone to take it) */
         val open get() = if (state != null) state == "waiting" else itemId == null
         /** (only a picture from the person's own server is loaded) */
@@ -193,7 +194,8 @@ object Invite {
     /** songs that are to be added, by request, until they are: an answer must not be lost with the connection, nor a song added twice */
     private var owed: Map<String, Owed> = runCatching { json.decodeFromString<Map<String, Owed>>(Prefs.string("inviteOwes") ?: "{}") }.getOrDefault(emptyMap())
         set(v) { field = v; Prefs.set("inviteOwes", json.encodeToString(v)) }
-    @Serializable private data class Owed(val id: String, val title: String, val artist: String? = null, val seconds: Double? = null, val external: Boolean = false) {
+    @Serializable private data class Owed(val id: String, val title: String, val artist: String? = null, val seconds: Double? = null, val external: Boolean = false,
+                                          /** to come next, not last; and when it was asked for */ val next: Boolean = false, val at: Long = 0) {
         /** A song that isn't in the library yet can't be looked up there: it is made as an online search result is, whose picture tag says so.
          *  The server fetches it when it is played, and the player takes its details over once it is filed. */
         val online get() = Item(id = id, name = title, type = "Audio", mediaType = "Audio", runTimeTicks = seconds?.let { (it * 10_000_000).toLong() }, imageTags = mapOf("Primary" to "yt"), artists = artist?.let { listOf(it) })
@@ -204,6 +206,23 @@ object Invite {
     /** the invitation those two belong to */
     private var link: String = Prefs.string("inviteLink") ?: ""
         set(v) { field = v; Prefs.set("inviteLink", v) }
+    /** this invitation's own word in its songs' tags: a song left over from another one is nobody's */
+    private var mark: String = Prefs.string("inviteMark") ?: ""
+        set(v) { field = v; Prefs.set("inviteMark", v) }
+    /** when each request was first seen (ms), always later than the one before it: the order they were asked for in */
+    private val seenAt = HashMap<String, Long>()
+    private var lastSeen = 0L
+    private fun order(rid: String): Long = seenAt.getOrPut(rid) { lastSeen = maxOf(lastSeen + 1, System.currentTimeMillis()); lastSeen }
+    /** What a guest's song carries in the queue: invitation / request / when, with "next" if it was to come next. */
+    private fun tag(rid: String, o: Owed) = "$mark/$rid/${if (o.next) "next" else ""}${o.at}"
+    /** the request a queued song came from, if it was made with this invitation */
+    private fun rid(s: Item): String? = s.guest?.split("/")?.takeIf { it.size == 3 && mark.isNotEmpty() && it[0] == mark }?.get(1)
+    /** both of the same invitation and to come next, and `a` was asked for first */
+    fun before(a: Item, b: Item): Boolean {
+        fun parts(s: Item) = s.guest?.split("/")?.takeIf { it.size == 3 && it[2].startsWith("next") }?.let { p -> p[2].drop(4).toLongOrNull()?.let { p[0] to it } }
+        val x = parts(a) ?: return false; val y = parts(b) ?: return false
+        return x.first == y.first && x.second < y.second
+    }
     /** goes up with everything that is changed: a look that began before it tells of the time before it */
     private var turn = 0
     private val busy = mutableSetOf<String>()
@@ -235,10 +254,11 @@ object Invite {
             pay(); outside(); return
         }
         if (link != l.url) { // another invitation: its requests may be numbered from the start again. What was accepted before still comes
-            link = l.url; added = emptySet(); byThemselves.clear()
+            link = l.url; added = emptySet(); byThemselves.clear(); seenAt.clear(); saidTaken.clear(); mark = java.util.UUID.randomUUID().toString().take(8)
             owed = owed.entries.associate { (k, v) -> (if (k.startsWith("old ")) k else "old ${java.util.UUID.randomUUID()} $k") to v }
         }
         if (was?.here == true && !l.here) PlayerModel.doneWaiting()
+        for (r in l.requests) order(r.rid)
         // who or what is new since: said, unless the window shows it
         if (was != null) {
             val g = l.guests.lastOrNull { g -> !g.inside && was.guests.none { it.id == g.id } }; val r = asks.lastOrNull { r -> was.requests.none { it.rid == r.rid } }
@@ -282,12 +302,15 @@ object Invite {
             var last: List<String>? = null; var was: Boolean? = null
             try {
                 while (hosting) {
-                    val next = if (PlayerModel.awaiting) emptyList() else PlayerModel.queue.drop(PlayerModel.index + 1).take(50); val ids = next.map { it.id }; val on = PlayerModel.isPlaying
+                    val next = if (PlayerModel.awaiting) emptyList() else PlayerModel.queue.drop(PlayerModel.index + 1).take(50); val ids = next.map { it.id + (it.guest ?: "") }; val on = PlayerModel.isPlaying
                     if (System.currentTimeMillis() > rest) {
                         now()
                         if (ids == last && on == was && (ids != sentNext || on != sentPlaying)) {
                             val b = mutableMapOf<String, Any?>("playing" to on)
-                            if (ids != sentNext) b["next"] = next.map { mapOf("title" to it.title.take(200), "artist" to it.artistLine.take(200), "cover" to it.id) }
+                            if (ids != sentNext) {
+                                val said = mutableSetOf<String>() // (a copy the host made of a guest's song is the host's)
+                                b["next"] = next.map { s -> mapOf("title" to s.title.take(200), "artist" to s.artistLine.take(200), "cover" to s.id) + (rid(s)?.takeIf { said.add(it) }?.let { mapOf("rid" to it) } ?: emptyMap()) }
+                            }
                             try { Api.request("/Monarth/Invite/Queue", method = "PUT", body = b, quiet = true, keep = false); sentNext = ids; sentPlaying = on }
                             catch (e: CancellationException) { throw e } catch (e: Exception) { rest = System.currentTimeMillis() + if ((e as? ApiError)?.status == 404) 300_000 else 10_000 }
                         }
@@ -347,7 +370,7 @@ object Invite {
             try {
                 // (no item: the link was made on another device, which adds it)
                 val id = decode<Got>(Api.request("/Monarth/Invite/Requests/${r.rid}", method = "POST", body = mapOf("accept" to yes), quiet = true, keep = false)).itemId
-                if (yes && id != null && r.rid !in added) owed = owed + (r.rid to Owed(id, r.title, r.artist, r.seconds, r.external))
+                if (yes && id != null && r.rid !in added) owed = owed + (r.rid to Owed(id, r.title, r.artist, r.seconds, r.external, r.place == "next", order(r.rid)))
             } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 if ((e as? ApiError)?.status == 410) failed = "${r.title} can't be found any more." else if (asked) failed = why(e)
             } finally { busy -= r.rid; turn++ }
@@ -357,25 +380,33 @@ object Invite {
     }
 
     /** Tells the server that a song is in the queue: only then does it leave its list. */
-    private fun taken(rid: String) { App.main { try { Api.request("/Monarth/Invite/Requests/$rid", method = "POST", body = mapOf("accept" to true, "taken" to true), quiet = true, keep = false) } catch (e: CancellationException) { throw e } catch (_: Exception) {} } }
+    private fun taken(rid: String) {
+        val t = System.currentTimeMillis()
+        if (t - (saidTaken[rid] ?: 0) < 5000) return // (said just now: the list that still has it is older)
+        saidTaken[rid] = t
+        App.main { try { Api.request("/Monarth/Invite/Requests/$rid", method = "POST", body = mapOf("accept" to true, "taken" to true), quiet = true, keep = false) } catch (e: CancellationException) { throw e } catch (_: Exception) { saidTaken -= rid } }
+    }
+    private val saidTaken = HashMap<String, Long>()
 
-    /** Adds what is owed to the end of the queue, in the order it was asked for. */
+    /** Adds what is owed to the queue, next or last, in the order it was asked for (so not while an answer is still on its way). */
     private fun pay() {
-        if (adding || owed.isEmpty()) return
+        if (adding || busy.isNotEmpty() || owed.isEmpty()) return
         adding = true
         App.main {
+            var lost = false
             try {
-                for ((rid, o) in owed) {
-                    val it = try { Api.item(o.id) } catch (e: CancellationException) { throw e } catch (e: Exception) { if ((e as? ApiError)?.status == 404) o.online.takeIf { o.external } else break } // (tried again with the next look)
+                for ((rid, o) in owed.entries.sortedBy { it.value.at }.map { it.key to it.value }) {
+                    val it = try { Api.item(o.id) } catch (e: CancellationException) { throw e } catch (e: Exception) { if ((e as? ApiError)?.status == 404) o.online.takeIf { o.external } else { lost = true; break } } // (tried again with the next look)
                     if (rid !in owed) continue // (another invitation meanwhile: it comes with the next look)
                     val old = rid.startsWith("old ")
                     if (!old) added = added + rid
                     owed = owed - rid
-                    if (it != null) PlayerModel.addToQueue(listOf(it))
+                    if (it != null) { if (old) PlayerModel.addToQueue(listOf(it)) else it.copy(guest = tag(rid, o)).let { s -> if (o.next) PlayerModel.guestNext(s) else PlayerModel.addToQueue(listOf(s)) } }
                     if (!old) taken(rid)
                     byThemselves.remove(rid)?.let { s -> if (it != null && !open) { news = news + Note(rid, s); newest = rid; outside() } }
                 }
             } finally { adding = false }
+            if (!lost) pay() // (accepted meanwhile)
         }
     }
 }

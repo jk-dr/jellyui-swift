@@ -414,7 +414,19 @@ object PlayerModel {
 
     fun playNext(song: Item) {
         if (queue.isEmpty()) { play(listOf(song)); return }
-        queue = queue.take(index + 1) + song + queue.drop(index + 1)
+        val i = nextSpot
+        queue = queue.take(i) + song + queue.drop(i)
+        if (awaiting) nextSong()
+    }
+    /** right after the playing song; in a join after the one coming in, which plays on in any case */
+    private val nextSpot get() = minOf(queue.size, index + if (cur?.shown == false && next?.id == cur?.it?.id) 2 else 1)
+
+    /** A guest's song that is to come next: after those asked for earlier that still wait there. */
+    fun guestNext(song: Item) {
+        if (queue.isEmpty()) { play(listOf(song)); return }
+        var i = nextSpot
+        while (i < queue.size && Invite.before(queue[i], song)) i++
+        queue = queue.take(i) + song + queue.drop(i)
         if (awaiting) nextSong()
     }
 
@@ -1494,7 +1506,7 @@ object PlayerModel {
     fun applyFresh(fresh: List<Item>, newPicture: Boolean = false) {
         val by = fresh.associateBy { it.id }
         // a Discover song keeps the cover it was chosen by (the filed copy's picture can be the video's still)
-        fun keep(f: Item, old: Item) = if (f.cover == null && !newPicture) f.copy(cover = old.cover) else f
+        fun keep(f: Item, old: Item) = f.copy(cover = if (f.cover == null && !newPicture) old.cover else f.cover, guest = old.guest)
         val q = queue.map { old -> by[old.id]?.let { keep(it, old) } ?: old }
         if (q != queue) queue = q
         val here = q.associateBy { it.id }

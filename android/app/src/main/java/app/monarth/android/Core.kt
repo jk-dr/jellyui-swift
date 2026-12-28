@@ -80,6 +80,8 @@ data class Item(
     val id: String = "",
     /** the app's own: a picture to show instead of the server's (a Discover song's catalogue cover). Kept in the saved queue. */
     val cover: String? = null,
+    /** the app's own, in the queue only: which guest's request it came from (see Invite.tag) */
+    val guest: String? = null,
     val name: String? = null, val type: String? = null, val mediaType: String? = null, val collectionType: String? = null,
     val productionYear: Int? = null, val runTimeTicks: Long? = null, val overview: String? = null, val genres: List<String>? = null,
     val communityRating: Double? = null, val officialRating: String? = null, val imageTags: Map<String, String>? = null,

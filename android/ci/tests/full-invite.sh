@@ -49,4 +49,9 @@ guest '{"name":"Alex","do":"pause"}'; sleep 3
 paused() { curl -fsS -G --data-urlencode "path=/Invite/Queue" "$SERVER/__log" | python3 -c 'import json, sys; sys.exit(json.load(sys.stdin)[-1]["body"]["playing"])'; }
 for _ in $(seq 8); do ! paused || break; sleep 1; done     # (told once it has stayed so for a second)
 paused || fail "a guest's pause did not pause, or was not told"
+# next or last, and the same song twice: those to come next in the order they were asked for, each with its own request
+guest '{"name":"Alex","song":8,"free":true}'; guest '{"name":"Alex","song":8,"free":true,"place":"next"}'; guest '{"name":"Alex","song":6,"free":true,"place":"next"}'
+told() { curl -fsS -G --data-urlencode "path=/Invite/Queue" "$SERVER/__log" | python3 -c 'import json, sys; print(" ".join(s.get("rid", "-") for s in [e["body"]["next"] for e in json.load(sys.stdin) if "next" in e["body"]][-1]))'; }
+for _ in $(seq 12); do [ "$(told)" != "r7 r8 r6" ] || break; sleep 1; done; shot places
+[ "$(told)" = "r7 r8 r6" ] || fail "next and last: the queue is $(told)"
 assert_no_crash

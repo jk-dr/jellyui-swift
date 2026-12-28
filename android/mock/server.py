@@ -6,7 +6,7 @@
 Sign in as demo / demo (administrator) or guest / guest (not one). For tests:
     GET  /__log?path=TEXT&since=N   requests received (POST /__log/clear empties it)
     POST /__set {"name": value}     see SWITCHES; {"reset": true} puts everything back
-    POST /__guest {"name": "Sam"}   a guest asks to come in; {"name": "Sam", "song": 7} asks for a song ("external": true: not in the library)
+    POST /__guest {"name": "Sam"}   a guest asks to come in; {"name": "Sam", "song": 7} asks for a song ("external": true: not in the library; "place": "next" or "last")
     POST /__push {...}              sends that message to every open /Monarth/Live connection
 """
 import argparse
@@ -1346,7 +1346,7 @@ def guest(o):
         it = S.found_online(o["online"], 0) if o.get("online") else S.lib.items[mk(KIND["song"], int(o["song"]))]
         rid, ext = "r%d" % (len(l["ids"]) + 1), bool(o.get("external") or o.get("online"))
         l["ids"][rid] = it["Id"]
-        r = {"rid": rid, "guest": g["id"], "name": g["name"], "title": it["Name"], "artist": ", ".join(it["Artists"]), "cover": "/Items/%s/Images/Primary?fillWidth=120&fillHeight=120" % it["Id"], "seconds": it["RunTimeTicks"] // SEC, "external": ext, "state": "waiting"}
+        r = {"rid": rid, "guest": g["id"], "name": g["name"], "title": it["Name"], "artist": ", ".join(it["Artists"]), "cover": "/Items/%s/Images/Primary?fillWidth=120&fillHeight=120" % it["Id"], "seconds": it["RunTimeTicks"] // SEC, "external": ext, "state": "waiting", "place": o.get("place", "last")}
         if o.get("free") or l["approval"] == "none" or l["approval"] == "external" and not ext:
             r.update(itemId=it["Id"], state="accepted")
         l["requests"].append(r)
