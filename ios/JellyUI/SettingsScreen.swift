@@ -166,15 +166,18 @@ struct SelectRow<T: Hashable>: View {
     let label: String
     let options: [Option<T>]
     @Binding var value: T
+    /// what the first choice comes to, where that one means "as set elsewhere": shown in grey
+    var follows: String? = nil
     var body: some View {
-        let cur = options.first { $0.value == value }?.label ?? options[0].label
+        let own = follows == nil || value != options[0].value
+        let cur = own ? options.first { $0.value == value }?.label ?? options[0].label : follows ?? ""
         Menu {
             Picker(label, selection: $value) { ForEach(options, id: \.self) { Text($0.label).tag($0.value) } }
         } label: {
             SRow(label: label) {
                 HStack(spacing: 6) {
-                    Text(cur).font(.q(15)).foregroundStyle(Color.pink).lineLimit(1)
-                    Sym("chevron.up.chevron.down", 11).foregroundStyle(Color.pink.opacity(0.7))
+                    Text(cur).font(.q(15)).foregroundStyle(own ? Color.pink : Color.dimText).lineLimit(1)
+                    Sym("chevron.up.chevron.down", 11).foregroundStyle((own ? Color.pink : Color.dimText).opacity(0.7))
                 }
             }
             .contentShape(Rectangle())
@@ -1539,11 +1542,12 @@ struct InviteSheet: View {
     @State private var askGuests = true
     @State private var approval = "none"
     @State private var playback = "none"
-    private static let approvals = [Option(value: "none", label: "None"), .init(value: "external", label: "External Only"), .init(value: "all", label: "All")]
+    private static let approvals = [Option(value: "none", label: "None"), .init(value: "external", label: "Not in library"), .init(value: "all", label: "All")]
     private static let playbacks = [Option(value: "none", label: "Off"), .init(value: "vote", label: "By vote"), .init(value: "control", label: "On")]
-    private static let asAll = Option(value: "default", label: "Default")
+    private static let asAll = Option(value: "default", label: "Same as everyone")
     /// the guest whose permissions are shown
     @State private var opened: String?
+    @State private var settings = false
     @AppStorage("inviteEmpty") private var empty = true
     @State private var busy = false
     @State private var stopping = false
@@ -1556,7 +1560,7 @@ struct InviteSheet: View {
         VStack(spacing: 0) {
                 HStack(alignment: inv.live == nil ? .center : .top) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(inv.live == nil ? "Invite to queue" : "Invitation").font(.q(22)).foregroundStyle(Color.pink).accessibilityAddTraits(.isHeader)
+                        Text(inv.live == nil ? "Create Invitation" : "Invitation").font(.q(22)).foregroundStyle(Color.pink).accessibilityAddTraits(.isHeader)
                         if inv.live != nil { Text(until).font(.q(14)).foregroundStyle(Color.dimText) }
                     }
                     Spacer()
@@ -1566,6 +1570,7 @@ struct InviteSheet: View {
                 }
                 .padding(.horizontal, 36).padding(.top, 24).padding(.bottom, 14)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { head = $0 }
+        ScrollViewReader { page in
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if let f = inv.failed { Text(f).font(.q(14)).foregroundStyle(Color.danger).padding(.horizontal, 16).padding(.bottom, 16) }
@@ -1575,6 +1580,12 @@ struct InviteSheet: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall = $0 }
         }
         .scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize)
+        // what opens is brought into view (at the bottom of the screen it opened unseen)
+        .onChange(of: [opened, settings ? "settings" : nil]) { was, now in
+            guard let id = now[0] != was[0] ? now[0] : now[1] != was[1] ? now[1] : nil else { return }
+            Task { try? await Task.sleep(for: .milliseconds(280)); withAnimation(.smooth(duration: 0.3)) { page.scrollTo("end " + id) } }
+        }
+        }
         }
         .presentationDetents([.height(head + tall)]).presentationDragIndicator(.visible).presentationBackground(Color(hex: 0x121214))
         .task { await inv.look() }
@@ -1589,8 +1600,8 @@ struct InviteSheet: View {
         }
         SGroup {
             ToggleRow(label: "Approve guests", value: $askGuests)
-            SelectRow(label: "Require approval", options: Self.approvals, value: $approval)
-            SelectRow(label: "Guests can skip and pause", options: Self.playbacks, value: $playback)
+            SelectRow(label: "Approve songs", options: Self.approvals, value: $approval)
+            SelectRow(label: "Skip and pause", options: Self.playbacks, value: $playback)
             ToggleRow(label: "Start with an empty queue", value: $empty)
         }
         big("Start inviting", Color.pink) { busy = true; await inv.start(hours: hours, rotate: Int(rotate), askGuests: askGuests, approval: approval, playback: playback, empty: empty); busy = false }.opacity(busy ? 0.5 : 1).disabled(busy)
@@ -1598,7 +1609,7 @@ struct InviteSheet: View {
 
     @ViewBuilder private func going(_ l: Invite.Live) -> some View {
         VStack(spacing: 14) {
-            QR(text: l.url + "&c=" + l.code).padding(12).frame(width: 190, height: 190).background(.white, in: RoundedRectangle(cornerRadius: 20, style: .continuous)).accessibilityLabel("QR code of the invitation")
+            QR(text: l.url + "&c=" + l.code).padding(14).frame(width: 240, height: 240).background(.white, in: RoundedRectangle(cornerRadius: 24, style: .continuous)).accessibilityLabel("QR code of the invitation")
             HStack(spacing: 7) {
                 ForEach(Array(l.code.enumerated()), id: \.offset) { _, c in
                     Text(String(c)).font(.q(28)).foregroundStyle(.white).contentTransition(.opacity).frame(maxWidth: 46, minHeight: 56).background(Color.surfaceHi, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -1638,19 +1649,28 @@ struct InviteSheet: View {
         if !inside.isEmpty { head("Guests"); SGroup { ForEach(inside) { g in
             person(g)
             if opened == g.id {
-                SelectRow(label: "Require approval", options: [Self.asAll] + Self.approvals, value: Binding(get: { g.approval ?? "default" }, set: { inv.allow(g, "approval", $0) }))
-                SelectRow(label: "Can skip and pause", options: [Self.asAll] + Self.playbacks, value: Binding(get: { g.playback ?? "default" }, set: { inv.allow(g, "playback", $0) }))
+                SelectRow(label: "Approve songs", options: [Self.asAll] + Self.approvals, value: Binding(get: { g.approval ?? "default" }, set: { inv.allow(g, "approval", $0) }), follows: Self.approvals.first { $0.value == l.mode }?.label)
+                SelectRow(label: "Skip and pause", options: [Self.asAll] + Self.playbacks, value: Binding(get: { g.playback ?? "default" }, set: { inv.allow(g, "playback", $0) }), follows: Self.playbacks.first { $0.value == l.playback ?? "none" }?.label)
+                Button { withAnimation(.smooth(duration: 0.25)) { opened = nil }; inv.guest(g, false) } label: { SRow(label: "") { EmptyView() }.overlay(alignment: .leading) { Text("Remove \(g.name)").font(.q(16)).foregroundStyle(Color.danger).lineLimit(1).padding(.horizontal, 16) }.contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel("Remove \(g.name)")
             }
         } } }
+        if let g = inside.last { Color.clear.frame(height: 1).id("end " + g.id) } // (the last guest's rows: only those can open below the screen's edge by much)
         SGroup {
-            StepperRow(label: "New code every", value: Binding(get: { Double(l.rotate) }, set: { inv.change(["rotate": Int($0)]) }), min: 5, max: 30, step: 5) { "\(Int($0)) min" }
+            Button { withAnimation(.smooth(duration: 0.25)) { settings.toggle() } } label: { SRow(label: "Settings for everyone") { arrow(settings) }.contentShape(Rectangle()) }
+                .buttonStyle(.plain).accessibilityLabel("Settings for everyone").accessibilityValue(settings ? "Shown" : "Hidden")
+            if settings {
             ToggleRow(label: "Approve guests", value: Binding(get: { l.askGuests }, set: { inv.change(["askGuests": $0]) }))
-            SelectRow(label: "Require approval", options: Self.approvals.filter { l.approval != nil || $0.value != "all" }, value: Binding(get: { l.mode }, set: { inv.change(l.approval != nil ? ["approval": $0] : ["askSongs": $0 != "none"]) }))
-            if let p = l.playback { SelectRow(label: "Guests can skip and pause", options: Self.playbacks, value: Binding(get: { p }, set: { inv.change(["playback": $0]) })) }
+            SelectRow(label: "Approve songs", options: Self.approvals.filter { l.approval != nil || $0.value != "all" }, value: Binding(get: { l.mode }, set: { inv.change(l.approval != nil ? ["approval": $0] : ["askSongs": $0 != "none"]) }))
+            if let p = l.playback { SelectRow(label: "Skip and pause", options: Self.playbacks, value: Binding(get: { p }, set: { inv.change(["playback": $0]) })) }
+            StepperRow(label: "New code every", value: Binding(get: { Double(l.rotate) }, set: { inv.change(["rotate": Int($0)]) }), min: 5, max: 30, step: 5) { "\(Int($0)) min" }
+            }
         }
+        Color.clear.frame(height: 1).id("end settings")
         big("Stop inviting", Color.danger) { stopping = true }
             .confirmationDialog("Stop inviting?", isPresented: $stopping, titleVisibility: .visible) { Button("Stop inviting", role: .destructive) { Task { await inv.stop() } } } message: { Text("The link stops working and every guest is out. Songs already in the queue stay.") }
     }
+
+    private func arrow(_ open: Bool) -> some View { Sym("chevron.down", 12).foregroundStyle(Color.dimText).rotationEffect(.degrees(open ? 180 : 0)) }
 
     private func head(_ t: String) -> some View {
         Text(t).font(.q(20)).foregroundStyle(.white).padding(.leading, 16).padding(.bottom, 12).accessibilityAddTraits(.isHeader)
@@ -1663,13 +1683,15 @@ struct InviteSheet: View {
                     Text(g.name).font(.q(16)).foregroundStyle(Color(hex: 0xececec)).lineLimit(1)
                     Text(g.account == true ? "Signed in" : "No account").font(.q(13)).foregroundStyle(g.account == true ? Color.pink : Color.dimText)
                 }
-                if g.inside { Sym("chevron.down", 12).foregroundStyle(Color.dimText).rotationEffect(.degrees(opened == g.id ? 180 : 0)) }
+                if g.inside {
+                    Spacer(minLength: 8)
+                    if let n = g.added, n > 0 { Text(n == 1 ? "1 song" : "\(n) songs").font(.q(14)).foregroundStyle(Color.dimText).fixedSize() }
+                    arrow(opened == g.id)
+                }
             }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
             if g.inside {
                 Button { withAnimation(.smooth(duration: 0.25)) { opened = opened == g.id ? nil : g.id } } label: { who }.buttonStyle(.plain)
                     .accessibilityLabel("\(g.name)'s permissions").accessibilityValue(opened == g.id ? "Shown" : "Hidden")
-                if let n = g.added, n > 0 { Text(n == 1 ? "1 song" : "\(n) songs").font(.q(14)).foregroundStyle(Color.dimText) }
-                Button { inv.guest(g, false) } label: { Text("Remove").font(.q(15)).foregroundStyle(Color.danger).frame(minHeight: 44).contentShape(Rectangle()) }.buttonStyle(PressStyle()).accessibilityLabel("Remove \(g.name)")
             } else { who; YesNo(what: "Let \(g.name) in") { inv.guest(g, $0) } }
         }.padding(.horizontal, 16).padding(.vertical, 4).frame(minHeight: 52)
     }

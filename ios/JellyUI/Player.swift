@@ -1016,6 +1016,45 @@ final class PlayerModel {
         prepareNext()
     }
 
+    // MARK: at the same moment as other devices (Together)
+
+    /// Where the song that sounds really is, read off its own clock; nil: it doesn't play, or is on its way to another place.
+    var exact: Double? {
+        guard let av = currentAV, player.currentItem === av, player.timeControlStatus == .playing, seekTarget == nil, pendingStart == nil, let c = av.timebase else { return nil }
+        let host = CMClockGetHostTimeClock(), t = CMSyncConvertTime(CMClockGetTime(host), from: host, to: c).seconds
+        return t.isFinite ? t : nil
+    }
+    @ObservationIgnored private var startToken = 0
+    /// Starts the song so that it is where `place` says at every moment (`place`: a moment of this phone's clock in ms to a place in s),
+    /// at `from` at the earliest. False: it couldn't, or something else was asked of it meanwhile.
+    func start(from: Double, _ place: @escaping (Double) -> Double) async -> Bool {
+        startToken += 1
+        let tok = startToken
+        guard let av = currentAV, player.currentItem === av else { return false }
+        func same() -> Bool { startToken == tok && currentAV === av && !Task.isCancelled }
+        for _ in 0..<400 where av.status == .unknown { try? await Task.sleep(for: .milliseconds(20)); if !same() { return false } }
+        guard av.status == .readyToPlay else { return false }
+        if player.rate != 0 { player.pause() }
+        activate(); wantsPlay = true
+        player.automaticallyWaitsToMinimizeStalling = false
+        var t = max(from, ServerClock.host() + 350)
+        let s = max(0, place(t))
+        pendingStart = nil; seekToken += 1; seekTarget = s; position = s; seeks += 1
+        _ = await player.seek(to: Mix.t(s), toleranceBefore: .zero, toleranceAfter: .zero)
+        guard same() else { return false }
+        _ = await player.preroll(atRate: 1)
+        guard same() else { return false }
+        t = max(t, ServerClock.host() + 40) // (the preparing took longer than thought: it comes in a little later, further on)
+        player.setRate(1, time: Mix.t(max(0, place(t))), atHostTime: CMTime(seconds: t / 1000, preferredTimescale: 1_000_000))
+        try? await Task.sleep(for: .milliseconds(max(0, t - ServerClock.host()) + 20))
+        guard same() else { return false }
+        seekTarget = nil; loading = false; seeks += 1
+        return true
+    }
+    func cancelStart() { startToken += 1 }
+    /// a little faster or slower for a moment, too little to be heard
+    func nudge(_ rate: Float) { if player.timeControlStatus == .playing, player.rate != rate { player.rate = rate } }
+
     // MARK: songs that run into one another (Crossfade.swift)
 
     /// the place in the song on the screen when the player is at `t`
