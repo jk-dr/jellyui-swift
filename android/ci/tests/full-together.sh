@@ -14,7 +14,7 @@ full 5 4 9 3
 room '{"start":[8,3,10],"may":"control"}'
 tap $SHARE; sleep 2; shot menu
 tap_text "Join Invitation"; sleep 3; shot join
-tap_like "Manual Code"; sleep 2; adb shell input text 1111; sleep 3; shot wrong
+see "Manual Code"; sleep 2; adb shell input text 1111; sleep 3; shot wrong
 [ -n "$(at_text "That code doesn’t work. It may have changed.")" ] || fail "a wrong code is not said"
 adb shell input text 0427; sleep 6; shot joined
 notes | grep -q "in, as a guest, 3 songs" || fail "the code does not join"
@@ -37,9 +37,11 @@ mixed() {
   room '{"start":[4,9,3],"may":"control"}'
   adb shell am start -a android.intent.action.VIEW -d "'monarth://join?secret=s3cret'" >/dev/null; sleep 4
   tap_text "Join"; sleep 2; room '{"offer":true}'
+  for _ in $(seq 12); do ! notes | grep -q "mix: everybody has it" || break; sleep 1; done
+  room '{"do":"seek","position":45000}'; sleep 3; room '{"do":"seek","position":4000}'; sleep 2; room '{"offer":true}'
   for _ in $(seq 40); do ! notes | grep -q "ms, in a mix" || break; sleep 1; done
   sleep 6; shot mixed; notes | tail -20
-  notes | grep -q "mix: everybody has it" && notes | grep -q "off -\?[0-9]\{1,2\} ms, in a mix"
+  notes | grep -q "mix: dropped, moved" && [ "$(notes | grep -c "mix: everybody has it")" -ge 2 ] && notes | grep -q "off -\?[0-9]\{1,2\} ms, in a mix"
 }
 mixed || mixed || fail "the shared mix is not played, or not at its moment"
 # nothing allowed: the buttons are dim, and nothing happens

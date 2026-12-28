@@ -18,6 +18,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
@@ -493,9 +494,12 @@ object Together {
         val was = line
         line = l
         if (!away) plays = l?.playing
-        if (was?.mix != l?.mix) mixChanged(was?.mix, l?.mix)
+        // everybody is somewhere else now: a mix that went with it, or that nobody had time for, is offered anew from there
+        val moved = was != null && l != null && was.copy(mix = l.mix) != l
+        if (moved) { refused.clear(); offered = null }
+        if (was?.mix != l?.mix) mixChanged(was?.mix, l?.mix, moved) else if (moved && l?.mix == null) PlayerModel.needPrep()
         // (only the mix is new, not where everybody is: nothing is set anew)
-        if (was != null && l != null && was.copy(mix = l.mix) == l) return
+        if (was != null && l != null && !moved) return
         hold = 0.0
         starting?.cancel(); starting = null
         PlayerModel.cancelStart()
@@ -558,7 +562,7 @@ object Together {
     fun djChanged() { if (mixes && !mixing && line?.mix != null) { offered = null; App.main { attempt { send("/Mix", "DELETE") } } } }
 
     /** This device has the mix ready to play (or, `clip` null, can't): said to the server, which waits for all of them. */
-    fun ready(a: Item, b: Item, clip: String?) {
+    fun ready(a: Item, b: Item, clip: String?, out: Double = Double.MAX_VALUE) {
         // (their keys in the queue as it is now: the mix may have been begun before anybody listened along)
         val p = PlayerModel; val u = p.queue.getOrNull(p.index); val v = p.queue.getOrNull(p.index + 1)
         if (!on || u?.id != a.id || v?.id != b.id) return
@@ -577,7 +581,7 @@ object Together {
         if (clip == null || !mixes || !mixing) return
         val pair = pairKey(x, y)
         // (while the mix before is still under way the song before counts: this one is offered once its own first song does)
-        if (offered == pair || pair in refused || ServerClock.host() < offerAfter || line?.let { place(it).key } != x) return
+        if (offered == pair || pair in refused || ServerClock.host() < offerAfter || line?.let { place(it) }?.let { it.key == x && out * 1000 - it.pos > 8000 } != true) return // (sooner than that the others can't have it in time)
         offered = pair
         App.main {
             try {
@@ -597,10 +601,10 @@ object Together {
             }
         }
     }
-    private fun mixChanged(was: Mixed?, m: Mixed?) {
+    private fun mixChanged(was: Mixed?, m: Mixed?, moved: Boolean) {
         if (m != null && m.on) rode[m.clip] = m
         if (m != null && (was?.on != m.on || was.id != m.id)) DebugLog.log("together", if (m.on) "mix: everybody has it" else "mix: waiting for everybody")
-        if (was != null && m == null && line?.key == was.from) { DebugLog.log("together", "mix: dropped"); refused += pairKey(was.from, was.to); offered = null }
+        if (was != null && m == null && line?.key == was.from) { DebugLog.log("together", if (moved) "mix: dropped, moved" else "mix: dropped"); offered = null; if (!moved) refused += pairKey(was.from, was.to) }
         PlayerModel.needPrep()
     }
 
@@ -715,7 +719,10 @@ fun JoinSheet() {
 @Composable
 private fun Tiles(code: String, busy: Boolean, typed: (String) -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    BasicTextField(code, typed, Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.semantics { contentDescription = "Manual Code" }, singleLine = true,
+    // (there is nothing else to do here: the keyboard comes with the page)
+    val here = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(Unit) { delay(350); runCatching { here.requestFocus() } }
+    BasicTextField(code, typed, Modifier.fillMaxWidth().focusRequester(here).onFocusChanged { focused = it.isFocused }.semantics { contentDescription = "Manual Code" }, singleLine = true,
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrectEnabled = false, keyboardType = if (Together.digits > 0) KeyboardType.Number else KeyboardType.Ascii)) { field ->
         Box(contentAlignment = Alignment.Center) {
             Box(Modifier.size(1.dp)) { field() }

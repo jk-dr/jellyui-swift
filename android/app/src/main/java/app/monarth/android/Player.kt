@@ -1230,7 +1230,7 @@ object PlayerModel {
         if (realign != null || c.join != null && join.outA < c.join.inB + 1 || p.audioFormat?.let { it.sampleRate == join.rate && it.channelCount == 2 } != true || join.outA - now <= 4) return
         // (listening together: only once every device has it)
         if (Together.on) {
-            while (!Together.agreed(join.key)) { Together.ready(a, b, join.key); if (!wait(0.15)) return }
+            while (!Together.agreed(join.key)) { Together.ready(a, b, join.key, join.outA); if (!wait(0.15)) return }
             if (cur !== c || !opened || seekTarget != null || join.outA - now <= 1) return
         }
         dropPrepared()
