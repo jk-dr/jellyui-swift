@@ -29,7 +29,7 @@ curl -fsS -G --data-urlencode "path=/Invite/Queue" "$SERVER/__log" | python3 -c 
 # a guest's own permissions
 # (paused, for the screen to be read; opened by the notice at the top, about a song that needs an OK)
 guest '{"name":"Alex","do":"pause"}'; sleep 2; guest '{"name":"Lee","song":10,"external":true}'; sleep 3; shot banner
-[ -n "$(at_text "Late Words")" ] || fail "nothing says that a song waits"
+[ -n "$(at_text "Quiet Ending")" ] || fail "nothing says that a song waits"
 tap 540 170; sleep 3; reach "Alex's permissions"; tap_like "Alex's permissions"; sleep 2; reach "Skip and pause"; shot theirs-own
 tap_text "Skip and pause"; sleep 2; tap_text "By vote"; sleep 3; shot allowed
 curl -fsS -G --data-urlencode "path=/Invite/Guests" "$SERVER/__log" | python3 -c 'import json, sys; sys.exit([e["body"] for e in json.load(sys.stdin) if e["method"] == "PATCH"] != [{"playback": "vote"}])' || fail "a guest's own permission was not sent"

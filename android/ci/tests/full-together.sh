@@ -5,9 +5,9 @@
 . "$(dirname "$0")/../full.sh"
 . "$(dirname "$0")/../screen.sh"
 room() { curl -fsS -X POST -d "$1" "$SERVER/__room" >/dev/null; }
-said() { adb logcat -d | grep "\[together\]" || true; }
+notes() { adb logcat -d | grep "\[together\]" || true; }
 asked() { curl -fsS -G --data-urlencode "path=/Together/$1" "$SERVER/__log" | python3 -c 'import json, sys; print(" ".join(str((e["body"] or {}).get(sys.argv[1], "")) for e in json.load(sys.stdin)))' "$2"; }
-song() { for _ in $(seq 15); do adb shell dumpsys media_session | grep -q "description=$1" && return 0; sleep 1; done; return 1; }
+title() { for _ in $(seq 15); do adb shell dumpsys media_session | grep -q "description=$1" && return 0; sleep 1; done; return 1; }
 fresh
 server_set '{"invite":true,"digits":4}'
 full 5 4 9 3
@@ -17,19 +17,19 @@ tap_text "Join Invitation"; sleep 3; shot join
 tap_like "Manual Code"; sleep 2; adb shell input text 1111; sleep 3; shot wrong
 [ -n "$(at_text "That code doesn’t work. It may have changed.")" ] || fail "a wrong code is not said"
 adb shell input text 0427; sleep 6; shot joined
-said | grep -q "in, as a guest, 3 songs" || fail "the code does not join"
-song "Late Words" || fail "the host's song does not play"
+notes | grep -q "in, as a guest, 3 songs" || fail "the code does not join"
+title "Late Words" || fail "the host's song does not play"
 # it finds its moment
-for _ in $(seq 25); do ! said | grep -q "off -\?[0-9]\{1,2\} ms" || break; sleep 1; done
-said | tail -20
-said | grep -q "off -\?[0-9]\{1,2\} ms" || fail "never within a tenth of a second of the host"
+for _ in $(seq 25); do ! notes | grep -q "off -\?[0-9]\{1,2\} ms" || break; sleep 1; done
+notes | tail -20
+notes | grep -q "off -\?[0-9]\{1,2\} ms" || fail "never within a tenth of a second of the host"
 # what others press
 room '{"do":"pause"}'; sleep 3; shot paused
 adb shell dumpsys media_session | grep -q "state=PAUSED" || fail "the host's pause does not pause here"
 room '{"do":"play"}'; sleep 3
-room '{"do":"next"}'; song "Two Voices" || fail "the host's skip is not followed"
+room '{"do":"next"}'; title "Two Voices" || fail "the host's skip is not followed"
 # what is pressed here goes to the server, and comes back
-key MEDIA_NEXT; song "Quiet Ending" || fail "a skip here does nothing"
+key MEDIA_NEXT; title "Quiet Ending" || fail "a skip here does nothing"
 asked Do do | grep -q next || fail "the server was not asked to skip"
 # a mix: only once this phone has said that it has it, and then at the same moment as everybody
 mixed() {
@@ -37,20 +37,20 @@ mixed() {
   room '{"start":[4,9,3],"may":"control"}'
   adb shell am start -a android.intent.action.VIEW -d "'monarth://join?secret=s3cret'" >/dev/null; sleep 4
   tap_text "Join"; sleep 2; room '{"offer":true}'
-  for _ in $(seq 40); do ! said | grep -q "ms, in a mix" || break; sleep 1; done
-  sleep 6; shot mixed; said | tail -20
-  said | grep -q "mix: everybody has it" && said | grep -q "off -\?[0-9]\{1,2\} ms, in a mix"
+  for _ in $(seq 40); do ! notes | grep -q "ms, in a mix" || break; sleep 1; done
+  sleep 6; shot mixed; notes | tail -20
+  notes | grep -q "mix: everybody has it" && notes | grep -q "off -\?[0-9]\{1,2\} ms, in a mix"
 }
 mixed || mixed || fail "the shared mix is not played, or not at its moment"
 # nothing allowed: the buttons are dim, and nothing happens
 room '{"end":true}'; sleep 3; shot ended
-said | grep -q "out" || fail "the end was not noticed"
+notes | grep -q "out" || fail "the end was not noticed"
 room '{"start":[8,3,10],"may":"none"}'
 adb shell am start -a android.intent.action.VIEW -d "'monarth://join?secret=s3cret'" >/dev/null; sleep 5; shot link
 tap_text "Join"; sleep 6
 key MEDIA_NEXT; sleep 1; shot locked
-sleep 2; song "Late Words" || fail "a guest without permission skipped"
+sleep 2; title "Late Words" || fail "a guest without permission skipped"
 # the host's phone is lost: this one stands in for it, and may skip until it is back
-room '{"lead":"d2"}'; sleep 2; key MEDIA_NEXT; song "Two Voices" || fail "the one who stands in for the host can't skip"
-room '{"lead":"d1"}'; sleep 2; key MEDIA_NEXT; sleep 3; shot back; song "Two Voices" || fail "it may still skip with the host back"
+room '{"lead":"d2"}'; sleep 2; key MEDIA_NEXT; title "Two Voices" || fail "the one who stands in for the host can't skip"
+room '{"lead":"d1"}'; sleep 2; key MEDIA_NEXT; sleep 3; shot back; title "Two Voices" || fail "it may still skip with the host back"
 assert_no_crash
