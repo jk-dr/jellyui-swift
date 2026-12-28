@@ -17,7 +17,7 @@ class FullGesturesTest {
         override var canLyrics = true
         var sheet = 0f; var closed: Boolean? = null; var set: Float? = null; var elastic = false; var held: Held? = null; var large: Boolean? = null; var up = false
         override fun places() = Places.of(W, geo, qp, 81f)
-        override fun dragQueue(level: Float) { qp = level }
+        override fun dragQueue(level: Float, holds: Boolean) { qp = level }
         override fun returnQueue(level: Float) { qp = level }
         override fun setQueue(level: Float, elastic: Boolean) { set = level; this.elastic = elastic }
         override fun dragSheet(y: Float) { sheet = y }

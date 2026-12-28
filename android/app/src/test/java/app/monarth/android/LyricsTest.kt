@@ -152,4 +152,20 @@ class LyricsTest {
         assertEquals(listOf(100, 200, 100, 200), shrink(px, 4, 4, 2).map { it shr 16 and 255 })
         assertEquals(150, shrink(px, 4, 4, 1)[0] shr 16 and 255)
     }
+
+    @Test fun whatIsSungStaysInView() {
+        // six rows of 170 (120 of words between 25 above and below); 50 to 310 of the column can be seen
+        val at = IntArray(7) { it * 170 }
+        fun shift(s: Int, sung: Int, fill: Int, scroll: Float) = sungShift(at, s, sung, fill, scroll, 25f, 50f, 310f)
+        // the line it rests at is the one being sung: whole already
+        assertEquals(0f, shift(2, 2, -1, 280f), 0.01f)
+        // gone on to the next line while the last is still sung: that one is brought back, whole, from the top on
+        assertEquals(50f, at[2] - 450f + 25 + shift(3, 2, -1, 450f), 0.01f)
+        // one before it still sounds too, and all of it is too much: the sung one is whole
+        val d = shift(3, 2, 1, 450f)
+        assertTrue(at[2] - 450f + 25 + d >= 50f && at[3] - 450f - 25 + d <= 310f)
+        // taller than there is room for: from its beginning
+        val tall = intArrayOf(0, 400)
+        assertEquals(50f, 0f - 60 + 25 + sungShift(tall, 0, 0, -1, 60f, 25f, 50f, 310f), 0.01f)
+    }
 }

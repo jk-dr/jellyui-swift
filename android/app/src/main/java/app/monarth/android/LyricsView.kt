@@ -75,6 +75,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.BreakIterator
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 // Fullscreen lyrics, built for 120 Hz without dropped frames:
@@ -340,7 +342,8 @@ private fun DrawScope.dots(l: LyricLine, t: Double, ink: Ink, s: Float) {
 /** `song`: whose lines these are. `tappable`: false while they fade out. `unseen`: covered (the full queue) or fading out: the words stop being drawn. `anchor`: where the
  *  sung line rests, down the column (0.4; higher while the small queue covers the lower part). */
 @Composable
-fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modifier, unseen: Boolean = false, tappable: Boolean = true, topInset: Dp = 40.dp, bottomInset: Dp = 200.dp, anchor: Float = 0.4f) = BoxWithConstraints(modifier) {
+fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modifier, unseen: Boolean = false, tappable: Boolean = true, topInset: Dp = 40.dp, bottomInset: Dp = 200.dp, anchor: Float = 0.4f,
+    /** over the small queue: how much of the column is clear of the controls */ shown: Dp? = null) = BoxWithConstraints(modifier) {
     if (lines.isEmpty()) return@BoxWithConstraints
     val d = LocalDensity.current
     val geo = with(d) { val w = lyricWidth(maxWidth).roundToPx(); val s = LYRIC_SIZE.sp.toPx(); remember(lines, w, s) { LyricRows.of(lines, maxOf(1, w), s, density) } }
@@ -355,7 +358,11 @@ fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modif
     val clock = remember { LyricsClock({ time.ahead }, { time.isPlaying }, now, { if (time.mixing) 0.04 else 0.25 }, { time.loop }, { time.lead }) }
     // the sung line now, before the first frame: the screen opens at it
     remember(lines) { clock.set(lines) }
-    fun place(i: Int, a: Float = anchor): Int { val r = i.coerceIn(0, lines.size - 1); return (top + geo.at[r] + geo.rows[r].height * a - viewH * a).roundToInt().coerceIn(0, total - viewH) }
+    fun place(i: Int, a: Float = anchor): Int { val r = i.coerceIn(0, lines.size - 1); return (top + geo.at[r] + geo.rows[r].height * a - viewH * a).let { y ->
+        // over the small queue everything that is being sung stays in view
+        if (shown == null || r != clock.sidx || clock.idx < 0) y
+        else y - with(d) { sungShift(geo.at, r, clock.idx, clock.fill, y.coerceAtLeast(0f) - top, 25.dp.toPx(), viewH * 0.09f, shown.toPx()) }
+    }.roundToInt().coerceIn(0, total - viewH) }
     var browsing by remember { mutableStateOf(false) } // the person is scrolling the lyrics
     // the window changed size (unfolded, turned): scrolled by hand, the same words stay where they were
     val was = remember { Before() }
@@ -367,7 +374,7 @@ fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modif
     SideEffect { was.geo = geo; was.scroll = scroll; was.viewH = viewH; was.top = top }
     LaunchedEffect(viewH) { if (was.up && synced && !browsing && clock.sidx >= 0) scroll.scrollTo(place(clock.sidx)); was.up = true }
 
-    class Hand { var hold = 0.0; var seekedAt = -10.0; val openedAt = now(); var sidx = clock.sidx }
+    class Hand { var hold = 0.0; var seekedAt = -10.0; val openedAt = now(); var sidx = clock.sidx; /** where the column was last sent */ var aim = -1 }
     val hand = remember { Hand() }
     val slide = remember { Slide() }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -383,6 +390,7 @@ fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modif
     if (seen[0] != seeks || seen[1] != starts) { seen[0] = seeks; seen[1] = starts; hand.seekedAt = now(); hand.hold = 0.0 }
     LaunchedEffect(seeks, starts) { clock.step(); restart.intValue++ }
 
+    fun go(i: Int): Int = place(i).also { hand.aim = it }
     // the lines move to the next one
     LaunchedEffect(clock.sidx, geo) {
         val old = hand.sidx; val new = clock.sidx
@@ -395,16 +403,22 @@ fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modif
         // glide). Opened: only while the lines are being put at their place; the song then moving on to its next line glides as always
         val opening = now() - hand.openedAt < 0.8 && (old < 0 || new > old + 1)
         // a bar that repeats in a join: a line or two back, by a short glide
-        if (new < old && old - new <= 4 && time.mixing && now() - hand.seekedAt > 1.0) { scroll.animateScrollTo(place(new), tween(400, easing = GLIDE)); return@LaunchedEffect }
-        if (new < old || opening || new > old + 3) scroll.scrollTo(place(new))
-        else scroll.animateScrollTo(place(new), tween(800, easing = GLIDE))
+        if (new < old && old - new <= 4 && time.mixing && now() - hand.seekedAt > 1.0) { scroll.animateScrollTo(go(new), tween(400, easing = GLIDE)); return@LaunchedEffect }
+        if (new < old || opening || new > old + 3) scroll.scrollTo(go(new))
+        else scroll.animateScrollTo(go(new), tween(800, easing = GLIDE))
+    }
+    // over the small queue: the line that kept the column lower is sung out
+    LaunchedEffect(clock.idx, clock.fill) {
+        if (shown == null || !synced || browsing || now() < hand.hold || clock.sidx < 0 || clock.sidx != hand.sidx) return@LaunchedEffect
+        val to = place(clock.sidx)
+        if (abs(to - hand.aim) > 2) { hand.aim = to; scroll.animateScrollTo(to, tween(800, easing = GLIDE)) }
     }
     // the small queue opened or closed: the sung line glides to its new resting place, with the queue's own curve
     val firstAnchor = remember { floatArrayOf(anchor) }
     LaunchedEffect(anchor) {
         if (firstAnchor[0] == anchor) return@LaunchedEffect
         firstAnchor[0] = anchor
-        if (synced && clock.sidx >= 0) scroll.animateScrollTo(place(clock.sidx, anchor), tween(270, easing = CubicBezierEasing(0.5f, 0f, 0.2f, 1f)))
+        if (synced && clock.sidx >= 0) scroll.animateScrollTo(place(clock.sidx, anchor).also { hand.aim = it }, tween(270, easing = CubicBezierEasing(0.5f, 0f, 0.2f, 1f)))
     }
     LaunchedEffect(scroll) { snapshotFlow { scroll.value }.collect { slide.at(it.toFloat(), browsing, now()) } }
 
@@ -442,6 +456,8 @@ fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modif
         else topFade.animateTo(to, if (past && !byHand) tween(700, 840, EaseInOut) else tween(250, easing = EaseOut))
     }
 
+    // over the small queue the soft top is half as deep: there is less to see, and more of it is whole
+    val short = animateFloatAsState(if (shown != null) 1f else 0f, tween(270), label = "short")
     val canTap = rememberUpdatedState(tappable); val shape = rememberUpdatedState(geo); val list = rememberUpdatedState(scroll)
     val dark = animateFloatAsState(if (time.dimmed) 1f else 0f, tween(400, easing = EaseInOut), label = "paused")
     val paused = remember { { dark.value } }
@@ -474,7 +490,7 @@ fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modif
             }
         }
         .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-        .drawWithContent { drawContent(); drawRect(lyricsFade(topFade.value, size), blendMode = BlendMode.DstIn) }
+        .drawWithContent { drawContent(); drawRect(lyricsFade(topFade.value, short.value, size), blendMode = BlendMode.DstIn) }
         .verticalScroll(scroll)) {
         Layout({
             for (i in range) key(i) {
@@ -489,12 +505,28 @@ fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modif
     }
 }
 
+/** How far down the column stands over the small queue so that what is being sung is in view. `at`: where each row begins. `s`: the line the
+ *  column rests at; `sung`: the one being sung; `fill`: one before it whose last words are still sung (or -1); `scroll`: where the rows'
+ *  own top is; `pad`: the empty space above and below a row's words; `top`, `bottom`: the part of the column that is clear to see. */
+fun sungShift(at: IntArray, s: Int, sung: Int, fill: Int, scroll: Float, pad: Float, top: Float, bottom: Float): Float {
+    fun from(i: Int) = at[i] - scroll + pad
+    fun to(i: Int) = at[i + 1] - scroll - pad
+    val a = if (fill >= 0) min(fill, sung) else sung; val b = max(s, sung)
+    var d = 0f
+    // all of it; if that is too much, from the first line still sung on; and in any case the one being sung, from its beginning
+    if (to(b) > bottom) d = bottom - to(b)
+    if (from(a) + d < top) d = top - from(a)
+    if (to(sung) + d > bottom) d = bottom - to(sung)
+    if (from(sung) + d < top) d = top - from(sung)
+    return d
+}
+
 /** The column's soft top and bottom: eased curves (no visible band where a straight ramp would end). `top`: how far the soft top is on. */
-private fun lyricsFade(top: Float, s: Size): Brush {
+private fun lyricsFade(top: Float, short: Float, s: Size): Brush {
     fun ss(u: Float): Float { val x = u.coerceIn(0f, 1f); return x * x * (3 - 2 * x) }
     val stops = Array(22) { n ->
         val u = (n % 11) / 10f
-        if (n < 11) { val a = ss(u); 0.2f * u to Color.Black.copy(alpha = a + (1 - a) * (1 - top)) } else (0.68f + 0.32f * u) to Color.Black.copy(alpha = ss(1 - u))
+        if (n < 11) { val a = ss(u); 0.2f * (1 - 0.55f * short) * u to Color.Black.copy(alpha = a + (1 - a) * (1 - top)) } else (0.68f + 0.32f * u) to Color.Black.copy(alpha = ss(1 - u))
     }
     return Brush.verticalGradient(*stops, startY = 0f, endY = s.height)
 }

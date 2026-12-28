@@ -163,6 +163,21 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
     val sheet = Animatable(1f)
     val level = Animatable(0f)
     override val qp: Float get() = level.value
+    /** The same for the lyrics and everything above them, in two parts: the way up to the small queue (0..1), and on to the full one
+     *  (0..1). They don't take part in the spring: they come to rest at the small queue's height, and only what is below bounces. */
+    val low = Animatable(0f)
+    val high = Animatable(0f)
+    /** how far the page rides up with the list. What stands above the controls keeps its place while they spring past the small queue, and is
+     *  pushed along only once they reach it: under the header with lyrics, under the name without */
+    fun rides(): Float {
+        val g = geo; val free = g.H - g.foot - g.bottom - g.lift
+        val room = if (showsLyrics) free - (g.top + 76) else (free - (g.top + 64)).let { (it - nameH.value - Places.side(W, it)) / 2 }
+        return maxOf(0f, g.range * min(1f, high.value), g.lifted(qp) - g.lift - max(0f, room))
+    }
+    private fun page(level: Float, spec: AnimationSpec<Float>, holds: Boolean = false) {
+        scope.launch { low.animateTo(level.coerceIn(0f, 1f), spec) }
+        scope.launch { high.animateTo(if (holds) 0f else (level - 1).coerceIn(0f, 1f), spec) }
+    }
     val drift = Animatable(Offset.Zero, Offset.VectorConverter)
     /** 1 while it is held: a touch larger */
     val lift = Animatable(0f)
@@ -243,7 +258,7 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
     override val canLyrics: Boolean get() = !Settings.lyricsHidden && (loading || lines.isNotEmpty())
     override val showsLyrics: Boolean get() = on && (loading || lines.isNotEmpty())
     override val atRest: Boolean get() = sheet.value == 0f && !leaving
-    override fun places() = if (plan.phone) Places.of(W, geo, qp, nameH.value) else plan.stand(nameH.value).art.let { Places(it, it) }
+    override fun places() = if (plan.phone) Places.of(W, geo, low.value.coerceIn(0f, 1f), rides(), nameH.value) else plan.stand(nameH.value).art.let { Places(it, it) }
 
     private var lookFrom by mutableStateOf(CoverLook())
     private var lookTo by mutableStateOf(CoverLook())
@@ -295,12 +310,14 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
 
     // on a tight spring, not set outright: a fast flick is over in three or four touches, and the queue jumped open in as many steps
     // with nothing left to glide. A slow drag still stays under the finger.
-    override fun dragQueue(level: Float) { scope.launch { this@FullState.level.animateTo(level, springy(0.13f, 0.9f, FINE)) } }
-    override fun returnQueue(level: Float) { scope.launch { this@FullState.level.animateTo(level, springy(0.3f, 0.92f, FINE)) } }
+    override fun dragQueue(level: Float, holds: Boolean) { page(level, springy(0.13f, 0.9f, FINE), holds); scope.launch { this@FullState.level.animateTo(level, springy(0.13f, 0.9f, FINE)) } }
+    override fun returnQueue(level: Float) { page(level, springy(0.3f, 0.92f, FINE)); scope.launch { this@FullState.level.animateTo(level, springy(0.3f, 0.92f, FINE)) } }
     /** a short spring: snappy, and it carries on smoothly from wherever the finger let go. A quick flick up into the small queue
      *  overshoots a little and springs back into place, and so does the small queue reached from above */
     override fun setQueue(level: Float, elastic: Boolean) {
         val spec: AnimationSpec<Float> = if (elastic || (level == 1f && qp > 1.03f)) springy(0.42f, 0.6f, FINE) else springy(0.3f, 0.92f, FINE)
+        // (the lyrics and what is above them: there without the bounce)
+        page(level, springy(0.3f, if (level == 1f) 1f else 0.92f, FINE))
         scope.launch { this@FullState.level.animateTo(level, spec) }
     }
 
@@ -518,7 +535,7 @@ fun NowPlaying() = BoxWithConstraints(Modifier.fillMaxSize()) {
             // the small cover closes the screen
             if (it != null && (plan.small || (plan.phone && showLyrics))) Box(col) {
                 val a = if (plan.phone) null else plan.stand(NAME).art
-                Box(Modifier.graphicsLayer { if (a == null) translationY = -max(0f, g.lifted(st.qp) - g.lift).dp.toPx() else translationX = st.moved().dp.toPx() }.offset((a?.left ?: 16f).dp, (a?.top ?: (g.top + 14)).dp).tap(press = false, label = "Close the player") { st.close() }.size(44.dp))
+                Box(Modifier.graphicsLayer { if (a == null) translationY = -st.rides().dp.toPx() else translationX = st.moved().dp.toPx() }.offset((a?.left ?: 16f).dp, (a?.top ?: (g.top + 14)).dp).tap(press = false, label = "Close the player") { st.close() }.size(44.dp))
             }
             val named = if (st.cur == null || st.cur?.id == it?.id) it else st.cur
             if (named != null) Box(col) { ArtStage(st, named, plan.pinned?.let { p -> p == 0f } ?: showLyrics) }
@@ -570,6 +587,9 @@ private fun androidx.compose.foundation.layout.BoxScope.CloseQueue(st: FullState
 
 // MARK: - The lyrics' place
 
+/** the lyrics over the small queue are drawn at this size */
+private const val SMALLER = 0.82f
+
 /** The lyrics column: 76 under the status bar, 222 above the bottom (in a layout with two parts: its pane); and what stands there while they load, or can't. */
 @Composable
 private fun LyricsLayer(st: FullState, early: Boolean, woke: Int, showLyrics: Boolean, queued: Boolean) {
@@ -580,15 +600,15 @@ private fun LyricsLayer(st: FullState, early: Boolean, woke: Int, showLyrics: Bo
     val cut by remember { derivedStateOf { st.plan.phone && st.qp > 0.001f } }
     Box(Modifier.fillMaxSize().graphicsLayer {
         val q = st.qp
-        if (phone) translationY = -max(0f, g.lifted(q) - g.lift).dp.toPx()
+        if (phone) translationY = -st.rides().dp.toPx()
         // (beside the player the queue takes their place: they go before it comes)
-        alpha = ((if (!phone) 1 - 2 * q else ((1.95f - q) / 0.5f).coerceIn(0f, 1f) /* (gone before the full queue is there, but not for a pull that springs back) */) * if (fades()) st.words.value else max(0f, 1 - 1.3f * max(0f, st.cover))).coerceIn(0f, 1f)
+        alpha = ((if (!phone) 1 - 2 * q else ((0.95f - st.rides() / g.range) / 0.5f).coerceIn(0f, 1f) /* (gone before the full queue is there, but not for a pull that springs back) */) * if (fades()) st.words.value else max(0f, 1 - 1.3f * max(0f, st.cover))).coerceIn(0f, 1f)
         compositingStrategy = if (cut) CompositingStrategy.Offscreen else CompositingStrategy.Auto
     }.drawWithContent {
         drawContent()
         // the risen controls cover the column's lower part: the lines fade out above them
         if (cut) {
-            val y2 = (g.H - g.foot - g.bottom - min(g.lifted(st.qp), g.lift)).dp.toPx(); val y1 = y2 - (0.14f * g.lift * st.qp.coerceIn(0f, 1f)).dp.toPx()
+            val y2 = (g.H - g.foot - g.bottom - max(0f, g.lifted(st.qp) - st.rides())).dp.toPx(); val y1 = y2 - (0.14f * g.lift * st.qp.coerceIn(0f, 1f)).dp.toPx()
             drawRect(Brush.verticalGradient(listOf(Color.Black, Color.Transparent), y1, max(y1 + 1, y2)), blendMode = BlendMode.DstIn)
         }
     }) {
@@ -626,18 +646,18 @@ private fun LyricsLayer(st: FullState, early: Boolean, woke: Int, showLyrics: Bo
                 // a little smaller while the small queue covers the lower part: the whole sung line fits over the controls, and the start of
                 // the next (drawn smaller, not laid out anew: the lines break where they did)
                 if (phone) {
-                    val s = 1 - 0.18f * st.qp.coerceIn(0f, 1f); scaleX = s; scaleY = s
+                    val s = 1 - (1 - SMALLER) * st.low.value.coerceIn(0f, 1f); scaleX = s; scaleY = s
                     transformOrigin = TransformOrigin(18.dp.toPx() / max(1f, size.width), (g.top + 76).dp.toPx() / max(1f, size.height))
                 }
             }) {
                 CompositionLocalProvider(LocalInk provides (c.ink ?: st.look.ink)) {
                     LyricsView(c.lines, c.song, area, unseen = unseen, tappable = !gone && showLyrics && !queued && c.song == st.lyricsFor, topInset = if (phone) (-12).dp else 32.dp, bottomInset = ((if (phone) g.H else p.height) * 0.4f).dp,
-                        anchor = if (risen) 0.2f else 0.4f)
+                        anchor = if (risen) 0.2f else 0.4f, shown = if (risen) ((g.H - g.top - 76 - g.foot - g.bottom - 1.14f * g.lift) / SMALLER).dp else null)
                 }
             }
         }
         // centred on the screen, not the column; and in what is still seen over the risen controls
-        val middle = if (phone) area.offset(23.dp).graphicsLayer { translationY = (-min(g.lifted(st.qp), g.lift) / 2).dp.toPx() } else area
+        val middle = if (phone) area.offset(23.dp).graphicsLayer { translationY = (-g.lift * st.low.value.coerceIn(0f, 1f) / 2).dp.toPx() } else area
         // (only if they take a moment: lyrics that are nearly there don't flash it first)
         AnimatedVisibility(st.loading && st.lines.isEmpty() && showLyrics, middle, enter = fadeIn(tween(200, 300, EaseIn)), exit = fadeOut(tween(150, easing = EaseOut))) {
             Box(Modifier.fillMaxSize(), Alignment.Center) { ShimmerText("Loading lyrics", lato(LYRIC_SIZE), st.look.ink.color()) }

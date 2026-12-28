@@ -20,7 +20,7 @@ android {
         applicationId = "app.monarth.android"
         minSdk = 31
         targetSdk = 36
-        versionCode = 20
+        versionCode = 21
         versionName = "1.0.0"
         buildConfigField("boolean", "DOORS", "false") // the tests' own ways in (Tour)
     }

@@ -38,9 +38,10 @@ class QGeo(val H: Float, val top: Float, val bottom: Float, /** the height of th
 class Places(val small: Rect, val large: Rect) {
     companion object {
         fun side(W: Float, room: Float) = max(72f, min(420f, min(W * 0.82f, room - 90)))
-        fun of(W: Float, g: QGeo, qp: Float, nameH: Float): Places {
-            val L = g.lifted(qp); val up = max(0f, L - g.lift)
-            val room = g.H - (g.top + 64) - (g.foot + g.bottom + min(L, g.lift))
+        fun of(W: Float, g: QGeo, qp: Float, nameH: Float) = of(W, g, qp.coerceIn(0f, 1f), max(0f, g.lifted(qp) - g.lift), nameH)
+        /** `low`: how much of the way to the small queue has been gone, `up`: how far it all rides up past that */
+        fun of(W: Float, g: QGeo, low: Float, up: Float, nameH: Float): Places {
+            val room = g.H - (g.top + 64) - (g.foot + g.bottom + low * g.lift)
             val side = side(W, room); val x = (W - side) / 2; val y = g.top + 64 + (room - nameH - side) / 2 - up
             return Places(Rect(16f, g.top + 14 - up, 60f, g.top + 58 - up), Rect(x, y, x + side, y + side))
         }
@@ -121,8 +122,9 @@ interface FullStage {
     val carries: Boolean get() = true
     /** a layout with its own rule for where a swipe may begin */
     fun ownZone(p: Offset): Zone? = null
-    /** the queue follows the finger to this level; it springs back to a level */
-    fun dragQueue(level: Float)
+    /** the queue follows the finger to this level; it springs back to a level. (`holds`: pulled up from no queue, the page above the
+     *  controls stops at the small queue's height) */
+    fun dragQueue(level: Float, holds: Boolean)
     fun returnQueue(level: Float)
     fun setQueue(level: Float, elastic: Boolean)
     fun dragSheet(y: Float)
@@ -217,7 +219,7 @@ class FullSwipe(private val s: FullStage, private val start: Offset, private val
             else mode = if (t.y > 0 && (base == 0f || (base == 1f && start.y < s.geo.top + 64))) Mode.sheet else if (t.y < 0 && edge) return else Mode.queue
         }
         if (mode == Mode.sheet) { pull = max(pull, t.y); s.dragSheet(max(0f, t.y)) }
-        else { val l = s.geo.level(s.geo.lifted(base) - t.y); qPeak = max(qPeak, l); s.dragQueue(l) }
+        else { val l = s.geo.level(s.geo.lifted(base) - t.y); qPeak = max(qPeak, l); s.dragQueue(l, base == 0f) }
     }
 
     /** let go, `v` dp a second */
