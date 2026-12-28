@@ -106,17 +106,17 @@ struct MiniPlayer: View {
 
     var body: some View {
         if let it = pm.current {
-            let fav = Favs.isFav(it)
+            let fav = Favs.isFav(it), waiting = pm.awaiting
             // the web's phone player bar: cover, name and artist, then Back / Play / Next on one row; times and the bar under it
             VStack(spacing: 2) {
                 HStack(spacing: 12) {
                     Button { tap { open() } } label: {
                         HStack(spacing: 12) {
-                            Pic_(Pic.square(it, 160), radius: 8).frame(width: 52, height: 52)
+                            Pic_(waiting ? nil : Pic.square(it, 160), radius: 8).frame(width: 52, height: 52)
                             VStack(alignment: .leading, spacing: 1) {
-                                MarqueeText(text: it.title, font: .q(15), color: .pink)
+                                MarqueeText(text: waiting ? "Waiting For Songs" : it.title, font: .q(15), color: .pink)
                                 // lighter than the usual dim grey, with a soft shadow: readable over any cover's colour
-                                MarqueeText(text: it.artistLine, font: .q(12), color: Color.white.opacity(0.68))
+                                MarqueeText(text: waiting ? "Guests can add them" : it.artistLine, font: .q(12), color: Color.white.opacity(0.68))
                                     .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -143,9 +143,9 @@ struct MiniPlayer: View {
                     .allowsHitTesting(false)
             }
             .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .task(id: it.id) {
+            .task(id: waiting ? "" : it.id) {
                 // the cover's average colour, darkened, as the web's bar does
-                guard let u = Pic.square(it, 160), let c = await CoverColours.load(u) else {
+                guard !waiting, let u = Pic.square(it, 160), let c = await CoverColours.load(u) else {
                     if !Task.isCancelled { withAnimation(.easeInOut(duration: 0.3)) { tint = Color(red: 0.19, green: 0.05, blue: 0.07) } } // no cover: Monarth's own
                     return
                 }
@@ -552,7 +552,8 @@ struct NowPlaying: View {
         let v = grab ?? cross.map { $0.comes == past ? 0 : 1 } ?? (showLyrics ? 0 : 1)
         let spots = places
         let noLyrics = !loading && lines.isEmpty
-        let cover = it.flatMap { Pic.square($0, 160) }
+        let waiting = pm.awaiting // the queue ran out and guests are invited: no song is shown
+        let cover = waiting ? nil : it.flatMap { Pic.square($0, 160) }
         let ink = look.ink
 
         ZStack {
@@ -593,7 +594,13 @@ struct NowPlaying: View {
                 .allowsHitTesting(showLyrics)
                 .id(turn)
                 .transition(.opacity)
-            } }
+            } }.opacity(waiting ? 0 : 1).animation(.easeInOut(duration: 0.5), value: waiting)
+            if waiting {
+                ShimmerText(text: "Waiting For Songs", font: .lato(30), color: ink.color())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).padding(.top, top + 76).padding(.bottom, 222 + bottom).offset(y: -low * g.lift / 2)
+                    .modifier(RidesUp(ride: ride)).allowsHitTesting(false)
+                    .transition(.opacity.animation(.easeInOut(duration: 0.5)))
+            }
             do {
                 // no lyrics (or hidden): the cover and the name fill the space, centred
                 // the column sits between the header room and the controls; as the controls rise over the small queue only the cover
@@ -686,6 +693,7 @@ struct NowPlaying: View {
                 .animation(calm, value: [low, high])
                 .animation(.easeOut(duration: 0.25), value: nameH) // (the spinner under the name going)
                 .allowsHitTesting(false)
+                .opacity(waiting ? 0 : 1).animation(.easeInOut(duration: 0.5), value: waiting).accessibilityHidden(waiting)
 
                 // the name itself: a tap lists the song's album and artists to go to, a swipe is the screen's as beside it
                 let area = showLyrics ? CGRect(x: spots.small.maxX + 14, y: spots.small.minY, width: UIScreen.main.bounds.width - 134, height: 44)
@@ -1132,6 +1140,7 @@ struct NowPlaying: View {
             // no contentShape here: the padding below the bar is part of this view, and a shape over it swallowed every tap on the buttons under it
             // no layout animation inside the bar: the sheet's opening animation slid the times in from the top-left corner
             PlayBar(duration: pm.duration, ink: ink).geometryGroup().padding(.horizontal, 16).padding(.bottom, 131 + bottom)
+                .opacity(pm.awaiting ? 0 : 1).animation(.easeInOut(duration: 0.5), value: pm.awaiting).allowsHitTesting(!pm.awaiting)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }

@@ -222,7 +222,7 @@ struct RootView: View {
         .animation(.easeInOut(duration: 0.25), value: n.play?.id)
         .environment(nav)
         .modifier(ConfirmHost())
-        .overlay { ToastLayer() }
+        .overlay { ZStack { ToastLayer(); InviteNote() } }
         .sheet(item: Binding(get: { PlaylistEditor.shared.target }, set: { PlaylistEditor.shared.target = $0 })) { PlaylistSheet(target: $0) }
         .sheet(item: Binding(get: { SongEq.shared.song }, set: { SongEq.shared.song = $0 })) { SongEqSheet(it: $0).environment(player).environment(nav) }
         .sheet(isPresented: Binding(get: { Invite.shared.open }, set: { Invite.shared.open = $0 })) { InviteSheet() }

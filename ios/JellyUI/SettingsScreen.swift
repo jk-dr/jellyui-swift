@@ -1,5 +1,6 @@
 import SwiftUI
 import CoreImage.CIFilterBuiltins
+import UserNotifications
 
 struct Option<T: Hashable>: Hashable { var value: T; var label: String }
 
@@ -1105,8 +1106,41 @@ private struct PasswordSheet: View {
     private(set) var live: Live?
     /// false: this server has no such thing, or its owner doesn't want it. As last heard from it
     private(set) var can = UserDefaults.standard.bool(forKey: "inviteCan") { didSet { UserDefaults.standard.set(can, forKey: "inviteCan") } }
-    var open = false
+    var open = false { didSet { seen() } }
     private(set) var failed: String?
+
+    // MARK: the notice at the top
+
+    /// Who and what waits for the host, and the songs that came in by themselves since the host last looked. It stays until then.
+    struct Note: Equatable { let id: String, text: String }
+    private var news: [Note] = []
+    private var putAway: Set<String> = []
+    private var newest: String?
+    private var notes: [Note] {
+        guard let l = live else { return [] }
+        return l.guests.filter { !$0.inside }.map { Note(id: $0.id, text: "\($0.name) wants to join") } + l.requests.filter(\.open).map { Note(id: $0.rid, text: "\($0.name) asks for \($0.title)") } + news
+    }
+    /// the newest of them, and how many more there are
+    var note: (text: String, more: Int)? {
+        let n = notes
+        guard !open, n.contains(where: { !putAway.contains($0.id) }), let first = n.first(where: { $0.id == newest }) ?? n.last else { return nil }
+        return (first.text, n.count - 1)
+    }
+    /// looked at, or swiped away: it comes back with the next one
+    func seen() { news = []; putAway = Set(notes.map(\.id)); newest = nil; outside() }
+
+    @ObservationIgnored private var posted: String?
+    /// With the app away: one notification of the phone's, replaced each time with the newest and the count.
+    func outside() {
+        let c = UNUserNotificationCenter.current()
+        guard Front.away, let n = note else { if posted != nil { posted = nil; c.removeDeliveredNotifications(withIdentifiers: ["invite"]) }; return }
+        let body = n.more > 0 ? "+\(n.more) more" : "Tap to answer"
+        guard posted != n.text + body else { return }
+        posted = n.text + body
+        let x = UNMutableNotificationContent()
+        x.title = n.text; x.body = body
+        c.add(UNNotificationRequest(identifier: "invite", content: x, trigger: nil))
+    }
     /// guests and songs that wait for the host
     var waiting: Int { (live?.guests.filter { !$0.inside }.count ?? 0) + (live?.requests.filter(\.open).count ?? 0) }
 
@@ -1142,15 +1176,19 @@ private struct PasswordSheet: View {
     private func take(_ l: Live?) {
         let was = live
         if l != live { live = l }
-        guard let l else { polling?.cancel(); polling = nil; told = nil; if was != nil { done = [] }; return }
+        guard let l else {
+            polling?.cancel(); polling = nil; told = nil
+            if was != nil { done = []; news = []; putAway = []; PlayerModel.shared.doneWaiting() }
+            outside(); return
+        }
         // who or what is new since: said, unless the window shows it
-        if let was, !open {
-            if let g = l.guests.last(where: { g in !g.inside && !was.guests.contains { $0.id == g.id } }) { Toast.shared.say("\(g.name) wants to join") }
-            else if let r = l.requests.last(where: { r in r.open && !was.requests.contains { $0.rid == r.rid } }) { Toast.shared.say("\(r.name) asks for \(r.title)") }
+        if let was {
+            if let g = l.guests.last(where: { g in !g.inside && !was.guests.contains { $0.id == g.id } }) { newest = g.id }
+            if let r = l.requests.last(where: { r in r.open && !was.requests.contains { $0.rid == r.rid } }) { newest = r.rid }
         }
         // library songs that need no OK wait in the list until this phone has taken them
         for r in l.requests where r.state == "accepted" || r.state == nil && r.itemId != nil {
-            if !done.contains(r.rid) { answer(r, true) } else if owed[r.rid] == nil, !busy.contains(r.rid) { taken(r.rid) } // (added, and the server hasn't heard)
+            if !done.contains(r.rid) { byThemselves[r.rid] = "\(r.name) added \(r.title)"; answer(r, true) } else if owed[r.rid] == nil, !busy.contains(r.rid) { taken(r.rid) } // (added, and the server hasn't heard)
         }
         if polling == nil { polling = Task { [weak self] in
             while !Task.isCancelled {
@@ -1159,8 +1197,10 @@ private struct PasswordSheet: View {
                 await self.look()
             }
         } }
-        now(); pay()
+        now(); pay(); outside()
     }
+    /// songs that needed no OK, and what is said of each once it is in the queue
+    @ObservationIgnored private var byThemselves: [String: String] = [:]
 
     /// What guests see as playing: its name, artist and cover, nothing else.
     func now() {
@@ -1180,7 +1220,12 @@ private struct PasswordSheet: View {
         do { take(try JSONDecoder().decode(Answer.self, from: try await Api.request("/Monarth/Invite" + path, method: method, body: body, quiet: true)).live); return true }
         catch { failed = "That didn't work. Check the connection and try again."; await look(); return false }
     }
-    func start(hours: Int, rotate: Int, askGuests: Bool, askSongs: Bool) async { told = nil; done = []; _ = await send("", "POST", ["hours": hours, "rotate": rotate, "askGuests": askGuests, "askSongs": askSongs]) }
+    func start(hours: Int, rotate: Int, askGuests: Bool, askSongs: Bool, empty: Bool = false) async {
+        told = nil; done = []
+        guard await send("", "POST", ["hours": hours, "rotate": rotate, "askGuests": askGuests, "askSongs": askSongs]) else { return }
+        if empty { PlayerModel.shared.emptyForGuests() }
+        _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) // (for when the phone is in a pocket)
+    }
     func change(_ what: [String: Any]) { Task { _ = await send("", "PATCH", what) } }
     func stop() async { _ = await send("", "DELETE") }
     func guest(_ g: Guest, _ yes: Bool) { Task { _ = g.inside ? await send("/Guests/\(g.id)", "DELETE") : await send("/Guests/\(g.id)", "POST", ["accept": yes]) } }
@@ -1214,11 +1259,44 @@ private struct PasswordSheet: View {
                     let it = try await Api.item(id, live: true)
                     owed[rid] = nil
                     PlayerModel.shared.addToQueue([it]); taken(rid)
-                    if !open { Toast.shared.say("Added \(it.title)") }
+                    if let s = byThemselves.removeValue(forKey: rid), !open { news.append(Note(id: rid, text: s)); newest = rid; outside() }
                 } catch let e as ApiError where e.status == 404 { owed[rid] = nil } catch { break } // (tried again with the next look)
             }
             adding = false
         }
+    }
+}
+
+/// Who asks for what, at the top over everything, until it is looked at (a tap) or put away (a swipe up).
+struct InviteNote: View {
+    @State private var inv = Invite.shared
+    @State private var pull: CGFloat = 0
+    var body: some View {
+        VStack {
+            if let n = inv.note {
+                HStack(spacing: 10) {
+                    Sym("person.2.fill", 15).foregroundStyle(Color.pink)
+                    Text(n.text).font(.q(15)).foregroundStyle(Color(hex: 0xf2f2f2)).lineLimit(1).contentTransition(.opacity)
+                    if n.more > 0 {
+                        Text("+\(n.more)").font(.q(13)).foregroundStyle(Color.bg).contentTransition(.numericText()).padding(.horizontal, 8).frame(height: 22).background(Color.pink, in: Capsule())
+                    }
+                }
+                .padding(.horizontal, 18).frame(height: 46).background(Color(hex: 0x26262a), in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.1), lineWidth: 0.5)).shadow(color: .black.opacity(0.4), radius: 12, y: 4)
+                .contentShape(Capsule())
+                .onTapGesture { inv.show() }
+                .gesture(DragGesture().onChanged { pull = min(0, $0.translation.height) }.onEnded { d in
+                    if d.translation.height < -14 { inv.seen() }
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { pull = 0 }
+                })
+                .offset(y: pull).padding(.horizontal, 24)
+                .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 4)
+        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: inv.note.map { "\($0.text)\($0.more)" })
     }
 }
 
@@ -1240,6 +1318,7 @@ struct InviteSheet: View {
     @State private var rotate = 20.0
     @State private var askGuests = true
     @State private var askSongs = true
+    @AppStorage("inviteEmpty") private var empty = true
     @State private var busy = false
     @State private var stopping = false
     @State private var removed = false
@@ -1283,7 +1362,10 @@ struct InviteSheet: View {
             ToggleRow(label: "Approve guests", value: $askGuests)
             ToggleRow(label: "Approve songs", value: $askSongs)
         }
-        big("Start inviting", Color.pink) { busy = true; await inv.start(hours: hours, rotate: Int(rotate), askGuests: askGuests, askSongs: askSongs); busy = false }.opacity(busy ? 0.5 : 1).disabled(busy)
+        SGroup(note: "Clears what is queued now. The song that is playing finishes, then the player waits for your guests' songs.") {
+            ToggleRow(label: "Start with an empty queue", value: $empty)
+        }
+        big("Start inviting", Color.pink) { busy = true; await inv.start(hours: hours, rotate: Int(rotate), askGuests: askGuests, askSongs: askSongs, empty: empty); busy = false }.opacity(busy ? 0.5 : 1).disabled(busy)
     }
 
     @ViewBuilder private func going(_ l: Invite.Live) -> some View {
