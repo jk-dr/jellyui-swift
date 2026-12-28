@@ -284,6 +284,8 @@ object Together {
     private inline fun apply(f: () -> Unit) { val was = applying; applying = true; try { f() } finally { applying = was } }
     private var editing: Job? = null
     private var editRev = 0
+    /** the songs that weren't in the library when last heard of: the server files those that are soon to play */
+    private val outside = mutableSetOf<String>()
 
     private fun tell(s: Item): Map<String, Any?> = buildMap {
         put("key", s.tk ?: ""); put("itemId", s.id)
@@ -317,6 +319,11 @@ object Together {
         val cur = PlayerModel.current?.tk
         if (q.map { it.tk } != PlayerModel.queue.map { it.tk }) apply { PlayerModel.follow(q, q.indexOfFirst { it.tk == cur }.takeIf { it >= 0 }) }
         set(r.timeline)
+        for (s in songs) {
+            val id = s.itemId ?: continue
+            if (s.external == true) outside += id
+            else if (outside.remove(id) && PlayerModel.queue.firstOrNull { it.id == id }?.let { PlayerModel.isOnline(it) } == true) { DebugLog.log("together", "a song has been filed"); PlayerModel.serverSaved(id) }
+        }
         if (lost.isNotEmpty()) fill(lost)
     }
     /** The names, pictures and artists of songs that were put in elsewhere. */

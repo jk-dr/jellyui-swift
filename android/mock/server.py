@@ -168,6 +168,13 @@ class State:
     def tick(self):
         now, out = time.time(), []
         with self.lock:
+            r = self.room
+            if r and r.queue and r.line and r.line.get("playing"):  # the song that plays in a room, and the next two, are filed by themselves
+                keys = [x["key"] for x in r.queue]
+                k = keys.index(r.at()[0]) if r.at()[0] in keys else 0
+                for x in r.queue[k:k + 3]:
+                    if x["external"]:
+                        self.filed.setdefault(norm(x["itemId"]), now + self.sw["saveSec"])
             for i, at in list(self.filed.items()):
                 s = self.online.get(i)
                 if s is not None and at <= now and i not in self.lib.items:
@@ -196,6 +203,12 @@ class State:
                 if now - at >= self.sw["libSec"] and not self.owned(t):
                     self.take_in(t)
         for m in out:
+            if m["type"] == "songSaved":
+                if self.room and any(norm(x["itemId"]) == m["id"] and x["external"] for x in self.room.queue):
+                    for x in self.room.queue:
+                        x["external"] = x["external"] and norm(x["itemId"]) != m["id"]
+                    self.room.tell(True)
+                    continue  # (in a room it is the queue that says so)
             self.push(m)
 
     def owned(self, t):
@@ -1474,7 +1487,7 @@ def bad(code, why):
 
 def entry(o, by="admin"):
     it = S.find(o["itemId"])
-    return {"key": o["key"], "itemId": o["itemId"], "title": it and it["Name"], "artist": ", ".join((it or {}).get("Artists") or []), "external": False,
+    return {"key": o["key"], "itemId": o["itemId"], "title": it and it["Name"], "artist": ", ".join((it or {}).get("Artists") or []), "external": norm(o["itemId"]) in S.online and norm(o["itemId"]) not in S.lib.items,
             "length": (it or {}).get("RunTimeTicks", 0) / 10000 or o.get("length") or 60000, "by": by, "rid": o.get("rid")}
 
 

@@ -14,8 +14,8 @@ adb logcat -c
 room '{"start":[4,9,3],"away":[9],"may":"control"}'
 adb shell am start -a android.intent.action.VIEW -d "'monarth://join?secret=s3cret'" >/dev/null; sleep 4
 tap_text "Join"; sleep 3; key HOME
-for _ in $(seq 25); do ! notes | grep -q "the next song is filed" || break; sleep 1; done
-notes | grep -q "the next song is filed" || { notes | tail -20; fail "the song isn't filed before its turn"; }
+for _ in $(seq 25); do ! notes | grep -qE "the next song is filed|a song has been filed" || break; sleep 1; done
+notes | grep -qE "the next song is filed|a song has been filed" || { notes | tail -20; fail "the song isn't filed before its turn"; }
 room '{"do":"seek","position":2000}'; sleep 3; room '{"offer":true}'
 for _ in $(seq 40); do ! notes | grep -q "ms, in a mix" || break; sleep 1; done
 notes | tail -30

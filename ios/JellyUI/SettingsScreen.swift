@@ -1745,6 +1745,8 @@ final class Together {
     @ObservationIgnored private var applying = false
     @ObservationIgnored private var editing: Task<Void, Never>?
     @ObservationIgnored private var editRev = 0
+    /// the songs that weren't in the library when last heard of: the server files those that are soon to play
+    @ObservationIgnored private var outside: Set<String> = []
 
     private static func told(_ s: Item) -> [String: Any] {
         var o: [String: Any] = ["key": s.tk ?? "", "itemId": s.id]
@@ -1787,6 +1789,11 @@ final class Together {
             applying = false
         }
         set(r.timeline)
+        for s in songs {
+            guard let id = s.itemId else { continue }
+            if s.external == true { outside.insert(id) }
+            else if outside.remove(id) != nil, let it = p.queue.first(where: { $0.id == id }), p.isOnline(it) { DebugLog.log("together", "a song has been filed"); p.serverSaved(id) }
+        }
         if !lost.isEmpty { fill(lost) }
     }
     /// The names, pictures and artists of songs that were put in elsewhere.
