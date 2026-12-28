@@ -63,7 +63,9 @@ guest '{"name":"Alex","do":"jump","key":"g r8"}'
 for _ in $(seq 12); do [ "$(told)" != "r6" ] || break; sleep 1; done
 [ "$(told)" = "r6" ] || fail "a guest's jump: the queue is $(told)"
 # a guest's own permissions
-tap $SHARE; sleep 2; tap_text "Invite to queue"; sleep 3; tap_like "Let Alex in"; sleep 3; reach "Alex's permissions"; tap_like "Alex's permissions"; sleep 2; reach "Can skip and pause"; shot theirs-own
+# (paused, for the screen to be read; opened by the notice at the top)
+guest '{"name":"Alex","do":"pause"}'; sleep 3
+tap 540 170; sleep 3; tap_like "Let Alex in"; sleep 3; reach "Alex's permissions"; tap_like "Alex's permissions"; sleep 2; reach "Can skip and pause"; shot theirs-own
 tap_text "Can skip and pause"; sleep 2; tap_text "By vote"; sleep 3; shot allowed
 curl -fsS -G --data-urlencode "path=/Invite/Guests" "$SERVER/__log" | python3 -c 'import json, sys; sys.exit([e["body"] for e in json.load(sys.stdin) if e["method"] == "PATCH"] != [{"playback": "vote"}])' || fail "a guest's own permission was not sent"
 key BACK; sleep 2
