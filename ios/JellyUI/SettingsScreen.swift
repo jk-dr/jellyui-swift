@@ -2267,7 +2267,7 @@ struct JoinSheet: View {
                         finder
                         big("Manual Code", .white, Color.surfaceHi) { tog.typing(); manual = true; DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { typing = true } }
                     }
-                    if let o = tog.other { big("Join your other device" + (o.song?.title.map { ": \($0)" } ?? ""), .black, .white) { tog.joinOther() } }
+                    if tog.other != nil { big("Join Your Other Device", .black, .white) { tog.joinOther() } }
                 }
                 if let f = tog.failed { Text(f).font(.q(14)).foregroundStyle(Color.danger).multilineTextAlignment(.center).frame(maxWidth: .infinity) }
             }
