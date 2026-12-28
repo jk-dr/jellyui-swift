@@ -139,7 +139,7 @@ object Invite {
                                   /** what guests may do to the player: "none", "vote" or "control" */ val playback: String? = null, val commands: List<Command> = emptyList()) {
         val mode get() = approval ?: if (askSongs) "external" else "none"
     }
-    @Serializable data class Command(val cid: String, @SerialName("do") val act: String, val key: String? = null, val index: Int? = null)
+    @Serializable data class Command(val cid: String, @SerialName("do") val act: String, val key: String? = null, val index: Int? = null, /** (seek) seconds of the song on the screen */ val position: Double? = null)
     @Serializable private data class Answer(val live: Live? = null)
     @Serializable private data class Got(val itemId: String? = null)
 
@@ -168,7 +168,7 @@ object Invite {
     }
     private var putAway by mutableStateOf(emptySet<String>())
     private var newest by mutableStateOf<String?>(null)
-    private val notes: List<Note> get() = live?.guests.orEmpty().filter { !it.inside }.map { Note(guest = it) } + asks.map { Note(ask = it) }
+    private val notes: List<Note> get() = asks.map { Note(ask = it) }
     /** the newest of them, and how many more there are */
     val note: Pair<Note, Int>? get() {
         if (open) return null
@@ -198,7 +198,7 @@ object Invite {
 
     var failed by mutableStateOf<String?>(null); private set
     /** guests and songs that wait for the host */
-    val waiting: Int get() = live?.let { l -> l.guests.count { !it.inside } + asks.size } ?: 0
+    val waiting: Int get() = asks.size
 
     private var polling: Job? = null
     private var told: String? = null
@@ -257,10 +257,17 @@ object Invite {
         } catch (e: CancellationException) { throw e } catch (e: ApiError) { if (e.status == 404) { can = false; take(null) } } catch (_: Exception) {}
     }
 
+    private val letIn = HashSet<String>()
     private fun take(new: Live?) {
         val was = live
         clock(new?.now)?.let { val a = it - System.currentTimeMillis(); if (abs(a - ahead) > 1500) ahead = a }
-        val l = new?.copy(now = null, requests = new.requests.filter { !(it.rid in busy && it.open) }) // (answered here, and the answer is on its way)
+        // (whoever has the code may come in. An invitation from before, or a server that still holds them back: let in)
+        if (new != null) {
+            if (new.askGuests) change("askGuests", false)
+            for (g in new.guests) if (!g.inside && letIn.add(g.id)) guest(g, true)
+        }
+        // (answered here, and the answer is on its way)
+        val l = new?.copy(now = null, requests = new.requests.filter { !(it.rid in busy && it.open) }, guests = new.guests.filter { it.inside })
         live = l
         if (l == null) {
             polling?.cancel(); polling = null; told = null
@@ -275,8 +282,8 @@ object Invite {
         for (r in l.requests) order(r.rid)
         // who or what is new since: said, unless the window shows it
         if (was != null) {
-            val g = l.guests.lastOrNull { g -> !g.inside && was.guests.none { it.id == g.id } }; val r = asks.lastOrNull { r -> was.requests.none { it.rid == r.rid } }
-            (r?.rid ?: g?.id)?.let { newest = it }
+            val r = asks.lastOrNull { r -> was.requests.none { it.rid == r.rid } }
+            r?.rid?.let { newest = it }
         }
         // songs that need no OK wait in the list until this phone has taken them, also those the server would ask about
         // (so do those accepted on another device, and those whose answer was lost on its way here)
@@ -302,9 +309,12 @@ object Invite {
             "previous" -> PlayerModel.previous()
             "play" -> if (!PlayerModel.isPlaying) PlayerModel.play()
             "pause" -> if (PlayerModel.isPlaying) PlayerModel.pause()
+            "seek" -> c.position?.let { s -> if (PlayerModel.current != null) PlayerModel.seek(s.coerceIn(0.0, maxOf(0.0, (PlayerModel.duration.takeIf { it > 1 } ?: (s + 0.5)) - 0.5))) }
             "jump" -> (c.key ?: c.index?.let { sent?.keys?.getOrNull(it) }).let { k -> upcoming().firstOrNull { it.key == k } }?.let { PlayerModel.jump(it.at) }
         }
-        App.main { try { Api.request("/Monarth/Invite/Commands/${c.cid}", method = "POST", body = emptyMap<String, Any?>(), quiet = true, keep = false) } catch (e: CancellationException) { throw e } catch (_: Exception) {} }
+        App.main { try { Api.request("/Monarth/Invite/Commands/${c.cid}", method = "POST", body = emptyMap<String, Any?>(), quiet = true, keep = false) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            // (until it is confirmed the server doesn't listen to where the song is: it is told once more now)
+            if (c.act == "seek") sent = sent?.copy(song = "?") }
     }
 
     private class Next(val song: Item, val key: String, val rid: String?, val at: Int)
@@ -325,11 +335,12 @@ object Invite {
     private var counted: Counted? = null
 
     /** what the server was last told of the player */
-    private data class Told(val keys: List<String>, val on: Boolean, val song: String, val duration: Double, val position: Double, val at: Long = SystemClock.elapsedRealtime()) {
+    private data class Told(val keys: List<String>, val on: Boolean, val song: String, val duration: Double, val position: Double, val mix: Double?, val at: Long = SystemClock.elapsedRealtime()) {
         /** where the song would be now if it just went on from there */
-        val expected get() = position + if (on) (SystemClock.elapsedRealtime() - at) / 1000.0 else 0.0
+        private val gone get() = if (on) (SystemClock.elapsedRealtime() - at) / 1000.0 else 0.0
+        val expected get() = position + gone
         /** the same, but for the time that has gone by since */
-        fun still(t: Told) = keys == t.keys && on == t.on && song == t.song && abs(duration - t.duration) < 1 && (song.isEmpty() || abs(expected - t.position) < 1.5)
+        fun still(t: Told) = keys == t.keys && on == t.on && song == t.song && abs(duration - t.duration) < 1 && (song.isEmpty() || abs(expected - t.position) < 1.5) && (mix == null) == (t.mix == null) && abs((mix ?: 0.0) - gone - (t.mix ?: 0.0) + (if (mix == null) gone else 0.0)) < 1.5
     }
     private var following: Job? = null
     private var sent: Told? = null
@@ -344,12 +355,14 @@ object Invite {
             try {
                 while (hosting) {
                     val next = upcoming().take(50); val song = if (PlayerModel.awaiting) "" else PlayerModel.current?.id ?: ""
-                    val t = Told(next.map { it.key }, PlayerModel.isPlaying, song, PlayerModel.duration.takeIf { it > 0 } ?: PlayerModel.current?.seconds ?: 0.0, maxOf(0.0, PlayerModel.now))
+                    val t = Told(next.map { it.key }, PlayerModel.isPlaying, song, PlayerModel.duration.takeIf { it > 0 } ?: PlayerModel.current?.seconds ?: 0.0, maxOf(0.0, PlayerModel.now), PlayerModel.mixComing()?.first)
                     if (last?.still(t) != true) steady = t.at
                     val quick = sent.let { it == null || it.on != t.on || it.song != t.song }
                     if (System.currentTimeMillis() > rest && now() && (quick || SystemClock.elapsedRealtime() - steady >= 1000) && sent?.still(t) != true) {
-                        val b = mutableMapOf<String, Any?>("playing" to t.on, "jump" to true)
+                        val b = mutableMapOf<String, Any?>("playing" to t.on, "jump" to true, "seek" to true)
                         if (song.isNotEmpty() && t.duration > 0) { b["position"] = PlayerModel.now.coerceIn(0.0, t.duration); b["duration"] = t.duration }
+                        // (where the bar shimmers and "Mixing" shows here)
+                        if ("position" in b) PlayerModel.mixComing()?.let { (at, long) -> b["mix"] = mapOf("in" to at, "length" to long) }
                         if (sent?.keys != t.keys) b["next"] = next.map { s ->
                             mapOf("title" to s.song.title.take(200), "artist" to s.song.artistLine.take(200), "cover" to s.song.id, "key" to s.key) + (s.rid?.let { mapOf("rid" to it) } ?: emptyMap())
                         }
@@ -389,9 +402,9 @@ object Invite {
         "sign_in" -> "Sign in again first."
         else -> if ((e as? ApiError)?.status == 429) "Too many tries. Wait a moment, then try again." else AGAIN
     }
-    suspend fun start(hours: Int, rotate: Int, askGuests: Boolean, approval: String, playback: String, empty: Boolean = false) {
+    suspend fun start(hours: Int, rotate: Int, approval: String, playback: String, empty: Boolean = false) {
         told = null; sent = null; rest = 0
-        send("", "POST", mapOf("hours" to hours, "rotate" to rotate, "askGuests" to askGuests, "approval" to approval, "askSongs" to (approval != "none"), "playback" to playback))
+        send("", "POST", mapOf("hours" to hours, "rotate" to rotate, "askGuests" to false, "approval" to approval, "askSongs" to (approval != "none"), "playback" to playback))
         if (empty && failed == null) PlayerModel.emptyForGuests()
     }
     fun change(what: String, v: Any) { App.main { send("", "PATCH", mapOf(what to v)) } }
@@ -488,7 +501,7 @@ fun InviteSheet() {
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true); val scope = rememberCoroutineScope()
     val l = Invite.live
     var hours by remember { mutableStateOf(4) }; var rotate by remember { mutableStateOf(20) }
-    var guests by remember { mutableStateOf(true) }; var approval by remember { mutableStateOf("none") }; var playback by remember { mutableStateOf("none") }
+    var approval by remember { mutableStateOf("none") }; var playback by remember { mutableStateOf("none") }
     var empty by remember { mutableStateOf(Prefs.bool("inviteEmpty", true)) }
     var busy by remember { mutableStateOf(false) }
     ModalBottomSheet({ Invite.open = false }, sheetState = state, containerColor = hex(0x121214), shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
@@ -511,18 +524,16 @@ fun InviteSheet() {
                         row { StepperRow("New code every", rotate.toDouble(), 5.0..30.0, 5.0, every) { rotate = it.toInt() } }
                     }
                     SGroup {
-                        row { ToggleRow("Approve guests", guests) { guests = it } }
                         row { SelectRow("Approve songs", APPROVALS, approval) { approval = it } }
                         row { SelectRow("Skip and pause", PLAYBACKS, playback) { playback = it } }
                         row { ToggleRow("Start with an empty queue", empty) { empty = it; Prefs.set("inviteEmpty", it) } }
                     }
-                    Big("Start inviting", Pink) { if (!busy) scope.launch { busy = true; Invite.start(hours, rotate, guests, approval, playback, empty); busy = false } }
+                    Big("Start inviting", Pink) { if (!busy) scope.launch { busy = true; Invite.start(hours, rotate, approval, playback, empty); busy = false } }
                 } else {
                     Going(l)
                     var opened by remember { mutableStateOf<String?>(null) } // the guest whose permissions are shown
-                    val at = l.guests.filter { !it.inside }; val inside = l.guests.filter { it.inside }; val asks = Invite.asks
+                    val inside = l.guests.filter { it.inside }; val asks = Invite.asks
                     if (!l.here) Txt("Made on another device: songs go to the queue there. You can still answer here.", q(14, DimText), Modifier.padding(start = 16.dp, end = 16.dp, bottom = 20.dp))
-                    if (at.isNotEmpty()) { Head("Wants to join"); SGroup { for (g in at) row { Person(g) } } }
                     if (asks.isNotEmpty()) Head("Requests")
                     if (asks.isNotEmpty()) SGroup {
                         for (r in asks) row {
@@ -548,7 +559,6 @@ fun InviteSheet() {
                     SGroup {
                         row { SRow("Settings for everyone", Modifier.rowTap(name = "Settings for everyone", state = if (settings) "Shown" else "Hidden") { settings = !settings }) { Arrow(settings) } }
                         if (settings) {
-                            row { ToggleRow("Approve guests", l.askGuests) { Invite.change("askGuests", it) } }
                             row { SelectRow("Approve songs", APPROVALS.filter { l.approval != null || it.first != "all" }, l.mode) { if (l.approval != null) Invite.change("approval", it) else Invite.change("askSongs", it != "none") } }
                             l.playback?.let { p -> row { SelectRow("Skip and pause", PLAYBACKS, p) { Invite.change("playback", it) } } }
                             row { Box(Modifier.seen()) { StepperRow("New code every", l.rotate.toDouble(), 5.0..30.0, 5.0, every) { Invite.change("rotate", it.toInt()) } } }

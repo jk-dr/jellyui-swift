@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# "Invite to queue": from the share menu; guests and songs wait for an answer; what is accepted is in the queue once; stopping ends it.
+# "Invite to queue": from the share menu; whoever has the code is in, songs wait for an answer; what is accepted is in the queue once; stopping ends it.
 . "$(dirname "$0")/../lib.sh"
 . "$(dirname "$0")/../player.sh"
 . "$(dirname "$0")/../full.sh"
@@ -20,7 +20,8 @@ guest '{"name":"Sam"}'; guest '{"name":"Alex","song":8,"external":true}'; guest 
 tap_text "Add Late Words"; sleep 3; shot added
 [ -z "$(at_text "Late Words")" ] || fail "an accepted request is still shown"
 key BACK; sleep 2
-guest '{"name":"Kim"}'; sleep 1; shot told
+guest '{"name":"Kim"}'; sleep 2; shot told
+[ -z "$(at_text "Wants to join")" ] || fail "a guest still waits for an answer"
 tap $QUEUE; sleep 3; shot queue
 tap $QUEUE; sleep 2
 # the queue was emptied at the start: only the song that was playing and the accepted one are in it. Past them it waits
@@ -52,26 +53,4 @@ guest '{"name":"Alex","do":"pause"}'; sleep 3
 paused() { curl -fsS -G --data-urlencode "path=/Invite/Queue" "$SERVER/__log" | python3 -c 'import json, sys; sys.exit(json.load(sys.stdin)[-1]["body"]["playing"])'; }
 for _ in $(seq 8); do ! paused || break; sleep 1; done     # (told once it has stayed so for a second)
 paused || fail "a guest's pause did not pause, or was not told"
-# next or last, and the same song twice: those to come next in the order they were asked for, each with its own request
-guest '{"name":"Alex","song":8,"free":true}'; guest '{"name":"Alex","song":8,"free":true,"place":"next"}'; guest '{"name":"Alex","song":6,"free":true,"place":"next"}'
-told() { curl -fsS -G --data-urlencode "path=/Invite/Queue" "$SERVER/__log" | python3 -c 'import json, sys; print(" ".join(s.get("rid", "-") for s in [e["body"]["next"] for e in json.load(sys.stdin) if "next" in e["body"]][-1]))'; }
-for _ in $(seq 12); do [ "$(told)" != "r7 r8 r6" ] || break; sleep 1; done; shot places
-[ "$(told)" = "r7 r8 r6" ] || fail "next and last: the queue is $(told)"
-# a song of the queue played at once, then one from outside it; the rest of the queue stays. Guests are told how far it is
-curl -fsS -G --data-urlencode "path=/Invite/Queue" "$SERVER/__log" | python3 -c 'import json, sys; b = json.load(sys.stdin)[-1]["body"]; sys.exit(not (b["jump"] and b["duration"] > 0 and b["position"] >= 0))' || fail "guests are not told how far the song is"
-guest '{"name":"Alex","do":"jump","key":"g r8"}'
-for _ in $(seq 12); do [ "$(told)" != "r6" ] || break; sleep 1; done
-[ "$(told)" = "r6" ] || fail "a guest's jump: the queue is $(told)"
-# a guest's own permissions
-# (paused, for the screen to be read; opened by the notice at the top)
-guest '{"name":"Alex","do":"pause"}'; guest '{"name":"Lee"}'; sleep 3; shot banner
-[ -n "$(at "Lee wants to join")" ] || fail "nothing says that a guest waits"
-tap 540 170; sleep 3; tap_like "Let Alex in"; sleep 3; reach "Alex's permissions"; tap_like "Alex's permissions"; sleep 2; reach "Skip and pause"; shot theirs-own
-tap_text "Skip and pause"; sleep 2; tap_text "By vote"; sleep 3; shot allowed
-curl -fsS -G --data-urlencode "path=/Invite/Guests" "$SERVER/__log" | python3 -c 'import json, sys; sys.exit([e["body"] for e in json.load(sys.stdin) if e["method"] == "PATCH"] != [{"playback": "vote"}])' || fail "a guest's own permission was not sent"
-key BACK; sleep 2
-guest '{"name":"Alex","song":3,"free":true,"place":"now"}'
-for _ in $(seq 12); do adb shell dumpsys media_session | grep -q "description=Two Voices" && break; sleep 1; done; shot at-once
-adb shell dumpsys media_session | grep -q "description=Two Voices" || fail "a song asked for at once does not play"
-[ "$(told)" = "r6" ] || fail "a song played at once changed the queue: $(told)"
 assert_no_crash

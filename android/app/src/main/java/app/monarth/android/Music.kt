@@ -327,7 +327,7 @@ internal fun PlaylistMenu(it: Item, open: Boolean, close: () -> Unit, /** what t
         close()
         App.main {
             val s = if (it.id == "favourites") Api.favouriteSongs() else if (it.id.startsWith("mix-")) Plugin.genreMix(it.title, 100) else if (Net.online) attempt { Api.playlistSongs(it.id) } else withContext(Dispatchers.IO) { KeptPlaylists.songs(it.id) }
-            if (s == null) Toast.say("Couldn't load ${it.title}") else if (s.isEmpty()) Toast.say("No songs in ${it.title}") else use(s)
+            if (s == null) Toast.say("Couldn't load ${it.title}", Ic.warning, "Couldn’t load") else if (s.isEmpty()) Toast.say("No songs in ${it.title}", Ic.music, "No songs") else use(s)
         }
     }
     Menu(open, close) {
@@ -339,7 +339,7 @@ internal fun PlaylistMenu(it: Item, open: Boolean, close: () -> Unit, /** what t
         }
         MenuItem("Play", Ic.play) { with { s -> PlayerModel.play(s, 0) } }
         MenuItem("Shuffle", Ic.shuffle) { with { s -> PlayerModel.shuffle(s) } }
-        MenuItem("Add to queue", Ic.queueAdd) { with { s -> PlayerModel.addToQueue(s); Toast.say("Added to queue") } }
+        MenuItem("Add to queue", Ic.queueAdd) { with { s -> PlayerModel.addToQueue(s); Toast.say("Added to queue", Ic.queueAdd) } }
         if (Net.online) {
             MenuItem("Add to playlist", Ic.playlist) { lists = true }
             if (PlaylistRights.can(it)) {

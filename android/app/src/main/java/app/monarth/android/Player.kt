@@ -1228,6 +1228,15 @@ object PlayerModel {
         changed()
     }
 
+    /** In how many seconds something begins to be done to the songs (below 0: it is), and for how long. Null: no mix is ready. */
+    fun mixComing(): Pair<Double, Double>? {
+        val p = made ?: return null
+        cur?.join?.let { j -> val t = p.currentPosition / 1000.0 + JoinedSound.START; val end = maxOf(j.spanTo, j.shownTo); if (t < end) return j.spanFrom - t to minOf(180.0, end - j.spanFrom) }
+        val j = prepared?.join ?: return null
+        if (mixMark == null) return null
+        return j.outA - now + j.spanFrom to minOf(180.0, maxOf(j.spanTo, j.shownTo) - j.spanFrom)
+    }
+
     /** The screen, the notification and the lyrics move to the second song. */
     private fun showSecond(p: Track) {
         if (cur !== p || p.shown) return

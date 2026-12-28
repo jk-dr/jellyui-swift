@@ -5,6 +5,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -65,16 +73,24 @@ import kotlinx.serialization.Serializable
 class PlaylistTarget(val playlist: Item? = null, val songs: List<Item> = emptyList(), /** straight to choosing songs */ val adding: Boolean = false)
 object PlaylistEditor { var target by mutableStateOf<PlaylistTarget?>(null) }
 
-/** A few words at the bottom of the screen for a moment ("Added to Gym"). */
+/** A moment's notice at the top, in the style of the guests' banner: a picture, and a word only where the picture doesn't say it. */
 object Toast {
-    var text by mutableStateOf<String?>(null); private set
+    class Note(/** read aloud */ val text: String, val icon: ImageVector, val word: String?, val n: Int)
+    var note by mutableStateOf<Note?>(null); private set
     private var n = 0
-    fun say(t: String) { val mine = ++n; text = t; App.main { delay(2200); if (mine == n) text = null } }
+    fun say(text: String, icon: ImageVector, word: String? = null) { val mine = ++n; note = Note(text, icon, word, mine); App.main { delay(2200); if (mine == n) note = null } }
 }
 @Composable
-fun ToastLayer() = AnimatedContent(Toast.text, transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(250)) }, label = "toast") { t ->
-    if (t != null) Box(Modifier.fillMaxSize().padding(horizontal = 32.dp).padding(bottom = 150.dp + Insets.bottom), Alignment.BottomCenter) {
-        Box(Modifier.semantics { liveRegion = LiveRegionMode.Polite }.height(40.dp).background(hex(0x26262A), CircleShape).padding(horizontal = 18.dp), Alignment.Center) { Txt(t, q(14, hex(0xF2F2F2)), lines = 1) }
+fun ToastLayer() {
+    val down by animateDpAsState(if (Invite.note != null) 84.dp else 0.dp, label = "below") // (under a guest's banner)
+    AnimatedContent(Toast.note, Modifier.fillMaxWidth().padding(top = Insets.top + 4.dp).offset { IntOffset(0, down.roundToPx()) }, contentAlignment = Alignment.TopCenter, label = "toast", contentKey = { it?.n },
+        transitionSpec = { (if (initialState == null) slideInVertically(spring(0.75f, 400f)) { -2 * it } + fadeIn() else fadeIn(tween(150))) togetherWith (if (targetState == null) slideOutVertically { -2 * it } + fadeOut() else fadeOut(tween(150))) using SizeTransform(false) }) { t ->
+        val shape = RoundedCornerShape(20.dp)
+        if (t != null) Row(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite; contentDescription = t.text }.padding(horizontal = 24.dp).shadow(14.dp, shape).background(hex(0x232327), shape)
+            .border(0.5.dp, Color.White.copy(alpha = 0.1f), shape).padding(8.dp).padding(end = if (t.word == null) 0.dp else 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+            Box(Modifier.size(40.dp).background(Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp)), Alignment.Center) { Sym(t.icon, 20, Pink) }
+            t.word?.let { Txt(it, q(16, hex(0xF2F2F2)), Modifier.clearAndSetSemantics { }, lines = 1) }
+        }
     }
 }
 
@@ -157,16 +173,16 @@ object Playlists {
 
     /** Puts songs at its end, from a menu. */
     fun put(p: Item, songs: List<String>) = App.main {
-        if (Api.change("Couldn’t add to the playlist") { add(p.id, songs) }) { changed(p.id); Toast.say("Added to ${p.title}") }
+        if (Api.change("Couldn’t add to the playlist") { add(p.id, songs) }) { changed(p.id); Toast.say("Added to ${p.title}", Ic.playlist, p.title) }
     }
     /** Takes one song off, from its row's menu. */
     fun drop(s: Item, from: Item, done: () -> Unit) = App.main {
         val e = s.playlistItemId
         if (e == null) Confirm.ask(Notice("Couldn’t remove the song", "Open the playlist again and try once more."))
-        else if (Api.change("Couldn’t remove the song") { remove(from.id, listOf(e)) }) { done(); changed(from.id); Toast.say("Removed from ${from.title}") }
+        else if (Api.change("Couldn’t remove the song") { remove(from.id, listOf(e)) }) { done(); changed(from.id); Toast.say("Removed from ${from.title}", Ic.minus, from.title) }
     }
     fun delete(p: Item) = ConfirmRequest("Delete “${p.title}”?", "The playlist is deleted from the server. Its songs stay in the library.", "Delete") {
-        if (Api.change("Couldn’t delete it") { Api.request("/Items/${p.id}", method = "DELETE") }) { KeptPlaylists.drop(p.id); changed(p.id, true); SearchStore.songDeleted(p.id); Toast.say("Playlist deleted") }
+        if (Api.change("Couldn’t delete it") { Api.request("/Items/${p.id}", method = "DELETE") }) { KeptPlaylists.drop(p.id); changed(p.id, true); SearchStore.songDeleted(p.id); Toast.say("Playlist deleted", Ic.trash) }
     }
 
     fun changed(id: String, gone: Boolean = false) { Mem.clear(); PlaylistCache.reset(); changes.tryEmit(Change(id, gone)) }
@@ -228,7 +244,7 @@ private class PlaylistModel(val target: PlaylistTarget) {
             } else { pid = Playlists.make(clean, rows.map { it.song.id }, open); made = pid }
             photo?.let { i -> EditApi.uploadPlaylist(pid, withContext(Dispatchers.Default) { ByteArrayOutputStream().also { i.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray() }) } ?: if (old == null || byItself && moved) MadeCover.make(pid, look) else Unit
             Playlists.changed(pid)
-            Toast.say(if (old == null) "Playlist created" else "Playlist saved")
+            Toast.say(if (old == null) "Playlist created" else "Playlist saved", Ic.check)
             return true
         } catch (e: Exception) {
             if (e is CancellationException) throw e
