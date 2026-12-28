@@ -39,6 +39,8 @@ struct MixMark: Hashable { let id: String, from: Double, to: Double, tail: Bool 
 struct MixJoin {
     let key: String, clip: String
     let clipLen: Double, outA: Double, joinB: Double, inB: Double, switchAt: Double
+    /// how much later than the server has them the songs' sound was taken to lie in the saved copies
+    private(set) var laterA = 0.0, laterB = 0.0
     let map: [MixPlan.Point]
     /// (the first song may run faster or slower, or repeat its last bar: its place then jumps back)
     let mapA: [(clip: Double, at: Double)]
@@ -168,7 +170,7 @@ struct MixJoin {
     /// the same join for copies of the songs that run `a` and `b` seconds later than the server's
     init(_ j: MixJoin, a: Double, b: Double) {
         key = j.key; clip = j.clip; clipLen = j.clipLen; joinB = j.joinB; switchAt = j.switchAt; sizeA = j.sizeA; sizeB = j.sizeB; effect = j.effect; effectLabel = j.effectLabel; solo = j.solo
-        outA = j.outA + a; inB = j.inB + b
+        outA = j.outA + a; inB = j.inB + b; laterA = j.laterA + a; laterB = j.laterB + b
         map = j.map.map { .init(clip: $0.clip, second: true, at: $0.at + b) }
         mapA = j.mapA.map { (clip: $0.clip, at: $0.at + a) }; small = j.small; high = j.high
         loop = j.loop.map { ($0.clip, $0.from + a, $0.to + a) }; shares = j.shares; heard = j.heard; span = j.span; chop = j.chop; starts = j.starts
@@ -378,12 +380,18 @@ enum Mixes {
         r.timeRange = CMTimeRange(start: Mix.t(start), duration: Mix.t(from - start + Double(count) / rate + 0.2))
         r.add(o)
         guard r.startReading() else { return nil }
+        // Each piece goes where its own time says. (A phone's decoder can leave some hundredths of a second out near the start of what is
+        // read: put one after another, the sound seemed to lie that much earlier in the file, up to 49 ms, and the join was moved by it)
         var out = [Float](), first: Double?
         while let b = o.copyNextSampleBuffer() {
             guard let d = CMSampleBufferGetDataBuffer(b) else { continue }
-            if first == nil { first = CMSampleBufferGetPresentationTimeStamp(b).seconds }
+            let at = CMSampleBufferGetPresentationTimeStamp(b).seconds
+            if first == nil { first = at }
             let len = CMBlockBufferGetDataLength(d); var y = [Float](repeating: 0, count: len / 4)
-            CMBlockBufferCopyDataBytes(d, atOffset: 0, dataLength: len, destination: &y); out += y
+            CMBlockBufferCopyDataBytes(d, atOffset: 0, dataLength: len, destination: &y)
+            let k = at.isFinite ? Int(((at - (first ?? at)) * rate).rounded()) : out.count
+            if k > out.count + 2, k < out.count + Int(rate) { out += [Float](repeating: 0, count: k - out.count) }
+            out += y
         }
         guard let f = first else { return nil }
         let i = Int(((from - f) * rate).rounded())
@@ -392,6 +400,24 @@ enum Mixes {
     }
 
     static func size(_ u: URL) -> Int64 { ((try? FileManager.default.attributesOfItem(atPath: u.path)[.size]) as? NSNumber)?.int64Value ?? -1 }
+}
+
+/// How much later than the server has it a song's sound lies in its saved copy, as this phone played it in a join: known for certain the
+/// next time. (`side`: running into the next song, or coming in)
+enum Lined {
+    private static let key = "mixLined", lock = NSLock()
+    private static func name(_ side: String, _ id: String, _ size: Int64) -> String { "\(side) \(id) \(size)" }
+    static func known(_ side: String, _ id: String, _ size: Int64) -> Double? {
+        lock.withLock { (UserDefaults.standard.dictionary(forKey: key) as? [String: Double])?[name(side, id, size)] }
+    }
+    static func learn(_ side: String, _ id: String, _ size: Int64, _ later: Double) {
+        lock.withLock {
+            var d = UserDefaults.standard.dictionary(forKey: key) as? [String: Double] ?? [:]
+            if d.count > 400 { d = [:] }
+            d[name(side, id, size)] = abs(later) < 0.0005 ? 0 : later
+            UserDefaults.standard.set(d, forKey: key)
+        }
+    }
 }
 
 /// A join waiting for its moment, or playing. The clip and the rest of the second song are one item (exact to the sample), played by a
@@ -422,6 +448,8 @@ enum Mixes {
 
     /// the equaliser in the clip, from the first song's to the second's, and in the rest of the second song
     private let clipEq: EqSound, songEq: EqSound
+    /// the second song's own sound, once it is the one playing
+    var sound: EqSound { songEq }
     private func tune(silentStart: Bool) { item.audioMix = Self.sound(clipTrack, song, join, silentStart: silentStart, clipEq, songEq) }
     func equalise(_ a: [Double], _ b: [Double]) { clipEq.set(a, b); songEq.set(b) }
 
@@ -441,7 +469,9 @@ enum Mixes {
         self.a = a; self.b = b; join = j; clipTrack = k1; song = k2
         item = AVPlayerItem(asset: comp)
         clipEq = EqSound(eqA, eqB, shares: stride(from: 0, through: j.joinB + 0.1, by: 0.1).map { j.share($0) }); songEq = EqSound(eqB)
-        let seam = Seam(joinB: j.joinB); clipEq.seam = (seam, 0); songEq.seam = (seam, 1)
+        let used = j.laterB, size = Mixes.size(file), id = b.id
+        let seam = Seam("new", around: j.joinB) { Lined.learn("b", id, size, used + $0) }
+        clipEq.compare(seam, 0); songEq.compare(seam, 1)
         tune(silentStart: true)
         player.automaticallyWaitsToMinimizeStalling = false
         player.insert(item, after: nil)
@@ -458,6 +488,12 @@ enum Mixes {
         c.audioTapProcessor = clipEq.tap(); s.audioTapProcessor = songEq.tap()
         m.inputParameters = [c, s]
         return m
+    }
+    /// the same where the first song hands over to the clip. `sound`: the first song's, `out`: when the clip begins in its item
+    func compare(_ sound: EqSound, _ out: Double, size: Int64) {
+        let used = join.laterA, id = a
+        let seam = Seam("old", around: Self.swap) { Lined.learn("a", id, size, used + $0) }
+        clipEq.compare(seam, 0); sound.compare(seam, 1, from: out)
     }
     /// the clip is heard from here on, whatever its place
     func loud() { songEq.fade(at: nil); tune(silentStart: false) }
@@ -550,10 +586,11 @@ enum Eq {
 /// How well a join's clip and the second song meet, as this phone really plays them: both are compared where they sound at once, and
 /// the difference is written in the log.
 final class Seam: @unchecked Sendable {
-    private let from: Double, lock = NSLock()
+    private let from: Double, lock = NSLock(), name: String, found: @Sendable (Double) -> Void
     private static let long = 0.3
     private var x = [[Float]](repeating: [Float](repeating: 0, count: 48000 * 3 / 10), count: 2), got = [0, 0], rate = 0.0, done = false
-    init(joinB: Double) { from = joinB - 0.15 }
+    /// `around`: the moment in the clip. `found`: how much later (seconds) the song's sound lies than the join has it
+    init(_ name: String, around: Double, found: @escaping @Sendable (Double) -> Void) { from = around - 0.15; self.name = name; self.found = found }
     /// (called as the sound is made: nothing is allocated here)
     fileprivate func add(_ side: Int, _ p: UnsafePointer<Float>, _ wide: Int, _ frames: Int, _ t: Double, _ r: Double) {
         guard t < from + Self.long, t + Double(frames) / r > from, r <= 48000 else { return }
@@ -575,12 +612,15 @@ final class Seam: @unchecked Sendable {
         for k in 0...(2 * reach) { let u = unlike(k, 6).0; if u < least { least = u; best = k } }
         for k in max(0, best - 3)...min(2 * reach, best + 3) { let u = unlike(k, 1).0; if u <= least { least = u; best = k } }
         let v = unlike(best, 1)
-        DebugLog.log("mix", String(format: "the new song meets it within %.2f ms, %.1f dB, %.1f %% unlike", Double(best - reach) / rate * 1000, v.1, v.0 * 100))
+        DebugLog.log("mix", String(format: "the \(name) song meets it within %.2f ms, %.1f dB, %.1f %% unlike", Double(best - reach) / rate * 1000, v.1, v.0 * 100))
+        if v.0 < 0.05, best > 0, best < 2 * reach { found(Double(best - reach) / rate) }
     }
 }
 
 final class EqSound: @unchecked Sendable {
-    fileprivate var seam: (Seam, Int)?
+    /// what is compared, which side of it this is, and when in this item the clip begins
+    private var seams: [(Seam, Int, Double)] = []
+    func compare(_ s: Seam, _ side: Int, from: Double = 0) { lock.lock(); seams = Array(seams.suffix(3)) + [(s, side, from)]; lock.unlock() }
     private let lock = NSLock()
     private var from: [Double], to: [Double]
     /// how much is the second song's, every tenth of a second
@@ -624,7 +664,7 @@ final class EqSound: @unchecked Sendable {
         guard !plain, frames > 0 else { return }
         let t = t.isFinite ? t : clock
         clock = t + Double(frames) / rate
-        if let seam, let b = list.first, let p = b.mData?.assumingMemoryBound(to: Float.self) { seam.0.add(seam.1, p, max(1, Int(b.mNumberChannels)), frames, t, rate) }
+        if !seams.isEmpty, let b = list.first, let p = b.mData?.assumingMemoryBound(to: Float.self) { for s in seams { s.0.add(s.1, p, max(1, Int(b.mNumberChannels)), frames, t - s.2, rate) } }
         #if DEBUG
         defer { if let heard, let b = list.first, let p = b.mData?.assumingMemoryBound(to: Float.self) { let w = max(1, Int(b.mNumberChannels)); heard(t, rate, (0..<frames).map { p[$0 * w] }) } }
         #endif

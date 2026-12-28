@@ -158,6 +158,7 @@ enum Tour {
                 case "noeq": SongEq.shared.song = nil
                 case "flick", "over": for k in 1...(a.1 == "over" ? 14 : 7) { NotificationCenter.default.post(name: .tourQueue, object: 100 + k * 10); try? await Task.sleep(for: .milliseconds(16)) }; NotificationCenter.default.post(name: .tourQueue, object: 3) // (a finger's quick pull)
                 case "mini", "nomini": NotificationCenter.default.post(name: .tourQueue, object: a.1 == "mini" ? 1 : 0)
+                case "fullq", "down": NotificationCenter.default.post(name: .tourQueue, object: a.1 == "fullq" ? 2 : 3)
                 case "drop": player.clearUpcoming()
                 case "reset": NotificationCenter.default.post(name: AVAudioSession.mediaServicesWereResetNotification, object: nil)
                 case "end": player.saysEnded()
