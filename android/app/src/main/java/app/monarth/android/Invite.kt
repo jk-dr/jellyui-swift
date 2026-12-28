@@ -139,6 +139,8 @@ object Invite {
     private fun clock(s: String?): Long? = s?.let { runCatching { java.time.OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull() }
     /** false: this server has no such thing, or its owner doesn't want it. As last heard from it */
     var can by Pref("inviteCan", false); private set
+    /** songs the host has to answer: those from outside the library, if the host wants that. All others go in by themselves */
+    val asks: List<Ask> get() = live?.let { l -> if (l.askSongs) l.requests.filter { it.open && it.external } else null } ?: emptyList()
     private var shown by mutableStateOf(false)
     var open: Boolean get() = shown; set(v) { shown = v; seen() }
 
@@ -148,7 +150,7 @@ object Invite {
     private var news by mutableStateOf(emptyList<Note>())
     private var putAway by mutableStateOf(emptySet<String>())
     private var newest by mutableStateOf<String?>(null)
-    private val notes: List<Note> get() = live?.let { l -> l.guests.filter { !it.inside }.map { Note(it.id, "${it.name} wants to join") } + l.requests.filter { it.open }.map { Note(it.rid, "${it.name} asks for ${it.title}") } + news } ?: emptyList()
+    private val notes: List<Note> get() = live?.let { l -> l.guests.filter { !it.inside }.map { Note(it.id, "${it.name} wants to join") } + asks.map { Note(it.rid, "${it.name} asks for ${it.title}") } + news } ?: emptyList()
     /** the newest of them, and how many more there are */
     val note: Pair<String, Int>? get() {
         val n = notes
@@ -178,7 +180,7 @@ object Invite {
 
     var failed by mutableStateOf<String?>(null); private set
     /** guests and songs that wait for the host */
-    val waiting: Int get() = live?.let { l -> l.guests.count { !it.inside } + l.requests.count { it.open } } ?: 0
+    val waiting: Int get() = live?.let { l -> l.guests.count { !it.inside } + asks.size } ?: 0
 
     private var polling: Job? = null
     private var told: String? = null
@@ -233,13 +235,14 @@ object Invite {
         if (was?.here == true && !l.here) PlayerModel.doneWaiting()
         // who or what is new since: said, unless the window shows it
         if (was != null) {
-            val g = l.guests.lastOrNull { g -> !g.inside && was.guests.none { it.id == g.id } }; val r = l.requests.lastOrNull { r -> r.open && was.requests.none { it.rid == r.rid } }
+            val g = l.guests.lastOrNull { g -> !g.inside && was.guests.none { it.id == g.id } }; val r = asks.lastOrNull { r -> was.requests.none { it.rid == r.rid } }
             (r?.rid ?: g?.id)?.let { newest = it }
         }
-        // library songs that need no OK wait in the list until this phone has taken them
+        // songs that need no OK wait in the list until this phone has taken them, also those the server would ask about
         // (so do those accepted on another device, and those whose answer was lost on its way here)
-        if (l.here) for (r in l.requests) if (!r.open && r.rid !in busy && r.rid !in owed) {
-            if (r.rid in added) taken(r.rid) else { byThemselves[r.rid] = "${r.name} added ${r.title}"; answer(r, true) }
+        val ask = asks.map { it.rid }
+        if (l.here) for (r in l.requests) if (r.rid !in ask && r.rid !in busy && r.rid !in owed) {
+            if (r.rid in added) taken(r.rid) else { byThemselves[r.rid] = "${r.name} added ${r.title}"; answer(r, true, asked = false) }
         }
         if (polling == null) polling = App.main { while (true) { delay(if (open && !LiveSocket.connected) 5000 else 15000); App.main { look() }.join() } }
         PlayerModel.stayUp(); now(); pay(); outside()
@@ -284,20 +287,21 @@ object Invite {
     suspend fun stop() = send("", "DELETE")
     fun guest(g: Guest, yes: Boolean) { App.main { if (g.inside) send("/Guests/${g.id}", "DELETE") else send("/Guests/${g.id}", "POST", mapOf("accept" to yes)) } }
 
-    fun answer(r: Ask, yes: Boolean) {
+    /** `asked`: by the host, who is told if it fails; the others are simply tried again with the next look */
+    fun answer(r: Ask, yes: Boolean, asked: Boolean = true) {
         if (r.rid in busy) return
         busy += r.rid; turn++
-        if (r.open) { failed = null; live = live?.let { l -> l.copy(requests = l.requests.filter { it.rid != r.rid }) } }
+        if (asked) { failed = null; live = live?.let { l -> l.copy(requests = l.requests.filter { it.rid != r.rid }) } }
         App.main {
             try {
                 // (no item: the link was made on another device, which adds it)
                 val id = decode<Got>(Api.request("/Monarth/Invite/Requests/${r.rid}", method = "POST", body = mapOf("accept" to yes), quiet = true, keep = false)).itemId
                 if (yes && id != null && r.rid !in added) owed = owed + (r.rid to Owed(id, r.title, r.artist, r.seconds, r.external))
             } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                if ((e as? ApiError)?.status == 410) failed = "${r.title} can't be found any more." else if (r.open) failed = why(e) // (asked again with the next look)
+                if ((e as? ApiError)?.status == 410) failed = "${r.title} can't be found any more." else if (asked) failed = why(e)
             } finally { busy -= r.rid; turn++ }
             pay()
-            if (r.open) look()
+            if (asked) look()
         }
     }
 
@@ -349,16 +353,16 @@ fun InviteSheet() {
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true); val scope = rememberCoroutineScope()
     val l = Invite.live
     var hours by remember { mutableStateOf(4) }; var rotate by remember { mutableStateOf(20) }
-    var guests by remember { mutableStateOf(true) }; var songs by remember { mutableStateOf(true) }
+    var guests by remember { mutableStateOf(true) }; var songs by remember { mutableStateOf(false) }
     var empty by remember { mutableStateOf(Prefs.bool("inviteEmpty", true)) }
     var busy by remember { mutableStateOf(false) }
     ModalBottomSheet({ Invite.open = false }, sheetState = state, containerColor = hex(0x121214), shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
         Column(Modifier.fillMaxHeight(0.92f)) {
-            Row(Modifier.fillMaxWidth().padding(start = 36.dp, end = 36.dp, bottom = 14.dp)) {
+            Row(Modifier.fillMaxWidth().padding(start = 36.dp, end = 36.dp, bottom = 14.dp), verticalAlignment = if (l == null) Alignment.CenterVertically else Alignment.Top) {
                 val ends = Invite.time(l?.ends)
                 Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
                     Txt(if (l == null) "Invite to queue" else "Invitation", q(22, Pink))
-                    Txt(if (ends == null) "Friends can ask for songs without an account" else "Ends at " + android.text.format.DateFormat.getTimeFormat(LocalContext.current).format(java.util.Date(ends)), q(14, DimText))
+                    if (ends != null) Txt("Ends at " + android.text.format.DateFormat.getTimeFormat(LocalContext.current).format(java.util.Date(ends)), q(14, DimText))
                 }
                 Box(Modifier.tap(label = "Close") { scope.launch { state.hide(); Invite.open = false } }.size(40.dp), Alignment.Center) { Box(Modifier.size(34.dp).background(SurfaceHi, CircleShape), Alignment.Center) { Sym(Ic.close, 19, MidText) } }
             }
@@ -366,21 +370,19 @@ fun InviteSheet() {
                 Invite.failed?.let { Txt(it, q(14, Danger), Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) }
                 val every = { n: Double -> "${n.toInt()} min" }
                 if (l == null) {
-                    SGroup(note = "The link works anywhere. Guests can search, ask for songs and see what's playing. They can't play, download or browse your library.") {
+                    SGroup {
                         row { SelectRow("Ends after", listOf(1, 2, 4, 8, 12).map { it to if (it == 1) "1 hour" else "$it hours" }, hours) { hours = it } }
                         row { StepperRow("New code every", rotate.toDouble(), 5.0..30.0, 5.0, every) { rotate = it.toInt() } }
                     }
-                    SGroup(note = "Songs from outside your library always need your OK. They are downloaded only after that.") {
+                    SGroup {
                         row { ToggleRow("Approve guests", guests) { guests = it } }
-                        row { ToggleRow("Approve songs", songs) { songs = it } }
-                    }
-                    SGroup(note = "Clears what is queued now. The song that is playing finishes, then the player waits for your guests' songs.") {
+                        row { ToggleRow("Approve external songs", songs) { songs = it } }
                         row { ToggleRow("Start with an empty queue", empty) { empty = it; Prefs.set("inviteEmpty", it) } }
                     }
                     Big("Start inviting", Pink) { if (!busy) scope.launch { busy = true; Invite.start(hours, rotate, guests, songs, empty); busy = false } }
                 } else {
                     Going(l)
-                    val at = l.guests.filter { !it.inside }; val inside = l.guests.filter { it.inside }; val asks = l.requests.filter { it.open }
+                    val at = l.guests.filter { !it.inside }; val inside = l.guests.filter { it.inside }; val asks = Invite.asks
                     if (!l.here) Txt("Made on another device: songs go to the queue there. You can still answer here.", q(14, DimText), Modifier.padding(start = 16.dp, end = 16.dp, bottom = 20.dp))
                     if (at.isNotEmpty()) SGroup("Wants to join", if (at.any { !it.account }) "Without an account, a guest can type any name." else null) { for (g in at) row { Person(g) } }
                     if (asks.isNotEmpty()) SGroup("Requests") {
@@ -389,17 +391,17 @@ fun InviteSheet() {
                                 Pic_(r.picture, Modifier.size(44.dp), 6.dp)
                                 Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
                                     Txt(r.title, q(16, hex(0xECECEC)), lines = 1); Txt(listOfNotNull(r.artist, r.name).joinToString(" · "), q(13, DimText), lines = 1)
-                                    if (r.external) Txt("Not in your library: adding it downloads it", q(12, Pink))
+                                    if (r.external) Txt("Not in your library", q(12, Pink))
                                 }
                                 YesNo("Add ${r.title}") { Invite.answer(r, it) }
                             }
                         }
                     }
-                    if (inside.isNotEmpty()) SGroup(if (inside.size == 1) "1 guest" else "${inside.size} guests", "Removing a guest makes a new code and drops the songs they are still waiting for.") { for (g in inside) row { Person(g) } }
-                    SGroup(note = "Changing the time makes a new code. Guests who are in stay in.") {
+                    if (inside.isNotEmpty()) SGroup(if (inside.size == 1) "1 guest" else "${inside.size} guests") { for (g in inside) row { Person(g) } }
+                    SGroup {
                         row { StepperRow("New code every", l.rotate.toDouble(), 5.0..30.0, 5.0, every) { Invite.change("rotate", it.toInt()) } }
                         row { ToggleRow("Approve guests", l.askGuests) { Invite.change("askGuests", it) } }
-                        row { ToggleRow("Approve songs", l.askSongs) { Invite.change("askSongs", it) } }
+                        row { ToggleRow("Approve external songs", l.askSongs) { Invite.change("askSongs", it) } }
                     }
                     var stopping by remember { mutableStateOf(false) }
                     Big("Stop inviting", Danger) { stopping = true }

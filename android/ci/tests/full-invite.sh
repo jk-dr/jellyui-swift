@@ -10,8 +10,9 @@ full 5 4 9 3
 key MEDIA_PAUSE; sleep 1
 tap $SHARE; sleep 2; shot menu
 tap_text "Invite to queue"; sleep 3; shot setup
+tap_text "Approve external songs"; sleep 1
 tap_text "Start inviting"; sleep 3; shot going
-guest '{"name":"Sam"}'; guest '{"name":"Alex","song":8}'; guest '{"name":"Alex","song":10,"external":true}'; sleep 4; shot asked
+guest '{"name":"Sam"}'; guest '{"name":"Alex","song":8,"external":true}'; guest '{"name":"Alex","song":10,"external":true}'; sleep 4; shot asked
 [ -n "$(at_text "Late Words")" ] || fail "the request is not shown"
 tap_text "Add Late Words"; sleep 3; shot added
 [ -z "$(at_text "Late Words")" ] || fail "an accepted request is still shown"
@@ -23,7 +24,7 @@ tap $QUEUE; sleep 2
 [ -z "$(at_text "Two Voices")" ] || fail "the old queue is still there"
 key MEDIA_NEXT; sleep 5; shot theirs; key MEDIA_NEXT; sleep 4; shot waiting
 adb logcat -d | grep -q "waiting for songs" || fail "it does not wait at the end"
-guest '{"name":"Alex","song":2}'; sleep 3; shot asks
+guest '{"name":"Alex","song":2,"external":true}'; sleep 3; shot asks
 tap 540 170; sleep 3; shot window
 # what the server was told: the accepted song only left its list once it was in the queue
 said() { curl -fsS -G --data-urlencode "path=/Invite/Requests/$1" "$SERVER/__log" | python3 -c 'import json, sys; print(sum(1 for e in json.load(sys.stdin) if (e["body"] or {}).get("taken")))'; }
