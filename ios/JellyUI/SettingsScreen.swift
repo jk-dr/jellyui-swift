@@ -1206,6 +1206,9 @@ private struct PasswordSheet: View {
     }
     /// goes up with everything that is changed: a look that began before it tells of the time before it
     @ObservationIgnored private var turn = 0
+    /// looks can overlap (guests who act at the same moment), and their answers come in any order: how many were asked, and the newest that was shown
+    @ObservationIgnored private var asking = 0
+    @ObservationIgnored private var heardOf = 0
     @ObservationIgnored private var adding = false
     @ObservationIgnored private var busy: Set<String> = []
     @ObservationIgnored private var whose: String?
@@ -1224,10 +1227,13 @@ private struct PasswordSheet: View {
         if whose != Session.shared.userId { if whose != nil { owed = [:]; added = []; link = nil }; live = nil; whose = Session.shared.userId }
         guard let me = whose else { polling?.cancel(); polling = nil; return }
         let t = turn
+        asking += 1; let n = asking
         do {
             let d = try await Api.request("/Monarth/Invite", quiet: true, live: true, keep: false)
             guard me == Session.shared.userId else { return }
+            guard n > heardOf else { return } // (asked before the one already shown: older)
             guard t == turn else { nudge(); return }
+            heardOf = n
             take(try JSONDecoder().decode(Answer.self, from: d).live); can = true
         } catch let e as ApiError { if e.status == 404 { can = false; take(nil) } } catch {}
     }
