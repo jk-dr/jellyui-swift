@@ -1086,10 +1086,13 @@ private struct PasswordSheet: View {
 /// Nothing a guest asks for is played or fetched before the server has answered with an item of its own.
 @MainActor @Observable final class Invite {
     static let shared = Invite()
-    struct Guest: Decodable, Identifiable, Equatable { var id: String; var name: String; var state: String; var added: Int?; var account: Bool?; var inside: Bool { state == "in" } }
+    struct Guest: Decodable, Identifiable, Equatable { var id: String; var name: String; var state: String; var added: Int?; var account: Bool?; var inside: Bool { state == "in" }
+        /// this guest's own permissions; nil: what holds for everybody
+        var approval: String?; var playback: String?
+    }
     struct Ask: Decodable, Identifiable, Equatable {
         var rid: String; var name: String; var title: String; var artist: String?; var cover: String?; var seconds: Double?; var external: Bool?; var state: String?; var itemId: String?
-        /// where the guest wants it: "next" or "last"
+        /// where the guest wants it: "next", "last" or "now"
         var place: String?
         /// it waits for the host (an accepted one waits for this phone to take it)
         var open: Bool { state.map { $0 == "waiting" } ?? (itemId == nil) }
@@ -1113,7 +1116,7 @@ private struct PasswordSheet: View {
         var commands: [Command]?
         var mode: String { approval ?? (askSongs ? "external" : "none") }
     }
-    struct Command: Decodable, Equatable { var cid: String; var `do`: String }
+    struct Command: Decodable, Equatable { var cid: String; var `do`: String; var key: String?; var index: Int? }
     private struct Answer: Decodable { var live: Live? }
 
     private(set) var live: Live?
@@ -1171,6 +1174,8 @@ private struct PasswordSheet: View {
         var id: String; var title: String; var artist: String?; var seconds: Double?; var external: Bool
         /// to come next, not last; and when it was asked for
         var next: Bool?; var at: Int?
+        /// to play at once
+        var now: Bool?
         /// A song that isn't in the library yet can't be looked up there: it is made as an online search result is, whose picture tag says so.
         /// The server fetches it when it is played, and the player takes its details over once it is filed.
         var online: Item { Item(id: id, name: title, type: "Audio", mediaType: "Audio", runTimeTicks: seconds.map { Int64($0 * 10_000_000) }, imageTags: ["Primary": "yt"], artists: artist.map { [$0] }) }
@@ -1269,7 +1274,8 @@ private struct PasswordSheet: View {
 
     @ObservationIgnored private var obeyed: Set<String> = []
     /// A guest pressed a button, or enough of them voted for it: done once, whatever happens to the answer.
-    private func obey(_ c: Command) {
+    func obey(_ c: Command) {
+        guard hosting else { return }
         if obeyed.insert(c.cid).inserted {
             let p = PlayerModel.shared
             if p.video == nil {
@@ -1278,6 +1284,9 @@ private struct PasswordSheet: View {
                 case "previous": p.previous()
                 case "play": if !p.isPlaying { p.toggle() }
                 case "pause": if p.isPlaying { p.pause() }
+                case "jump":
+                    let k = c.key ?? c.index.flatMap { i in sent.flatMap { $0.keys.indices.contains(i) ? $0.keys[i] : nil } }
+                    if let s = upcoming().first(where: { $0.key == k }) { p.jump(to: s.at) }
                 default: break
                 }
             }
@@ -1285,38 +1294,63 @@ private struct PasswordSheet: View {
         Task { _ = try? await Api.request("/Monarth/Invite/Commands/\(c.cid)", method: "POST", body: [String: Any](), quiet: true) }
     }
 
+    /// What comes next, each with a key of its own: its request, or for the host's songs the item and which of its copies (counted from the end, so
+    /// that it stays the same while the queue plays on). A copy the host made of a guest's song is the host's.
+    private func upcoming() -> [(song: Item, key: String, rid: String?, at: Int)] {
+        let p = PlayerModel.shared
+        guard !p.awaiting, p.index + 1 < p.queue.count else { return [] }
+        // (looked at several times a second, and an unchanged queue is compared in no time)
+        if let c = counted, c.index == p.index, c.mark == mark, c.queue == p.queue { return c.out }
+        let rest = Array(p.queue.enumerated().dropFirst(p.index + 1))
+        var copies: [String: Int] = [:], said: Set<String> = [], n = [Int: Int]()
+        for (i, s) in rest.reversed() { copies[s.id, default: 0] += 1; n[i] = copies[s.id] }
+        let out: [(song: Item, key: String, rid: String?, at: Int)] = rest.map { i, s in
+            if let r = rid(s), said.insert(r).inserted { return (s, "g " + r, r, i) }
+            return (s, "\(s.id) \(n[i] ?? 0)", nil, i)
+        }
+        counted = (p.queue, p.index, mark, out)
+        return out
+    }
+    @ObservationIgnored private var counted: (queue: [Item], index: Int, mark: String, out: [(song: Item, key: String, rid: String?, at: Int)])?
+
+    /// what the server was last told of the player
+    private struct Told { var keys: [String]; var on: Bool; var song: String; var duration: Double; var position: Double; var when: Date
+        /// where the song would be now if it just went on from there
+        var expected: Double { position + (on ? Date().timeIntervalSince(when) : 0) }
+    }
     @ObservationIgnored private var following: Task<Void, Never>?
-    @ObservationIgnored private var sentNext: [String]?
-    @ObservationIgnored private var sentPlaying: Bool?
+    @ObservationIgnored private var sent: Told?
     /// after a failure: not before then
     @ObservationIgnored private var rest = Date.distantPast
-    /// Tells the server what plays and what comes next, whenever that has changed and then stayed so for a second.
+    /// Tells the server what plays, how far it is and what comes next: another song, play and pause at once, the rest when it has stayed so for a second.
     private func follow() {
         guard hosting, following == nil else { return }
-        sentNext = nil; sentPlaying = nil
+        sent = nil
         following = Task { [weak self] in
-            var last: [String]?, was: Bool?
+            var last: Told?, steady = Date()
             while !Task.isCancelled {
                 guard let self, self.hosting else { break }
-                let p = PlayerModel.shared, next = p.awaiting ? [] : Array(p.queue.dropFirst(p.index + 1).prefix(50)), ids = next.map { $0.id + ($0.guest ?? "") }, on = p.isPlaying
-                if Date() > self.rest {
-                    self.now()
-                    if ids == last, on == was, ids != self.sentNext || on != self.sentPlaying {
-                        var b: [String: Any] = ["playing": on]
-                        if ids != self.sentNext {
-                            var said: Set<String> = [] // (a copy the host made of a guest's song is the host's)
-                            b["next"] = next.map { s in
-                                var o = ["title": String(s.title.prefix(200)), "artist": String(s.artistLine.prefix(200)), "cover": s.id]
-                                if let r = self.rid(s), said.insert(r).inserted { o["rid"] = r }
-                                return o
-                            }
+                let p = PlayerModel.shared, next = Array(self.upcoming().prefix(50)), song = p.awaiting ? "" : p.current?.id ?? ""
+                let t = Told(keys: next.map(\.key), on: p.isPlaying, song: song, duration: p.duration > 0 ? p.duration : p.current?.seconds ?? 0, position: max(0, p.now), when: Date())
+                /// the same as `o`, but for the time that has gone by since
+                func same(_ o: Told?) -> Bool { o.map { $0.keys == t.keys && $0.on == t.on && $0.song == t.song && abs($0.duration - t.duration) < 1 && (song.isEmpty || abs($0.expected - t.position) < 1.5) } ?? false }
+                if !same(last) { steady = Date() }
+                let quick = self.sent.map { $0.on != t.on || $0.song != t.song } ?? true
+                if Date() > self.rest, await self.now(), quick || Date().timeIntervalSince(steady) >= 1, !same(self.sent) {
+                    var b: [String: Any] = ["playing": t.on, "jump": true]
+                    if !song.isEmpty, t.duration > 0 { b["position"] = min(max(0, p.now), t.duration); b["duration"] = t.duration }
+                    if self.sent?.keys != t.keys {
+                        b["next"] = next.map { s in
+                            var o = ["title": String(s.song.title.prefix(200)), "artist": String(s.song.artistLine.prefix(200)), "cover": s.song.id, "key": s.key]
+                            o["rid"] = s.rid
+                            return o
                         }
-                        do { _ = try await Api.request("/Monarth/Invite/Queue", method: "PUT", body: b, quiet: true); self.sentNext = ids; self.sentPlaying = on }
-                        catch { self.rest = Date().addingTimeInterval((error as? ApiError)?.status == 404 ? 300 : 10) }
                     }
+                    do { _ = try await Api.request("/Monarth/Invite/Queue", method: "PUT", body: b, quiet: true); self.sent = t }
+                    catch { self.rest = Date().addingTimeInterval((error as? ApiError)?.status == 404 ? 300 : 10) }
                 }
-                last = ids; was = on
-                try? await Task.sleep(for: .seconds(1))
+                last = t
+                try? await Task.sleep(for: .milliseconds(250))
             }
             self?.following = nil
         }
@@ -1324,17 +1358,15 @@ private struct PasswordSheet: View {
     /// songs that needed no OK, and what is said of each once it is in the queue
     @ObservationIgnored private var byThemselves: [String: String] = [:]
 
-    /// What guests see as playing: its name, artist and cover, nothing else.
-    func now() {
-        guard hosting else { return }
+    /// What guests see as playing: its name, artist and cover, nothing else. False: the server doesn't know yet.
+    private func now() async -> Bool {
         let c = PlayerModel.shared.awaiting ? nil : PlayerModel.shared.current, id = c?.id ?? ""
-        guard told != id else { return }
-        told = id
-        Task {
-            var b: [String: Any] = [:]
-            if let c { b = ["title": c.title, "artist": c.artistLine, "cover": c.id] }
-            do { _ = try await Api.request("/Monarth/Invite/Now", method: "PUT", body: b, quiet: true) } catch { if told == id { told = nil; rest = Date().addingTimeInterval(10) } }
-        }
+        guard told != id else { return true }
+        var b: [String: Any] = [:]
+        if let c { b = ["title": c.title, "artist": c.artistLine, "cover": c.id] }
+        // (another song clears how far the last one was: that is to be told again)
+        do { _ = try await Api.request("/Monarth/Invite/Now", method: "PUT", body: b, quiet: true); told = id; sent?.song = "?"; return true }
+        catch { rest = Date().addingTimeInterval(10); return false }
     }
 
     private func send(_ path: String, _ method: String, _ body: [String: Any]? = nil) async -> Bool {
@@ -1358,7 +1390,7 @@ private struct PasswordSheet: View {
         }
     }
     func start(hours: Int, rotate: Int, askGuests: Bool, approval: String, playback: String, empty: Bool = false) async {
-        told = nil; sentNext = nil; rest = .distantPast
+        told = nil; sent = nil; rest = .distantPast
         guard await send("", "POST", ["hours": hours, "rotate": rotate, "askGuests": askGuests, "approval": approval, "askSongs": approval != "none", "playback": playback]) else { return }
         if empty { PlayerModel.shared.emptyForGuests() }
         _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) // (for when the phone is in a pocket)
@@ -1366,6 +1398,9 @@ private struct PasswordSheet: View {
     func change(_ what: [String: Any]) { Task { _ = await send("", "PATCH", what) } }
     func stop() async { _ = await send("", "DELETE") }
     func guest(_ g: Guest, _ yes: Bool) { Task { _ = g.inside ? await send("/Guests/\(g.id)", "DELETE") : await send("/Guests/\(g.id)", "POST", ["accept": yes]) } }
+
+    /// this guest's own permissions, or "default" again
+    func allow(_ g: Guest, _ what: String, _ v: String) { Task { _ = await send("/Guests/\(g.id)", "PATCH", [what: v]) } }
 
     /// `asked`: by the host, who is told if it fails; the others are simply tried again with the next look
     func answer(_ r: Ask, _ yes: Bool, asked: Bool = true) {
@@ -1377,7 +1412,7 @@ private struct PasswordSheet: View {
                 struct Got: Decodable { var itemId: String? }
                 let d = try await Api.request("/Monarth/Invite/Requests/\(r.rid)", method: "POST", body: ["accept": yes], quiet: true)
                 // (no item: the link was made on another device, which adds it)
-                if yes, let id = (try? JSONDecoder().decode(Got.self, from: d))?.itemId, !added.contains(r.rid) { owed[r.rid] = Owed(id: id, title: r.title, artist: r.artist, seconds: r.seconds, external: r.external == true, next: r.place == "next", at: order(r.rid)) }
+                if yes, let id = (try? JSONDecoder().decode(Got.self, from: d))?.itemId, !added.contains(r.rid) { owed[r.rid] = Owed(id: id, title: r.title, artist: r.artist, seconds: r.seconds, external: r.external == true, next: r.place == "next" || r.place == "now", at: order(r.rid), now: r.place == "now") }
             } catch let e as ApiError where e.status == 410 { failed = "\(r.title) can't be found any more." }
             catch { if asked { failed = Self.why(error) } }
             busy.remove(r.rid); turn += 1
@@ -1409,7 +1444,8 @@ private struct PasswordSheet: View {
                 owed[rid] = nil
                 if var it {
                     if !old { it.guest = tag(rid, o) }
-                    if o.next == true, !old { PlayerModel.shared.guestNext(it) } else { PlayerModel.shared.addToQueue([it]) }
+                    if o.now == true, !old, PlayerModel.shared.video == nil { PlayerModel.shared.playNow(it) }
+                    else if o.next == true, !old { PlayerModel.shared.guestNext(it) } else { PlayerModel.shared.addToQueue([it]) }
                 }
                 if !old { taken(rid) }
                 if let s = byThemselves.removeValue(forKey: rid), it != nil, !open { news.append(Note(id: rid, text: s)); newest = rid; outside() }
@@ -1474,6 +1510,9 @@ struct InviteSheet: View {
     @State private var playback = "none"
     private static let approvals = [Option(value: "none", label: "None"), .init(value: "external", label: "External Only"), .init(value: "all", label: "All")]
     private static let playbacks = [Option(value: "none", label: "Off"), .init(value: "vote", label: "By vote"), .init(value: "control", label: "On")]
+    private static let asAll = Option(value: "default", label: "Default")
+    /// the guest whose permissions are shown
+    @State private var opened: String?
     @AppStorage("inviteEmpty") private var empty = true
     @State private var busy = false
     @State private var stopping = false
@@ -1565,7 +1604,13 @@ struct InviteSheet: View {
                 }
             }
         }
-        if !inside.isEmpty { head("Guests"); SGroup { ForEach(inside) { g in person(g) } } }
+        if !inside.isEmpty { head("Guests"); SGroup { ForEach(inside) { g in
+            person(g)
+            if opened == g.id {
+                SelectRow(label: "Require approval", options: [Self.asAll] + Self.approvals, value: Binding(get: { g.approval ?? "default" }, set: { inv.allow(g, "approval", $0) }))
+                SelectRow(label: "Can skip and pause", options: [Self.asAll] + Self.playbacks, value: Binding(get: { g.playback ?? "default" }, set: { inv.allow(g, "playback", $0) }))
+            }
+        } } }
         SGroup {
             StepperRow(label: "New code every", value: Binding(get: { Double(l.rotate) }, set: { inv.change(["rotate": Int($0)]) }), min: 5, max: 30, step: 5) { "\(Int($0)) min" }
             ToggleRow(label: "Approve guests", value: Binding(get: { l.askGuests }, set: { inv.change(["askGuests": $0]) }))
@@ -1582,14 +1627,19 @@ struct InviteSheet: View {
 
     private func person(_ g: Invite.Guest) -> some View {
         HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(g.name).font(.q(16)).foregroundStyle(Color(hex: 0xececec)).lineLimit(1)
-                Text(g.account == true ? "Signed in" : "No account").font(.q(13)).foregroundStyle(g.account == true ? Color.pink : Color.dimText)
-            }.frame(maxWidth: .infinity, alignment: .leading)
+            let who = HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(g.name).font(.q(16)).foregroundStyle(Color(hex: 0xececec)).lineLimit(1)
+                    Text(g.account == true ? "Signed in" : "No account").font(.q(13)).foregroundStyle(g.account == true ? Color.pink : Color.dimText)
+                }
+                if g.inside { Sym("chevron.down", 12).foregroundStyle(Color.dimText).rotationEffect(.degrees(opened == g.id ? 180 : 0)) }
+            }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
             if g.inside {
+                Button { withAnimation(.smooth(duration: 0.25)) { opened = opened == g.id ? nil : g.id } } label: { who }.buttonStyle(.plain)
+                    .accessibilityLabel("\(g.name)'s permissions").accessibilityValue(opened == g.id ? "Shown" : "Hidden")
                 if let n = g.added, n > 0 { Text(n == 1 ? "1 song" : "\(n) songs").font(.q(14)).foregroundStyle(Color.dimText) }
                 Button { inv.guest(g, false) } label: { Text("Remove").font(.q(15)).foregroundStyle(Color.danger).frame(minHeight: 44).contentShape(Rectangle()) }.buttonStyle(PressStyle()).accessibilityLabel("Remove \(g.name)")
-            } else { yesNo("Let \(g.name) in") { inv.guest(g, $0) } }
+            } else { who; yesNo("Let \(g.name) in") { inv.guest(g, $0) } }
         }.padding(.horizontal, 16).padding(.vertical, 4).frame(minHeight: 52)
     }
 
