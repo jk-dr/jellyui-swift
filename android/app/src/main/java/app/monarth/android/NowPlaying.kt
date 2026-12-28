@@ -934,7 +934,7 @@ private fun ShareButton(ink: () -> Color, on: Boolean) {
             else MenuItem("Looking for Chromecast…", Ic.tv, enabled = false) {}
             MenuItem("Speakers and headphones", Ic.speakers) { open = false; runCatching { SystemOutputSwitcherDialogController.showDialog(view.context) } }
             val n = Invite.waiting
-            if (Invite.can) MenuItem(if (Invite.live == null) "Invite to queue" else if (n == 0) "Invitation" else "Invitation ($n waiting)", Ic.people) { open = false; Invite.show() }
+            if (Invite.can) MenuItem(if (Invite.live == null) "Create Invitation" else if (n == 0) "Invitation" else "Invitation ($n waiting)", Ic.people) { open = false; Invite.show() }
         }
     }
 }

@@ -12,6 +12,8 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.draw.rotate
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.geometry.Size
@@ -477,8 +479,8 @@ fun InviteNote() {
     }
 }
 
-private val APPROVALS = listOf("none" to "None", "external" to "External Only", "all" to "All")
-private val AS_ALL = listOf("default" to "Default")
+private val APPROVALS = listOf("none" to "None", "external" to "Not in library", "all" to "All")
+private val AS_ALL = listOf("default" to "Same as everyone")
 private val PLAYBACKS = listOf("none" to "Off", "vote" to "By vote", "control" to "On")
 
 @Composable
@@ -495,7 +497,7 @@ fun InviteSheet() {
             Row(Modifier.fillMaxWidth().padding(start = 36.dp, end = 36.dp, bottom = 14.dp), verticalAlignment = if (l == null) Alignment.CenterVertically else Alignment.Top) {
                 val ends = Invite.time(l?.ends)
                 Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
-                    Txt(if (l == null) "Invite to queue" else "Invitation", q(22, Pink))
+                    Txt(if (l == null) "Create Invitation" else "Invitation", q(22, Pink))
                     if (ends != null) Txt("Ends at " + android.text.format.DateFormat.getTimeFormat(LocalContext.current).format(java.util.Date(ends)), q(14, DimText))
                 }
                 Box(Modifier.tap(label = "Close") { scope.launch { state.hide(); Invite.open = false } }.size(40.dp), Alignment.Center) { Box(Modifier.size(34.dp).background(SurfaceHi, CircleShape), Alignment.Center) { Sym(Ic.close, 19, MidText) } }
@@ -510,8 +512,8 @@ fun InviteSheet() {
                     }
                     SGroup {
                         row { ToggleRow("Approve guests", guests) { guests = it } }
-                        row { SelectRow("Require approval", APPROVALS, approval) { approval = it } }
-                        row { SelectRow("Guests can skip and pause", PLAYBACKS, playback) { playback = it } }
+                        row { SelectRow("Approve songs", APPROVALS, approval) { approval = it } }
+                        row { SelectRow("Skip and pause", PLAYBACKS, playback) { playback = it } }
                         row { ToggleRow("Start with an empty queue", empty) { empty = it; Prefs.set("inviteEmpty", it) } }
                     }
                     Big("Start inviting", Pink) { if (!busy) scope.launch { busy = true; Invite.start(hours, rotate, guests, approval, playback, empty); busy = false } }
@@ -537,15 +539,20 @@ fun InviteSheet() {
                     if (inside.isNotEmpty()) { Head("Guests"); SGroup { for (g in inside) {
                         row { Person(g, opened == g.id) { opened = if (opened == g.id) null else g.id } }
                         if (opened == g.id) {
-                            row { SelectRow("Require approval", AS_ALL + APPROVALS, g.approval ?: "default") { Invite.allow(g, "approval", it) } }
-                            row { SelectRow("Can skip and pause", AS_ALL + PLAYBACKS, g.playback ?: "default") { Invite.allow(g, "playback", it) } }
+                            row { SelectRow("Approve songs", AS_ALL + APPROVALS, g.approval ?: "default", follows = APPROVALS.firstOrNull { it.first == l.mode }?.second) { Invite.allow(g, "approval", it) } }
+                            row { SelectRow("Skip and pause", AS_ALL + PLAYBACKS, g.playback ?: "default", follows = PLAYBACKS.firstOrNull { it.first == (l.playback ?: "none") }?.second) { Invite.allow(g, "playback", it) } }
+                            row { Box(Modifier.seen().rowTap(name = "Remove ${g.name}") { opened = null; Invite.guest(g, false) }.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp), Alignment.CenterStart) { Txt("Remove ${g.name}", q(16, Danger), lines = 1) } }
                         }
                     } } }
+                    var settings by remember { mutableStateOf(false) }
                     SGroup {
-                        row { StepperRow("New code every", l.rotate.toDouble(), 5.0..30.0, 5.0, every) { Invite.change("rotate", it.toInt()) } }
-                        row { ToggleRow("Approve guests", l.askGuests) { Invite.change("askGuests", it) } }
-                        row { SelectRow("Require approval", APPROVALS.filter { l.approval != null || it.first != "all" }, l.mode) { if (l.approval != null) Invite.change("approval", it) else Invite.change("askSongs", it != "none") } }
-                        l.playback?.let { p -> row { SelectRow("Guests can skip and pause", PLAYBACKS, p) { Invite.change("playback", it) } } }
+                        row { SRow("Settings for everyone", Modifier.rowTap(name = "Settings for everyone", state = if (settings) "Shown" else "Hidden") { settings = !settings }) { Arrow(settings) } }
+                        if (settings) {
+                            row { ToggleRow("Approve guests", l.askGuests) { Invite.change("askGuests", it) } }
+                            row { SelectRow("Approve songs", APPROVALS.filter { l.approval != null || it.first != "all" }, l.mode) { if (l.approval != null) Invite.change("approval", it) else Invite.change("askSongs", it != "none") } }
+                            l.playback?.let { p -> row { SelectRow("Skip and pause", PLAYBACKS, p) { Invite.change("playback", it) } } }
+                            row { Box(Modifier.seen()) { StepperRow("New code every", l.rotate.toDouble(), 5.0..30.0, 5.0, every) { Invite.change("rotate", it.toInt()) } } }
+                        }
                     }
                     var stopping by remember { mutableStateOf(false) }
                     Big("Stop inviting", Danger) { stopping = true }
@@ -565,7 +572,7 @@ private fun Going(l: Invite.Live) = Column(Modifier.fillMaxWidth().padding(botto
     val ctx = LocalContext.current
     val text = l.url + "&c=" + l.code
     val code = remember(text) { runCatching { Qr(text) }.getOrNull() }
-    if (code != null) Canvas(Modifier.size(190.dp).background(Color.White, RoundedCornerShape(20.dp)).padding(16.dp).semantics { contentDescription = "QR code of the invitation" }) {
+    if (code != null) Canvas(Modifier.size(240.dp).background(Color.White, RoundedCornerShape(24.dp)).padding(16.dp).semantics { contentDescription = "QR code of the invitation" }) {
         // (whole pixels: a hairline between two squares confuses a camera)
         val s = kotlin.math.floor(size.width / code.size); val o = kotlin.math.floor((size.width - s * code.size) / 2)
         for (y in 0 until code.size) for (x in 0 until code.size) if (code.at(x, y)) drawRect(Color.Black, Offset(o + x * s, o + y * s), Size(s, s))
@@ -580,6 +587,13 @@ private fun Going(l: Invite.Live) = Column(Modifier.fillMaxWidth().padding(botto
         .fillMaxWidth().height(48.dp).background(Color.White, CircleShape), Alignment.Center) { Txt("Send the link", q(16, Color.Black)) }
 }
 
+/** Brought into view as it appears: what opens at the bottom of the screen opened unseen. */
+@Composable
+private fun Modifier.seen(): Modifier { val r = remember { BringIntoViewRequester() }; LaunchedEffect(Unit) { delay(60); r.bringIntoView() }; return bringIntoViewRequester(r) }
+
+@Composable
+private fun Arrow(open: Boolean) = Sym(Ic.chevronDown, 18, DimText, Modifier.rotate(animateFloatAsState(if (open) 180f else 0f, label = "open").value))
+
 @Composable
 private fun Head(t: String) = Txt(t, q(20, Color.White), Modifier.padding(start = 16.dp, bottom = 12.dp).semantics { heading() })
 
@@ -587,12 +601,9 @@ private fun Head(t: String) = Txt(t, q(20, Color.White), Modifier.padding(start 
 private fun Person(g: Invite.Guest, shown: Boolean = false, tap: (() -> Unit)? = null) = Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 4.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
     Row((if (tap != null) Modifier.tap(label = "${g.name}'s permissions", action = tap) else Modifier).weight(1f).heightIn(min = 44.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         Column(Modifier.weight(1f, false)) { Txt(g.name, q(16, hex(0xECECEC)), lines = 1); Txt(if (g.account) "Signed in" else "No account", q(13, if (g.account) Pink else DimText)) }
-        if (tap != null) Sym(Ic.chevronDown, 18, DimText, Modifier.rotate(animateFloatAsState(if (shown) 180f else 0f, label = "open").value))
+        if (tap != null) { Spacer(Modifier.weight(1f)); if (g.added > 0) Txt(if (g.added == 1) "1 song" else "${g.added} songs", q(14, DimText), lines = 1); Arrow(shown) }
     }
-    if (g.inside) {
-        if (g.added > 0) Txt(if (g.added == 1) "1 song" else "${g.added} songs", q(14, DimText))
-        Box(Modifier.tap(label = "Remove ${g.name}") { Invite.guest(g, false) }.heightIn(min = 44.dp), Alignment.Center) { Txt("Remove", q(15, Danger)) }
-    } else YesNo("Let ${g.name} in") { Invite.guest(g, it) }
+    if (!g.inside) YesNo("Let ${g.name} in") { Invite.guest(g, it) }
 }
 
 @Composable

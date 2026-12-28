@@ -206,13 +206,15 @@ internal fun Knob(on: Boolean) {
 internal fun ToggleRow(label: String, value: Boolean, set: (Boolean) -> Unit) = SRow(label, Modifier.toggleable(value, remember { MutableInteractionSource() }, null, role = Role.Switch, onValueChange = set)) { Knob(value) }
 
 /** One choice out of several: the row shows the one picked, the whole row opens the menu. */
+/** `follows`: what the first choice comes to, where that one means "as set elsewhere": shown in grey */
 @Composable
-internal fun <T> SelectRow(label: String, options: List<Pair<T, String>>, value: T, set: (T) -> Unit) {
+internal fun <T> SelectRow(label: String, options: List<Pair<T, String>>, value: T, follows: String? = null, set: (T) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    val cur = options.firstOrNull { it.first == value }?.second ?: options[0].second
+    val own = follows == null || value != options[0].first; val ink = if (own) Pink else DimText
+    val cur = if (own) options.firstOrNull { it.first == value }?.second ?: options[0].second else follows.orEmpty()
     SRow(label, Modifier.rowTap(name = label, state = cur) { open = true }) {
         Box {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) { Txt(cur, q(15, Pink), lines = 1); Sym(Ic.unfold, 16, Pink.copy(alpha = 0.7f)) }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) { Txt(cur, q(15, ink), lines = 1); Sym(Ic.unfold, 16, ink.copy(alpha = 0.7f)) }
             Menu(open, { open = false }) { for ((v, l) in options) MenuItem(l, checked = v == value) { open = false; set(v) } }
         }
     }

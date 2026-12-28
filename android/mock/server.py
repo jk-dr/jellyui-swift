@@ -1039,6 +1039,7 @@ def _(h):
     try:
         while True:
             a = h.rfile.read(2)
+            came = time.time() * 1000
             if len(a) < 2:
                 break
             op, n = a[0] & 15, a[1] & 127
@@ -1053,6 +1054,8 @@ def _(h):
                 break
             if op == 9:
                 c.sendall(ws_frame(d, 10))
+            if op == 1 and monarth and b'"time"' in d:  # the server's clock, for listening together
+                c.sendall(ws_frame(json.dumps({"type": "time", "c": json.loads(d)["c"], "in": came, "out": time.time() * 1000}).encode()))
     except OSError:
         pass
     finally:

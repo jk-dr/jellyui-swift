@@ -10,8 +10,8 @@ server_set '{"invite":true}'
 full 5 4 9 3
 key MEDIA_PAUSE; sleep 1
 tap $SHARE; sleep 2; shot menu
-tap_text "Invite to queue"; sleep 3; shot setup
-tap_text "Require approval"; sleep 2; shot choices; tap_text "External Only"; sleep 1
+tap_text "Create Invitation"; sleep 3; shot setup
+tap_text "Approve songs"; sleep 2; shot choices; tap_text "Not in library"; sleep 1
 tap_text "Start inviting"; sleep 3; shot going
 # (all at once, and the first look's answer comes last: what it says is old by then)
 server_set '{"invitelate":1}'
@@ -66,8 +66,8 @@ for _ in $(seq 12); do [ "$(told)" != "r6" ] || break; sleep 1; done
 # (paused, for the screen to be read; opened by the notice at the top)
 guest '{"name":"Alex","do":"pause"}'; guest '{"name":"Lee"}'; sleep 3; shot banner
 [ -n "$(at "Lee wants to join")" ] || fail "nothing says that a guest waits"
-tap 540 170; sleep 3; tap_like "Let Alex in"; sleep 3; reach "Alex's permissions"; tap_like "Alex's permissions"; sleep 2; reach "Can skip and pause"; shot theirs-own
-tap_text "Can skip and pause"; sleep 2; tap_text "By vote"; sleep 3; shot allowed
+tap 540 170; sleep 3; tap_like "Let Alex in"; sleep 3; reach "Alex's permissions"; tap_like "Alex's permissions"; sleep 2; reach "Skip and pause"; shot theirs-own
+tap_text "Skip and pause"; sleep 2; tap_text "By vote"; sleep 3; shot allowed
 curl -fsS -G --data-urlencode "path=/Invite/Guests" "$SERVER/__log" | python3 -c 'import json, sys; sys.exit([e["body"] for e in json.load(sys.stdin) if e["method"] == "PATCH"] != [{"playback": "vote"}])' || fail "a guest's own permission was not sent"
 key BACK; sleep 2
 guest '{"name":"Alex","song":3,"free":true,"place":"now"}'
