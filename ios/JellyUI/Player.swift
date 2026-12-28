@@ -939,7 +939,7 @@ final class PlayerModel {
         // `universal` here means the second try: the original file as it is
         triedUniversal = universal
         guard let url = source(it, original: universal) else { return }
-        SongCache.shared.precache(queue, from: index, notOnServer: discoverIds)
+        SongCache.shared.precache(queue, from: index, notOnServer: discoverIds.subtracting(savedOnline))
         let avItem = universal ? AVPlayerItem(url: url) : makeItem(it, url: url)
         movedOn = 0; movedAt = -1
         currentAV = avItem
@@ -1031,7 +1031,7 @@ final class PlayerModel {
         startHeard(n, item)
         duration = n.seconds
         position = 0
-        SongCache.shared.precache(queue, from: index, notOnServer: discoverIds)
+        SongCache.shared.precache(queue, from: index, notOnServer: discoverIds.subtracting(savedOnline))
         if more != nil && queue.count - index <= 5 { topUp() }
         report("Playing")
         lastReport = Date()
@@ -1182,6 +1182,7 @@ final class PlayerModel {
 
     /// The join between this song and the next is asked for, or one asked for before is dropped, whenever either changes.
     private func mixSoon() {
+        fileNext()
         if let r = riding, !r.shown { return } // one is under way: it plays on
         var pair: String?
         if let x = current, let y = next, Together.shared.on ? Together.shared.wantsMix(x, y) : Settings.shared.crossfade, Mixes.supported, repeatMode != "one", let a = current, let b = next, !isOnline(a), !isOnline(b), currentAV != nil, !Self.albumOrder(a, b) { pair = a.id + "|" + b.id }
@@ -1547,7 +1548,7 @@ final class PlayerModel {
     /// the saved copy once all are in; a saved copy, an online song not saved yet, or saving turned off plays as it is.
     private func makeItem(_ it: Item, url: URL) -> AVPlayerItem {
         if url.isFileURL { return Self.fileItem(url) }
-        guard SongCache.shared.enabled, !it.isVirtual, !isOnline(it), !chunked.contains(it.id),
+        guard SongCache.shared.enabled, !isOnline(it), !chunked.contains(it.id),
               let t = StreamTee(it, url: url) else { return AVPlayerItem(url: url) }
         let id = it.id
         t.onNoLength = { [weak self] in Task { @MainActor in self?.teeHasNoLength(id) } }
@@ -1625,20 +1626,39 @@ final class PlayerModel {
         guard onlineNow != nil else { return }
         let id = it.id
         LyricsKnown.filing(id)
-        watchTask = Task { [weak self] in
-            struct Ensure: Decodable { var saved: Bool?; var error: String? }
-            let until = Date().addingTimeInterval(240)
-            while Date() < until, !Task.isCancelled {
-                guard let data = try? await Api.request("/YtSearch/Ensure/\(id)", method: "POST", quiet: true) else { return } // 404: not an online song
-                let r = try? JSONDecoder().decode(Ensure.self, from: data)
-                if r?.saved == true {
-                    await MainActor.run { self?.onSaved(id) }
-                    return
-                }
-                if r?.error != nil { return }
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-            }
+        watchTask = Task { @MainActor [weak self] in if await Self.untilSaved(id), !Task.isCancelled { self?.onSaved(id) } }
+    }
+
+    /// Asks the server for the song until it is filed. False: it isn't an online song, or it can't be had.
+    nonisolated private static func untilSaved(_ id: String) async -> Bool {
+        struct Ensure: Decodable { var saved: Bool?; var error: String? }
+        let until = Date().addingTimeInterval(240)
+        while Date() < until, !Task.isCancelled {
+            guard let data = try? await Api.request("/YtSearch/Ensure/\(id)", method: "POST", quiet: true) else { return false } // 404: not an online song
+            let r = try? JSONDecoder().decode(Ensure.self, from: data)
+            if r?.saved == true { return true }
+            if r?.error != nil { return false }
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
         }
+        return false
+    }
+
+    @ObservationIgnored private var filing: (id: String, task: Task<Void, Never>)?
+    /// The next song isn't in the library yet: filed while this one plays, as only a file can be mixed, or be at an exact place on
+    /// several phones. Only that one song, and only where it matters: nothing is filed that isn't about to be heard.
+    private func fileNext() {
+        let n = next.flatMap { isOnline($0) && Net.playable($0) && (Together.shared.on || Settings.shared.crossfade && Mixes.supported) && repeatMode != "one" ? $0.id : nil }
+        if filing?.id == n { return }
+        filing?.task.cancel(); filing = nil
+        guard let n else { return }
+        filing = (n, Task { @MainActor [weak self] in
+            while let self, !self.isPlaying { try? await Task.sleep(for: .seconds(2)); if Task.isCancelled { return } }
+            DebugLog.log("player", "the next song isn't in the library: filed now")
+            let ok = await Self.untilSaved(n)
+            guard !Task.isCancelled, let self else { return }
+            DebugLog.log("player", ok ? "the next song is filed" : "the next song could not be filed")
+            if ok { self.onSaved(n) }
+        })
     }
 
     /// a song the server is still taking in (online, just saved, or a Discover song): its lyrics may not be there yet
@@ -1646,7 +1666,7 @@ final class PlayerModel {
 
     /// The live connection says an online song was filed: as if Ensure had said so (its polling stops).
     func serverSaved(_ raw: String) {
-        let id = [current?.id, onlineNow].compactMap { $0 }.first { Scores.norm($0) == Scores.norm(raw) } ?? raw
+        let id = ([current?.id, onlineNow].compactMap { $0 } + queue.map(\.id)).first { Scores.norm($0) == Scores.norm(raw) } ?? raw
         guard !savedOnline.contains(id) else {
             // said again: the server has changed it since (a better cover)
             Task { [weak self] in if let fresh = await Api.freshSong(id) { await MainActor.run { self?.applyFresh([fresh]) } } }
@@ -1682,10 +1702,17 @@ final class PlayerModel {
 
     private func onSaved(_ id: String) {
         savedOnline.insert(id)
+        SongCache.shared.nowFiled(id)
         LyricsKnown.filing(id)
         NotificationCenter.default.post(name: .lyricsChanged, object: id) // the lyrics screen asks again at once
         if current?.id == id, let t = seekWhenSaved { seekWhenSaved = nil; reopen(at: t) }
         else if current?.id == id, onlineNow == id, stalled, pendingStart == nil, !holding { reopen(at: now) } // it had run dry waiting for more
+        // what streams doesn't know its exact place: on from the file, once it is on the phone (songSaved)
+        if Together.shared.on, let it = current, it.id == id, !onFile, riding == nil { loose = id; SongCache.shared.fetch(it) }
+        if current?.id == id || next?.id == id {
+            SongCache.shared.precache(queue, from: index, notOnServer: discoverIds.subtracting(savedOnline))
+            prepareNext() // (and its mix)
+        }
         Task { [weak self] in
             if let fresh = await Api.freshSong(id) { await MainActor.run { self?.applyFresh([fresh]) } }
         }
