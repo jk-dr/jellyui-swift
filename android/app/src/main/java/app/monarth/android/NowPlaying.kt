@@ -830,7 +830,7 @@ private fun Controls(st: FullState, it: Item?, noLyrics: Boolean, full: Boolean,
     // (beside the lyrics or the queue they stand where the plan has them: 18 is their own room at the bottom)
     Box(Modifier.fillMaxSize().graphicsLayer { if (phone) translationY = -g.lifted(st.qp).dp.toPx() else { translationY = (plan.stand(st.nameH.value).keys - (plan.h - 18)).dp.toPx(); translationX = st.moved().dp.toPx() } }) {
         val play = @Composable { size: Dp ->
-            val on = PlayerModel.isPlaying || PlayerModel.loading || PlayerModel.stalled
+            val on = PlayerModel.showsPause
             Box(Modifier.tap(!full, label = if (on) "Pause" else "Play") { PlayerModel.toggle() }.size(size).drawBehind { drawCircle(ink()) }, Alignment.Center) { Glyph(24.dp, remember(on) { roundIcon(if (on) "pause" else "play") }) { st.look.bottom.color() } }
         }
         val shuffle = @Composable { ModeButton(SHUFFLE_ROUND_D, PlayerModel.shuffleOn, "Shuffle", st, !full) { PlayerModel.toggleShuffle() } }
@@ -842,8 +842,8 @@ private fun Controls(st: FullState, it: Item?, noLyrics: Boolean, full: Boolean,
         val lyrics = @Composable { Box(Modifier.graphicsLayer { alpha = if (noLyrics) 0.3f else 1f }.tap(!noLyrics && !full, label = "Lyrics") { if (queued) { st.setQueue(0f, false); if (!showLyrics) st.toggleLyrics() } else st.toggleLyrics() }.size(46.dp), Alignment.Center) { Glyph(24.dp, if (showLyrics && !noLyrics && !queued) bubbleOn else bubble, color = ink) } }
         // songs mixed into one another, or not (the Crossfade setting): filled while they are
         val dj = @Composable {
-            val along = Together.on; val on = Settings.crossfade && !along // (devices that listen together don't mix)
-            Box(Modifier.graphicsLayer { alpha = if (along) 0.3f else 1f }.tap(!full && !along, label = if (on) "Mixing on" else "Mixing off") { if (!PlayerModel.inMix) { Settings.crossfade = !Settings.crossfade; PlayerModel.needPrep() } }.size(46.dp), Alignment.Center) {
+            val along = Together.on && !Together.mixes; val on = if (along) Together.mixOn else Settings.crossfade // (listening together: the host's button counts)
+            Box(Modifier.graphicsLayer { alpha = if (along) 0.3f else 1f }.tap(!full && !along, label = if (on) "Mixing on" else "Mixing off") { if (!PlayerModel.inMix) { Settings.crossfade = !Settings.crossfade; Together.djChanged(); PlayerModel.needPrep() } }.size(46.dp), Alignment.Center) {
                 if (on) DeckOn { st.look.ink.color() } else Glyph(24.dp, record) { st.look.ink.color() }
             }
         }

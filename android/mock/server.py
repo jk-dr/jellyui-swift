@@ -1481,7 +1481,7 @@ def entry(o, by="admin"):
 class Room:
     def __init__(self, owner):
         self.id, self.rev, self.qrev, self.queue, self.owner, self.inside, self.may, self.line = "room1", 1, 1, [], owner, False, "control", None
-        self.away = False
+        self.away, self.mix, self.other = False, None, True  # other: what the pretended device says to a mix (None: nothing)
 
     def at(self):
         """the song and place by now, as the devices work it out too"""
@@ -1489,8 +1489,12 @@ class Room:
         if not l or not l["playing"]:
             return l and l["key"], l and l["position"], False
         i, pos = [x["key"] for x in self.queue].index(l["key"]), l["position"] + max(0, ms() - l["at"])
-        while pos >= self.queue[i]["length"]:
-            pos -= self.queue[i]["length"]
+        m = self.mix if self.mix and self.mix["on"] and l["repeat"] != "one" else None
+        while pos >= (m["out"] + m["length"] if m and m["from"] == self.queue[i]["key"] else self.queue[i]["length"]):
+            if m and m["from"] == self.queue[i]["key"]:
+                pos += m["in"] - m["out"] - m["length"]
+            else:
+                pos -= self.queue[i]["length"]
             if l["repeat"] != "one":
                 i += 1
             if i >= len(self.queue):
@@ -1499,20 +1503,66 @@ class Room:
                     return self.queue[0]["key"], 0, False
         return self.queue[i]["key"], pos, True
 
-    def set(self, key, pos, playing, lead, loading=False, repeat=None):
+    def set(self, key, pos, playing, lead, loading=False, repeat=None, inside=False):
         l = next(x["length"] for x in self.queue if x["key"] == key)
         self.line = {"key": key, "playing": playing, "loading": loading, "position": pos, "at": ms() + lead, "length": l, "repeat": repeat or (self.line or {}).get("repeat") or "none"}
+
+        m = self.mix
+        if m and (key != m["from"] or pos >= m["out"] and not (m["on"] and inside) or self.line["repeat"] == "one"):
+            self.mix = None
+
+    def offer(self, a, b, clip=None):
+        """a mix is proposed: played only once every device has said that it has it"""
+        keys = [x["key"] for x in self.queue]
+        key, pos, on = self.at()
+        if key != a or keys.index(a) + 1 >= len(keys) or keys[keys.index(a) + 1] != b or self.line["repeat"] == "one":
+            bad(409, "changed")
+        p = plan(*[next(x["itemId"] for x in self.queue if x["key"] == k) for k in (a, b)])
+        if not p:
+            bad(409, "no_mix")
+        if clip and clip != p["key"]:
+            bad(409, "other_clip")
+        if p["outA"] * 1000 - pos < 8000:
+            bad(409, "late")
+        self.said = {}
+        self.mix = m = {"id": "%08x" % random.getrandbits(32), "on": False, "from": a, "to": b, "clip": p["key"], "out": round(p["outA"] * 1000), "length": round(p["joinB"] * 1000), "in": round(p["inB"] * 1000), "switch": round(p["switchAt"] * 1000)}
+        self.tell()
+        if self.other is not None:
+            threading.Timer(1, lambda: self.says(m["id"], "other", self.other)).start()
+        def late():
+            if self.mix is not m or m["on"]:
+                return
+            key, pos, on = self.at()
+            if key == a and m["out"] - pos > 4000:
+                return threading.Timer(0.3, late).start()
+            self.mix = None
+            self.tell()
+        late()
+
+    def says(self, id, who, yes):
+        if not self.mix or self.mix["id"] != id:
+            return False
+        self.said[who] = yes
+        if not yes:
+            self.mix = None
+        elif self.said.get("app") and self.said.get("other"):
+            self.mix["on"] = True
+        self.tell()
+        return True
 
     def tell(self, queue=False):
         self.rev += 1
         self.qrev += queue
-        S.push({"type": "together", "room": self.id, "rev": self.rev, "queueRev": self.qrev, "now": ms(), "timeline": self.line})
+        S.push({"type": "together", "room": self.id, "rev": self.rev, "queueRev": self.qrev, "now": ms(), "timeline": self.now()})
+
+    def now(self):
+        return self.line and dict(self.line, **({"mix": dict(self.mix)} if self.mix else {}))
 
     def shown(self):
         d = [{"id": "d1", "name": "admin", "device": None, "you": self.owner, "owner": True, "fill": True}, {"id": "d2", "name": "kid", "device": None, "you": not self.owner, "owner": False, "fill": False}]
         r = {"id": self.id, "rev": self.rev, "queueRev": self.qrev, "owner": self.owner, "name": "admin", "in": self.inside, "devices": d}
         if self.inside:
-            r.update(may="control" if self.owner else self.may, timeline=self.line, queue=self.queue)
+            r.update(may="control" if self.owner else self.may, timeline=self.now(), queue=self.queue)
         else:
             r["song"] = {"title": "Line By Line", "artist": "The Calibration Choir"}
         return r
@@ -1526,9 +1576,9 @@ class Room:
             bad(409, "changed")
         i = keys.index(key)
         if what == "play":
-            self.set(key, pos, True, 600)
+            self.set(key, pos, True, 600, inside=True)
         elif what == "pause":
-            self.set(key, pos, False, 0)
+            self.set(key, pos, False, 0, inside=True)
         elif what == "seek":
             self.set(key, o["position"], on, 900 if on else 0)
         elif what == "repeat":
@@ -1537,7 +1587,11 @@ class Room:
             self.set(key, 0, True, 900)
         elif what in ("next", "previous", "jump"):
             to = o["key"] if what == "jump" else keys[max(0, i - 1)] if what == "previous" else keys[(i + 1) % len(keys)]
-            self.set(to, 0, True, 8000, loading=True)
+            m, at = self.mix, o.get("position", 0) if what == "jump" else 0
+            if m and m["on"] and key == m["from"] and pos >= m["out"] and what != "jump":
+                after = pos - m["out"] >= m["switch"]
+                to = (keys + keys)[i + (2 if after else 1)] if what == "next" else keys[i + (1 if after else 0)]
+            self.set(to, at, True, 8000, loading=True)
         else:
             bad(400, "do")
         self.tell()
@@ -1562,7 +1616,9 @@ def _(h):
     o = h.json({})
     r = S.room = Room(True)
     r.inside, r.queue = True, [entry(x) for x in o["songs"]]
-    r.set(r.queue[o["index"]]["key"], o["position"], o["playing"], 600 if o["playing"] else 0, repeat=o["repeat"])
+    r.set(r.queue[o["index"]]["key"], o["position"], o["playing"], 0, repeat=o["repeat"])
+    if abs(o.get("at", 0) - ms()) < 5000:
+        r.line["at"] = o["at"]
     r.tell()
     answer(h)
 
@@ -1612,6 +1668,33 @@ def _(h):
     h.ok({"now": ms(), "rev": S.room.rev, "queueRev": S.room.qrev})
 
 
+@on("/Monarth/Together/Mix", "PUT DELETE")
+def _(h):
+    r = S.room
+    if not r or not r.inside:
+        bad(404, "no_room")
+    if not r.owner:
+        bad(403, "not_yours")
+    if h.command == "DELETE":
+        if r.mix and r.mix["out"] - r.at()[1] > 4000:
+            r.mix = None
+            r.tell()
+        return h.send(204, b"")
+    o = h.json({})
+    r.offer(o["from"], o["to"], o.get("clip"))
+    if r.mix:
+        r.says(r.mix["id"], "app", True)
+    answer(h)
+
+
+@on("/Monarth/Together/Mix/Ready", "POST")
+def _(h):
+    r, o = S.room, h.json({})
+    if not r or not r.says(o["id"], "app", o["ready"]):
+        bad(409, "changed")
+    h.ok({"now": ms(), "rev": r.rev, "on": bool(r.mix and r.mix["on"])})
+
+
 @on("/Monarth/Together/Queue", "PUT")
 def _(h):
     r, o = S.room, h.json({})
@@ -1654,6 +1737,12 @@ def room(o):
         r.may, S.code = o.get("may", "control"), o.get("code", "0427" if S.sw["digits"] else "8HFVCG")
         r.queue = [entry({"key": "p%d" % i, "itemId": "50%030d" % n}) for i, n in enumerate(o["start"])]
         r.set("p0", o.get("position", 0), True, 600)
+    elif "mixother" in o:
+        r.other = o["mixother"]
+    elif o.get("offer"):  # the pretended host offers a mix of what plays with what is next
+        keys = [x["key"] for x in r.queue]
+        k = r.at()[0]
+        r.offer(k, keys[keys.index(k) + 1])
     elif o.get("want"):
         S.push({"type": "together", "want": True})
     elif o.get("end"):
@@ -1679,6 +1768,13 @@ def _(h):
         raise Bad(404)
     S.now = h.json({})
     h.send(204, b"")
+
+
+def plan(a, b):
+    """what make_mix.py wrote for two songs"""
+    fa, fb = (re.sub(r"\D", "", ((S.lib.items.get(x) or {}).get("_file") or "").split(".")[0]) for x in (a, b))
+    path = os.path.join(ARGS.media or "/none", "mix-%s-%s.json" % (fa, fb))
+    return json.load(open(path)) if os.path.isfile(path) else None
 
 
 @on("/Monarth/Mix/{}/{}")

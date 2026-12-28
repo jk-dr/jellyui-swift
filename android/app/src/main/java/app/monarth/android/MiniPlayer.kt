@@ -109,7 +109,7 @@ fun MiniPlayer() {
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Mini("skipPrev", "Previous") { PlayerModel.previous() }
-                val on = PlayerModel.isPlaying || PlayerModel.loading || PlayerModel.stalled
+                val on = PlayerModel.showsPause
                 Box(Modifier.tap(label = if (on) "Pause" else "Play") { PlayerModel.toggle() }.size(46.dp).background(Pink, CircleShape), Alignment.Center) { Glyph(22.dp, remember(on) { roundIcon(if (on) "pause" else "play") }) { Bg } }
                 Mini("skipNext", "Next") { PlayerModel.nextSong() }
             }

@@ -571,7 +571,7 @@ final class PlayerModel {
     }
 
     func seek(to s: Double) {
-        if Together.shared.press("seek", ["position": Int(max(0, s) * 1000)]) {
+        if Together.shared.seek(s) {
             if Together.shared.holding { seekToken += 1; seekTarget = max(0, s); position = max(0, s); seekStarts += 1; seeks += 1 }
             return
         }
@@ -904,6 +904,7 @@ final class PlayerModel {
     @ObservationIgnored private var warmStart = 0.0
 
     private func load(universal: Bool = false, autoplay: Bool = true, at start: Double = 0) {
+        adrift = false
         if atEnd { atEnd = false }
         hush?.stop(); hush = nil; waits = false
         guard let it = current else { return }
@@ -1051,6 +1052,13 @@ final class PlayerModel {
     }
     @ObservationIgnored private var startToken = 0
     var fromFile: Bool { onFile }
+    /// the mix that plays, by its clip (also through the rest of the second song); nil: a song by itself
+    var rides: String? { riding?.join.key }
+    /// the mix is set to begin, or has silently
+    func mixBegins(_ clip: String) -> Bool { mix.map { $0.armed && $0.join.key == clip } ?? false }
+    func within(_ s: Double) -> Double { spot(s) }
+    /// (the server has another clip for these songs by now)
+    func forgetMix(_ all: Bool) { if all { found = [] } }
     /// a stream was sent to a place: where it lands is up to a second off what it says, so its saved copy takes over as soon as it is in
     @ObservationIgnored private var loose: String?
     /// since when its place can't be reached in what has come in
@@ -1061,7 +1069,7 @@ final class PlayerModel {
         startToken += 1
         let tok = startToken
         guard let av = currentAV, player.currentItem === av, let song = current else { return false }
-        if !onFile, SongCache.shared.cached(song.id) != nil { go(to: index, at: max(0, place(max(from, ServerClock.host())))); return false }
+        if !onFile, riding == nil, SongCache.shared.cached(song.id) != nil { go(to: index, at: max(0, place(max(from, ServerClock.host())))); return false }
         func same() -> Bool { startToken == tok && currentAV === av && !Task.isCancelled }
         for _ in 0..<400 where av.status == .unknown { try? await Task.sleep(for: .milliseconds(20)); if !same() { return false } }
         guard av.status == .readyToPlay else { return false }
@@ -1070,11 +1078,12 @@ final class PlayerModel {
         player.automaticallyWaitsToMinimizeStalling = false
         var t = max(from, ServerClock.host() + 350)
         let s = max(0, place(t))
-        pendingStart = nil; seekToken += 1; seekTarget = s; position = s; seeks += 1
+        let shown = self.place(s) // (in a mix: the place in the song on the screen)
+        pendingStart = nil; seekToken += 1; seekTarget = shown; position = shown; seeks += 1
         _ = await player.seek(to: Mix.t(s), toleranceBefore: .zero, toleranceAfter: .zero)
         guard same() else { return false }
         let there = player.currentTime().seconds
-        if s > 0.02, !onFile { if loose != song.id { DebugLog.log("together", "streams: fetched whole") }; loose = song.id; if !isOnline(song) { SongCache.shared.fetch(song) } }
+        if s > 0.02, !onFile, riding == nil { if loose != song.id { DebugLog.log("together", "streams: fetched whole") }; loose = song.id; if !isOnline(song) { SongCache.shared.fetch(song) } }
         if abs(there - s) > 0.05 || !there.isFinite {
             // what has come in doesn't reach that far: silent until it does or the song is saved, but not for long
             if unreached?.id != song.id { unreached = (song.id, ServerClock.host()); DebugLog.log("together", String(format: "asked for %.1f s, got %.1f", s, there)) }
@@ -1094,19 +1103,23 @@ final class PlayerModel {
     #endif
     func cancelStart() { startToken += 1 }
     var canStart: Bool { !warming && currentAV?.status == .readyToPlay && player.currentItem === currentAV }
+    /// what sounds isn't the song the queue says: the one before belongs to a queue that has been replaced (the shared song has to be opened)
+    @ObservationIgnored private(set) var adrift = false
     /// The queue as the server has it. `i`: where the song that plays is in it now.
     func follow(_ q: [Item], at i: Int?) {
         if q.isEmpty { queueGeneration += 1; report("Stopped"); player.pause(); player.removeAllItems(); currentAV = nil; prepared = nil }
         fetchingMore = false; pendingEnd = nil; atEnd = false
         queue = q
         index = i ?? min(index, max(0, q.count - 1))
+        if i == nil { adrift = !q.isEmpty }
         if more != nil, q.count - index <= 5 { topUp() }
     }
     /// Another song, made ready at a place but not started.
     func go(to i: Int, at s: Double) {
         guard queue.indices.contains(i) else { return }
         smoothChange = false
-        report("Stopped")
+        if !adrift { report("Stopped") }
+        adrift = false
         index = i
         if queue[i].id != "none", Net.playable(queue[i]) { load(autoplay: false, at: max(0, s)); return }
         // (a song this account may not hear, or offline: silent until the next one)
@@ -1117,9 +1130,23 @@ final class PlayerModel {
     /// Still, at a place.
     func rest(at s: Double) {
         if player.rate != 0 || wantsPlay { startToken += 1; pause() }
+        if riding != nil {
+            if canStart, let t = currentAV?.currentTime().seconds, abs(t - s) > 0.05 { player.seek(to: Mix.t(s), toleranceBefore: .zero, toleranceAfter: .zero); position = place(s); seeks += 1 }
+            return
+        }
         if canStart, seekTarget == nil, abs(now - s) > 0.05 { position = s; land(at: s); seeks += 1 }
     }
     func followRepeat(_ r: String) { let m = r == "none" ? "off" : r; if repeatMode != m { repeatMode = m } }
+    /// On from another place, with no gap: `place` says where it should be at a time of the phone's clock.
+    func slip(_ place: (Double) -> Double) {
+        let t = ServerClock.host() + 60
+        player.automaticallyWaitsToMinimizeStalling = false
+        player.setRate(1, time: Mix.t(max(0, place(t))), atHostTime: CMTime(seconds: t / 1000, preferredTimescale: 1_000_000))
+    }
+    /// the next mix is set to begin by where this song is now: not moved any more
+    var arming: Bool { mix?.armed == true }
+    /// what the play button shows
+    var showsPause: Bool { Together.shared.plays ?? (isPlaying || loading || stalled) }
     /// a little faster or slower for a moment, too little to be heard
     func nudge(_ rate: Float) { if player.timeControlStatus == .playing, player.rate != rate { player.rate = rate } }
 
@@ -1155,9 +1182,9 @@ final class PlayerModel {
     private func mixSoon() {
         if let r = riding, !r.shown { return } // one is under way: it plays on
         var pair: String?
-        if Settings.shared.crossfade, !Together.shared.on, Mixes.supported, repeatMode != "one", let a = current, let b = next, a.id != b.id, !isOnline(a), !isOnline(b), currentAV != nil, !Self.albumOrder(a, b) { pair = a.id + "|" + b.id }
+        if let x = current, let y = next, Together.shared.on ? Together.shared.wantsMix(x, y) : Settings.shared.crossfade, Mixes.supported, repeatMode != "one", let a = current, let b = next, a.id != b.id, !isOnline(a), !isOnline(b), currentAV != nil, !Self.albumOrder(a, b) { pair = a.id + "|" + b.id }
         if pair == nil, mixMark != nil { mixMark = nil }
-        if pair == mixPair { return }
+        if pair == mixPair { if let m = mix, let a = current { Together.shared.ready(a, m.b, m.join.key) }; return }
         let mark = mixMark
         dropMix()
         mixPair = pair
@@ -1165,7 +1192,9 @@ final class PlayerModel {
         guard let pair, let a = current, let b = next else { return }
         mixTask = Task { @MainActor [weak self] in
             await self?.findMix(a, b, pair)
-            if let self, !Task.isCancelled, self.mixPair == pair, self.mix == nil, self.mixMark != nil { self.mixMark = nil } // none after all
+            guard let self, !Task.isCancelled, self.mixPair == pair, self.mix == nil else { return }
+            if self.mixMark != nil { self.mixMark = nil } // none after all
+            Together.shared.ready(a, b, nil)
         }
         aheadTask = Task { @MainActor [weak self] in await self?.mixAhead(a, b, pair) }
     }
@@ -1204,12 +1233,13 @@ final class PlayerModel {
         mix = m
         // told now, not just before the join: the phone prepares sound ahead (further while it is locked), and a fade set too late
         // left both players sounding at once
-        m.faded = true
-        fadeOut(av, at: j.outA)
+        if !Together.shared.on { m.faded = true; fadeOut(av, at: j.outA) }
         m.readying = true; m.prerolled = await m.player.preroll(atRate: 1); m.readying = false
         DebugLog.log("mix", "ready: joins at \(Int(j.outA)) s\(clip.pathExtension == "flac" ? "" : clip.lastPathComponent.hasSuffix("-high.m4a") ? ", high clip" : ", small clip")")
-        mixMark = MixMark(id: a.id, from: min(j.first(j.span.from), j.lastA), to: .infinity, tail: false) // (to the end of the bar)
+        // (listening together: only once every device has it, see mixTick)
+        if Together.shared.on { Together.shared.ready(a, b, j.key) } else { mixMark = Self.mark(a, j) }
     }
+    private static func mark(_ a: Item, _ j: MixJoin) -> MixMark { MixMark(id: a.id, from: min(j.first(j.span.from), j.lastA), to: .infinity, tail: false) } // (to the end of the bar)
 
     /// The server takes a while over a pair it hasn't joined before: the pair after this one is asked for from the start, not once this
     /// one is ready (a pair that took the whole song then made the next one late too, and so on for good).
@@ -1223,7 +1253,7 @@ final class PlayerModel {
         for _ in 0..<60 {
             let p = await Mixes.ask(b.id, c.id)
             guard !Task.isCancelled, mixPair == pair, Mixes.supported else { return }
-            if let p, p.status != "pending" { if let k = MixJoin(p) { _ = await Mixes.file(k, wifiOnly: Settings.shared.songCacheWifi) }; return }
+            if let p, p.status != "pending" { if let k = MixJoin(p) { _ = await Mixes.file(k, wifiOnly: Settings.shared.songCacheWifi && !Together.shared.on) }; return }
             guard await wait(min(60, max(9, p?.retryIn ?? 15))) else { return }
         }
     }
@@ -1243,7 +1273,7 @@ final class PlayerModel {
             guard let j = MixJoin(p) else { if p.status == "ready" { DebugLog.log("mix", "a plan that can't be played: length \(p.clipLen ?? -1), out \(p.outA ?? -1), join \(p.joinB ?? -1), in \(p.inB ?? -1), switch \(p.switchAt ?? -1)") }; return nil }
             join = j
         }
-        guard var j = join, j.outA - now > 6, let clip = await Mixes.file(j, wifiOnly: Settings.shared.songCacheWifi), alive() else { return nil }
+        guard var j = join, j.outA - now > 6, let clip = await Mixes.file(j, wifiOnly: Settings.shared.songCacheWifi && !Together.shared.on), alive() else { return nil }
         while SongCache.shared.cached(b.id) == nil { guard j.outA - now > 6, await wait(2) else { return nil } }
         // the join was made from these very files
         // (or from the same sound in another file)
@@ -1287,6 +1317,11 @@ final class PlayerModel {
         mixSpan()
         guard let m = mix, let av = currentAV else { return }
         guard current?.id == m.a, next?.id == m.b.id else { dropMix(); return }
+        if Together.shared.on, !m.armed {
+            let all = Together.shared.agreed(m.join.key)
+            if all != m.faded { m.faded = all; fadeOut(av, at: all ? m.join.outA : nil); mixMark = all ? current.map { Self.mark($0, m.join) } : nil }
+            guard all else { return }
+        }
         let out = spot(m.join.outA), left = out - av.currentTime().seconds
         if m.armed {
             // (one odd reading isn't enough: the clock can jump for a moment as the app goes out of sight)

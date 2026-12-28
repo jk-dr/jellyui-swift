@@ -223,7 +223,12 @@ object PlayerModel {
             // paused or played with the television's own remote
             if (quiet == 0 && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE && on != wantsPlay) { if (on) play() else pause() }
         }
-        override fun onPlaybackSuppressionReasonChanged(reason: Int) { interrupted = reason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS }
+        override fun onPlaybackSuppressionReasonChanged(reason: Int) {
+            interrupted = reason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+            // (a call on the host's phone: everybody waits, and goes on after it)
+            if (interrupted && Together.host && !Together.away) { calledAway = true; Together.stopHere() } else if (!interrupted && calledAway) { calledAway = false; if (Together.away) Together.goOn() }
+        }
+        private var calledAway = false
         override fun onTracksChanged(t: Tracks) {
             // a file with no sound this phone can play (ALAC): the player would run through it in silence
             if (quiet == 0 && !t.isEmpty && !t.isTypeSelected(C.TRACK_TYPE_AUDIO)) cur?.let { failed(it, null) }
@@ -578,7 +583,7 @@ object PlayerModel {
     }
 
     fun seek(to: Double) {
-        if (Together.press("seek", mapOf("position" to (maxOf(0.0, to) * 1000).toLong()))) {
+        if (Together.seek(to)) {
             if (Together.holding) { seekToken++; seekTarget = maxOf(0.0, to); position = maxOf(0.0, to); seekStarts++; seeks++ }
             return
         }
@@ -822,11 +827,22 @@ object PlayerModel {
     val onTelevision: Boolean get() = onTv
     val speed: Float get() = made?.playbackParameters?.speed ?: 1f
     /** Where the song that sounds really is; null: it doesn't play, or is on its way to another place. */
-    val exact: Double? get() = if (opened && !broke && !lining && !onTv && seekTarget == null && pendingStart == null && cur?.join == null && made?.isPlaying == true) exoNow else null
+    val exact: Double? get() = if (opened && !broke && !lining && !onTv && seekTarget == null && pendingStart == null && made?.isPlaying == true) (if (cur?.join != null) made!!.currentPosition / 1000.0 + JoinedSound.START else exoNow) else null
+    /** the mix that plays, by its clip (also through the rest of the second song), `exact` then being its own time; null: a song by itself */
+    val rides: String? get() = cur?.join?.key
+    /** the mix waits right behind this song */
+    fun mixBegins(clip: String) = prepared?.join?.key == clip
+    fun within(s: Double) = cur?.join?.let { s - it.inB + it.joinB } ?: s
+    /** (the server has another clip for these songs by now) */
+    fun forgetMixes() { found = emptyList() }
+    /** what the play button shows */
+    val showsPause: Boolean get() = Together.plays ?: (isPlaying || loading || stalled)
+    /** what sounds isn't the song the queue says: the one before belongs to a queue that has been replaced (the shared song has to be opened) */
+    var adrift = false; private set
     private var startToken = 0
     /** being made ready for its moment: the player's "ready" is no reason to play */
     private var lining = false
-    val canStart: Boolean get() = !warming && !holding && !onTv && opened && !broke && cur != null && cur?.join == null && made?.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+    val canStart: Boolean get() = !warming && !holding && !onTv && opened && !broke && cur != null && made?.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
     fun cancelStart() { startToken++; if (lining) { lining = false; seekTarget = null } }
 
     /** Starts the song so that it is where `place` says at every moment (`place`: a moment of this phone's clock in ms to a place in s), at
@@ -846,8 +862,11 @@ object PlayerModel {
         var ahead = 400.0
         repeat(5) {
             val asked = ServerClock.host()
-            val at = maxOf(from, asked + ahead); val s = maxOf(0.0, place(at))
-            pendingStart = null; seekToken++; seekTarget = s; position = s; seeks++
+            // (in a mix: its own time, which begins a little into the clip)
+            val inJoin = t.join != null
+            val at = maxOf(from, asked + ahead); val s = if (inJoin) maxOf(0.0, place(at) - JoinedSound.START) else maxOf(0.0, place(at))
+            val shown = t.place(s)
+            pendingStart = null; seekToken++; seekTarget = shown; position = shown; seeks++
             clock.reset()
             p.seekTo(Math.round(s * 1000))
             if (s > 0.02 && !onFile) { realign = t.it.id; if (onlineNow != t.it.id) SongCache.fetch(t.it) } // (where a stream lands is up to a second off what it says)
@@ -871,6 +890,7 @@ object PlayerModel {
         fetchingMore = false; pendingEnd = null; atEnd = false; awaiting = false
         queue = q
         index = at ?: minOf(index, maxOf(0, q.size - 1))
+        if (at == null) adrift = q.isNotEmpty()
         if (more != null && q.size - index <= 5) topUp()
     }
     /** Another song, made ready at a place but not started. */
@@ -878,7 +898,8 @@ object PlayerModel {
         val s = queue.getOrNull(to) ?: return
         cancelStart()
         smoothChange = false
-        report("Stopped")
+        if (!adrift) report("Stopped")
+        adrift = false
         index = to
         if (s.id != "none" && Net.playable(s)) { load(autoplay = false, at = maxOf(0.0, at)); return }
         // (a song this account may not hear, or offline: silent until the next one)
@@ -889,6 +910,12 @@ object PlayerModel {
     /** Still, at a place. */
     fun rest(at: Double) {
         if (made?.playWhenReady == true || wantsPlay) { cancelStart(); pause() }
+        val c = cur
+        if (c?.join != null) { // (in a mix: its own time)
+            val s = maxOf(0.0, at - JoinedSound.START)
+            if (canStart && abs(exo.currentPosition / 1000.0 - s) > 0.05) { clock.reset(); exo.seekTo(Math.round(s * 1000)); position = c.place(s); seeks++ }
+            return
+        }
         if (canStart && seekTarget == null && abs(now - at) > 0.05) { position = at; land(at); seeks++ }
     }
     fun followRepeat(r: String) { val m = if (r == "none") "off" else r; if (repeatMode != m) repeatMode = m }
@@ -1173,14 +1200,14 @@ object PlayerModel {
         val c = cur
         if (c != null && !c.shown) return // one is under way: it plays on
         val a = current; val b = next
-        val pair = if (Settings.crossfade && !Together.on && Mixes.supported && repeatMode != "one" && a != null && b != null && a.id != b.id && c != null && !broke && !onTv && !isOnline(a) && !isOnline(b) && !albumOrder(a, b)) "${a.id}|${b.id}" else null
+        val pair = if (a != null && b != null && (if (Together.on) Together.wantsMix(a, b) else Settings.crossfade) && Mixes.supported && repeatMode != "one" && a.id != b.id && c != null && !broke && !onTv && !isOnline(a) && !isOnline(b) && !albumOrder(a, b)) "${a.id}|${b.id}" else null
         if (pair == null) mixMark = null
-        if (pair == mixPair) return
+        if (pair == mixPair) { if (pair != null && mixJob?.isActive != true && prepared?.join == null) Together.ready(a!!, b!!, null); return }
         val mark = mixMark
         dropMix()
         mixPair = pair
         if (pair != null && mark?.id == a?.id && found.any { it.pair == pair }) mixMark = mark
-        if (pair != null) mixJob = App.main { findMix(a!!, b!!, pair); if (mixPair == pair && prepared?.join == null) mixMark = null } // (none after all)
+        if (pair != null) mixJob = App.main { findMix(a!!, b!!, pair); if (mixPair == pair && prepared?.join == null) { mixMark = null; Together.ready(a, b, null) } } // (none after all)
         if (pair != null) aheadJob = App.main { mixAhead(b!!, pair) }
     }
 
@@ -1201,6 +1228,11 @@ object PlayerModel {
         val c = cur ?: return; val p = exo as? ExoPlayer ?: return
         // (a stream that was skipped in no longer knows its place exactly; the sound output is only carried on by sound of the same kind)
         if (realign != null || c.join != null && join.outA < c.join.inB + 1 || p.audioFormat?.let { it.sampleRate == join.rate && it.channelCount == 2 } != true || join.outA - now <= 4) return
+        // (listening together: only once every device has it)
+        if (Together.on) {
+            while (!Together.agreed(join.key)) { Together.ready(a, b, join.key); if (!wait(0.15)) return }
+            if (cur !== c || !opened || seekTarget != null || join.outA - now <= 1) return
+        }
         dropPrepared()
         val i = p.currentMediaItemIndex; val m = p.getMediaItemAt(i)
         if (m.mediaId != c.key) return

@@ -127,9 +127,9 @@ struct MiniPlayer: View {
                     HStack(spacing: 4) {
                         mini("skipPrev") { tap { pm.previous() } }
                         Button { tap { pm.toggle() } } label: {
-                            RoundIcon(name: pm.isPlaying || pm.loading || pm.stalled ? "pause" : "play", color: .bg).frame(width: 22, height: 22)
+                            RoundIcon(name: pm.showsPause ? "pause" : "play", color: .bg).frame(width: 22, height: 22)
                                 .frame(width: 46, height: 46).background(Color.pink, in: Circle())
-                        }.buttonStyle(PressStyle()).accessibilityLabel(pm.isPlaying ? "Pause" : "Play")
+                        }.buttonStyle(PressStyle()).accessibilityLabel(pm.showsPause ? "Pause" : "Play")
                         mini("skipNext") { tap { pm.nextSong() } }
                     }
                 }
@@ -1101,7 +1101,7 @@ struct NowPlaying: View {
                 ZStack {
                     HStack(spacing: 0) {
                         fs("skipPrev", "Previous") { pm.previous() }
-                        fs(pm.isPlaying || pm.loading || pm.stalled ? "pause" : "play", pm.isPlaying || pm.loading || pm.stalled ? "Pause" : "Play", main: true) { pm.toggle() }
+                        fs(pm.showsPause ? "pause" : "play", pm.showsPause ? "Pause" : "Play", main: true) { pm.toggle() }
                         fs("skipNext", "Next") { pm.nextSong() }
                     }
                     .opacity(Together.shared.locked ? 0.35 : 1)
@@ -1148,10 +1148,10 @@ struct NowPlaying: View {
 
     /// a turntable: filled while songs are mixed into one another (the Crossfade setting)
     private var djButton: some View {
-        let ink = look.ink, along = Together.shared.on, on = settings.crossfade && !along
+        let ink = look.ink, along = Together.shared.on && !Together.shared.mixes, on = along ? Together.shared.line?.mix?.on == true : settings.crossfade
         return Button {
             // (a mix that is heard plays on: it can be switched once it is over)
-            // (while several devices listen together, songs aren't mixed)
+            // (listening together: the host's button counts, and a mix is played only if every device has it)
             if pm.inMix || along { UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.6); return }
             press { settings.crossfade.toggle() }
         } label: {

@@ -177,6 +177,10 @@ enum Tour {
                 }
                 case "join": Together.shared.open = true
                 case "code": Together.shared.join(code: Together.code(in: "https://example.com/i#k=abc&c=\(Together.shared.digits > 0 ? "0427" : "8hfvcg")") ?? "")
+                case "host": Task { await Invite.shared.start(hours: 4, rotate: 20, approval: "none", playback: "control") }
+                case "call": NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: nil, userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
+                case "callover": NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: nil, userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue, AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue])
+                case "slip": PlayerModel.shared.slip { _ in (PlayerModel.shared.exact ?? 0) + 0.24 } // (as a phone that landed beside its place)
                 case "scan": if let c = Together.scanned("https://example.com/Monarth/Join#s3cret-s3cret-s3cret-s3cret-1234&c=0427") { DebugLog.log("together", "scanned \(c.keys.first ?? "")"); Together.shared.join(with: c) }
                 case "link": Together.shared.open = true; Together.shared.find(["secret": "s3cret"])
                 case "yes": Together.shared.join()

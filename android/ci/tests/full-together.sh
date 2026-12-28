@@ -31,6 +31,17 @@ room '{"do":"next"}'; song "Two Voices" || fail "the host's skip is not followed
 # what is pressed here goes to the server, and comes back
 key MEDIA_NEXT; song "Quiet Ending" || fail "a skip here does nothing"
 asked Do do | grep -q next || fail "the server was not asked to skip"
+# a mix: only once this phone has said that it has it, and then at the same moment as everybody
+mixed() {
+  room '{"end":true}'; sleep 3; adb logcat -c
+  room '{"start":[4,9,3],"may":"control"}'
+  adb shell am start -a android.intent.action.VIEW -d "'monarth://join?secret=s3cret'" >/dev/null; sleep 4
+  tap_text "Join"; sleep 2; room '{"offer":true}'
+  for _ in $(seq 40); do ! said | grep -q "ms, in a mix" || break; sleep 1; done
+  sleep 6; shot mixed; said | tail -20
+  said | grep -q "mix: everybody has it" && said | grep -q "off -\?[0-9]\{1,2\} ms, in a mix"
+}
+mixed || mixed || fail "the shared mix is not played, or not at its moment"
 # nothing allowed: the buttons are dim, and nothing happens
 room '{"end":true}'; sleep 3; shot ended
 said | grep -q "out" || fail "the end was not noticed"

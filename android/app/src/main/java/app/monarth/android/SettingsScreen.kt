@@ -412,7 +412,7 @@ private fun SubtitlesPage() {
 private fun MusicPage() {
     SGroup("Full screen player", "Off shows the cover instead, for every song.") { row { ToggleRow("Show lyrics", !Settings.lyricsHidden) { Settings.lyricsHidden = !it } } }
     SGroup("Between songs", if (Mixes.supported) "Songs run into one another, on the beat where they fit. Albums played in order stay as they are." else "Your server can't join songs yet.") {
-        row { ToggleRow("Crossfade", Settings.crossfade) { Settings.crossfade = it; PlayerModel.needPrep() } }
+        row { ToggleRow("Crossfade", Settings.crossfade) { Settings.crossfade = it; Together.djChanged(); PlayerModel.needPrep() } }
     }
     MixesKept()
     val here = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }; var size by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
