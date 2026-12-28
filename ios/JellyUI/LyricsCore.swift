@@ -540,7 +540,8 @@ final class ServerClock {
         task?.cancel()
         task = Task {
             while !Task.isCancelled {
-                for _ in 0..<(got.count < 12 ? 12 : 4) { LiveSocket.shared.askTime(); try? await Task.sleep(for: .milliseconds(110)) }
+                // (close together: the first one wakes a sleeping mobile radio, which holds it up on its way out only, and the rest go straight through)
+                for i in 0..<(got.count < 24 ? 24 : 8) { LiveSocket.shared.askTime(); try? await Task.sleep(for: .milliseconds(i % 8 == 7 ? 150 : 12)) }
                 try? await Task.sleep(for: .seconds(got.isEmpty ? 1 : 10))
                 if let g = got.min(by: { $0.trip < $1.trip }), Self.host() - told > 30_000 { told = Self.host(); DebugLog.log("together", String(format: "clock: quickest answer %.0f ms, usual %.0f", g.trip, got.map(\.trip).sorted()[got.count / 2])) }
             }
