@@ -158,6 +158,7 @@ enum Tour {
                 case "dj": Settings.shared.crossfade.toggle()
                 case "invite": Invite.shared.show()
                 case "party": Task { await Invite.shared.start(hours: 4, rotate: 20, askGuests: true, approval: "none", playback: "control", empty: true) }
+                case "partyq": Task { await Invite.shared.start(hours: 4, rotate: 20, askGuests: true, approval: "none", playback: "control") }
                 case "noinvite": Invite.shared.open = false
                 case "noeq": SongEq.shared.song = nil
                 case "flick", "over": for k in 1...(a.1 == "over" ? 14 : 7) { NotificationCenter.default.post(name: .tourQueue, object: 100 + k * 10); try? await Task.sleep(for: .milliseconds(16)) }; NotificationCenter.default.post(name: .tourQueue, object: 3) // (a finger's quick pull)
