@@ -17,6 +17,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -45,7 +46,8 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
     /** how much of what is heard comes from each song, and from each voice: [clip second, first, second, first voice, second voice], 0 to 1 */ levels: List<List<Double>> = emptyList(),
     /** what the server did to run them into one another: an id for the log, and words to show as they are (missing in older clips) */ val effect: String? = null, val effectLabel: String? = null,
     /** from this second of the clip on the first song's voice is taken out, and only the second one's is heard */ val solo: Double? = null,
-    /** and one that sounds the same as the full one, for Wi-Fi */ val high: Boolean = false) {
+    /** and one that sounds the same as the full one, for Wi-Fi */ val high: Boolean = false,
+    /** the songs hand over their instruments one after another: the second one's play long before its voice is heard */ val stems: Boolean = false) {
     /** from this second of the clip on; the bar in the song's seconds */
     class Loop(val clip: Double, val from: Double, val to: Double)
     /** clip seconds to the second song's seconds */
@@ -160,7 +162,7 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
         val apart = a.isNotEmpty() && near.any { it > 0 } && (0..n).count { ones[it] > 0 && near[it] > 0 } < (0.6 / step).toInt()
         val twos = if (apart) near else DoubleArray(n + 1) { glow(b, true, t(it)) }
         // (instruments handed over: the second song is only its drums and tune until then, however loud they are)
-        val held = if (effect in handing) solo ?: 0.0 else 0.0
+        val held = if (stems) solo ?: 0.0 else 0.0
         val w = max(1, (min(if (swift || apart || held > 0) 0.6 else over, (to - from) / 2) / step).toInt())
         var far = 0.0
         val raw = DoubleArray(n + 1) { i ->
@@ -188,7 +190,7 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
      *  long before its voice is heard) they go ahead of it, by how much is heard of each. They never turn back, and are the second song's no
      *  later than the rest. */
     fun tone(way: MixCourse): MixCourse {
-        if (effect !in handing) return way
+        if (!stems) return way
         val step = 0.05; val from = min(heardFrom, way.from); val to = maxOf(shownTo, way.from + way.step * (way.v.size - 1), from + step)
         var far = 0.0
         return MixCourse(from, step, DoubleArray(kotlin.math.ceil((to - from) / step).toInt() + 1) { i -> val t = from + i * step; far = maxOf(far, way.at(t), eased(slowShare(t))); far })
@@ -210,7 +212,8 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
     fun wordsSecond(t: Double) = if (t < starts) max(0.0, second(starts) - (starts - t)) else second(t)
 
     companion object {
-        private val handing = setOf("relay", "modulate", "leads", "borrow", "newband", "trade")
+        /** the effects that hand over instruments, for plans from before they said so */
+        private val handing = setOf("relay", "modulate", "leads", "borrow", "newband", "trade", "scratchin", "guest", "first")
         /** the course of the fade: slowly at first and at the end */
         fun eased(k: Double) = k * k * (3 - 2 * k)
         /** when each line of a song is sung, first word to last */
@@ -244,9 +247,10 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
             }.sortedBy { it.first }
             val loop = (o["loop"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.doubleOrNull }?.takeIf { it.size == 4 && it[1] > it[0] && it[3] > it[2] }?.let { Loop(it[0], it[2], it[3]) }
             val levels = (o["levels"] as? JsonArray).orEmpty().mapNotNull { p -> (p as? JsonArray)?.map { (it as? JsonPrimitive)?.doubleOrNull ?: return@mapNotNull null } }
+            val stems = (o["stems"] as? JsonPrimitive)?.booleanOrNull ?: (s("effect") in handing)
             return MixJoin(key, clip, rate, len, outA, joinB, inB, sw, points, a, b, mapA, o["low"] is JsonObject, loop, levels, s("effect"), s("effectLabel")?.takeIf { it.isNotEmpty() },
                 // (older plans don't say when, but in these two it is where the second song comes in)
-                (o["solo"] as? JsonPrimitive)?.doubleOrNull ?: sw.takeIf { s("effect") == "early" || s("effect") == "voiceswap" }, o["high"] is JsonObject) to 0.0
+                (o["solo"] as? JsonPrimitive)?.doubleOrNull ?: sw.takeIf { stems || s("effect") == "early" || s("effect") == "voiceswap" }, o["high"] is JsonObject, stems) to 0.0
         }
     }
 }

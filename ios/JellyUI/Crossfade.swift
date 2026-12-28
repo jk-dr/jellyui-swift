@@ -28,6 +28,8 @@ struct MixPlan: Decodable {
     var effect: String?, effectLabel: String?
     /// from this second of the clip on the first song's voice is taken out
     var solo: Double?
+    /// the songs hand over their instruments one after another
+    var stems: Bool?
     struct Low: Decodable { var clipBytes: Int64? }
     var sizeA: Int64?, sizeB: Int64?
 }
@@ -51,6 +53,8 @@ struct MixJoin {
     let effect: String?, effectLabel: String?
     /// from this second of the clip on the first song's voice is taken out, and only the second one's is heard
     let solo: Double?
+    /// the songs hand over their instruments one after another: the second one's play long before its voice is heard
+    let stems: Bool
     /// from this second of the clip on the first song isn't sung on: a bar of it goes round, it is chopped up, or its time has stopped
     let chop: Double?
     /// from this second of the clip on the second song plays through (before it: nothing of it, or only cuts)
@@ -100,7 +104,7 @@ struct MixJoin {
         let apart = !a.isEmpty && near.contains { $0 > 0 } && zip(ones, near).filter { min($0, $1) > 0 }.count < Int(0.6 / step)
         let twos = apart ? near : ts.map { glow(b, second: true, $0) }
         // (instruments handed over: the second song is only its drums and tune until then, however loud they are)
-        let held = Self.handing.contains(effect ?? "") ? solo ?? 0 : 0
+        let held = stems ? solo ?? 0 : 0
         let w = max(1, Int(min(swift || apart || held > 0 ? 0.6 : over, (to - from) / 2) / step))
         var far = 0.0
         let raw = ts.indices.map { i -> Double in
@@ -124,12 +128,12 @@ struct MixJoin {
     private var swift: Bool { caught || quick && (chop.map { starts <= $0 + 0.02 } ?? true) }
     /// until then both songs are on the screen
     var shownTo: Double { min(joinB, max(heard.to, starts) + (swift ? 0.7 : 0)) }
-    /// joins in which the songs hand over their instruments one after another: the second one's play long before its voice is heard
-    static let handing: Set<String> = ["relay", "modulate", "leads", "borrow", "newband", "trade"]
+    /// the effects that do, for plans from before they said so
+    static let handing: Set<String> = ["relay", "modulate", "leads", "borrow", "newband", "trade", "scratchin", "guest", "first"]
     /// How the background's colours go over. As all the rest does (`way`); where the instruments are handed over they go ahead of it, by how much is
     /// heard of each song. They never turn back, and are the second song's no later than the rest.
     func tone(_ way: MixCourse) -> MixCourse {
-        guard Self.handing.contains(effect ?? "") else { return way }
+        guard stems else { return way }
         let step = 0.05, from = min(heard.from, way.from), to = max(shownTo, way.from + way.step * Double(way.v.count - 1), from + step)
         var far = 0.0
         return MixCourse(from: from, step: step, v: (0...Int(((to - from) / step).rounded(.up))).map { i in
@@ -165,7 +169,8 @@ struct MixJoin {
         self.key = key; self.clip = clip; clipLen = len; self.outA = outA; self.joinB = joinB; self.inB = inB; switchAt = sw; sizeA = a; sizeB = b
         effect = p.effect; effectLabel = p.effectLabel.flatMap { $0.isEmpty ? nil : $0 }
         // (older plans don't say when, but in these two it is where the second song comes in)
-        solo = p.solo ?? (["early", "voiceswap"].contains(p.effect ?? "") ? p.switchAt : nil)
+        stems = p.stems ?? Self.handing.contains(p.effect ?? "")
+        solo = p.solo ?? (stems || ["early", "voiceswap"].contains(p.effect ?? "") ? p.switchAt : nil)
         map = (p.map ?? []).filter { $0.second && $0.clip < joinB }.sorted { $0.clip < $1.clip } + [.init(clip: joinB, second: true, at: inB)]
         mapA = (p.mapA ?? []).filter { $0.count == 2 && $0[0] >= 0 }.map { (clip: $0[0], at: $0[1]) }.sorted { $0.clip < $1.clip }
         small = p.low != nil; high = p.high != nil
@@ -185,7 +190,7 @@ struct MixJoin {
 
     /// the same join for copies of the songs that run `a` and `b` seconds later than the server's
     init(_ j: MixJoin, a: Double, b: Double) {
-        key = j.key; clip = j.clip; clipLen = j.clipLen; joinB = j.joinB; switchAt = j.switchAt; sizeA = j.sizeA; sizeB = j.sizeB; effect = j.effect; effectLabel = j.effectLabel; solo = j.solo
+        key = j.key; clip = j.clip; clipLen = j.clipLen; joinB = j.joinB; switchAt = j.switchAt; sizeA = j.sizeA; sizeB = j.sizeB; effect = j.effect; effectLabel = j.effectLabel; solo = j.solo; stems = j.stems
         outA = j.outA + a; inB = j.inB + b; laterA = j.laterA + a; laterB = j.laterB + b
         map = j.map.map { .init(clip: $0.clip, second: true, at: $0.at + b) }
         mapA = j.mapA.map { (clip: $0.clip, at: $0.at + a) }; small = j.small; high = j.high

@@ -113,10 +113,17 @@ class CrossfadeTest {
         val h = hit.course(on, listOf(9.0..60.0))
         assertEquals(4.0, hit.chop!!, 1e-9); assertEquals(0.0, h.at(4.9), 1e-9); assertEquals(1.0, h.at(5.7), 1e-6); assertEquals(5.3, h.middle, 0.1)
     }
+    @Test fun `instruments handed over, said or known`() {
+        fun read(more: String) = MixJoin.read(ready.dropLast(1) + ",$more}").first!!
+        read(""""effect":"new one","stems":true,"solo":9.5""").let { assertTrue(it.stems); assertEquals(9.5, it.solo!!, 0.0) }
+        for (e in listOf("leads", "guest", "scratchin", "first")) read(""""effect":"$e"""").let { assertTrue(it.stems); assertEquals(10.841, it.solo!!, 0.0) }
+        read(""""effect":"leads","stems":false""").let { assertTrue(!it.stems); assertEquals(null, it.solo) }
+        read(""""effect":"layers"""").let { assertTrue(!it.stems); assertEquals(null, it.solo) }
+    }
     /** the second song's drums and tune play for seconds before it is sung: the colours go ahead of the lyrics, and no other mix's do */
     @Test fun `colours follow instruments handed over`() {
         val levels = listOf(listOf(0.0, 1.0, 0.0, 1.0, 0.0), listOf(3.0, 1.0, 0.02, 1.0, 0.0), listOf(5.0, 0.9, 0.35, 0.9, 0.0), listOf(10.9, 0.7, 0.6, 0.8, 0.0), listOf(11.3, 0.3, 0.8, 0.0, 0.8), listOf(12.5, 0.0, 1.0, 0.0, 1.0), listOf(16.5, 0.0, 1.0, 0.0, 1.0))
-        fun join(e: String) = MixJoin("k", "/c", 44100, 17.5, 100.0, 16.5, 20.0, 11.0, listOf(9.0 to 12.5), 1, 1, listOf(0.0 to 100.0, 11.0 to 111.0), levels = levels, effect = e, solo = 11.0)
+        fun join(e: String) = MixJoin("k", "/c", 44100, 17.5, 100.0, 16.5, 20.0, 11.0, listOf(9.0 to 12.5), 1, 1, listOf(0.0 to 100.0, 11.0 to 111.0), levels = levels, effect = e, solo = 11.0, stems = e != "layers")
         val a = listOf(95.0..98.0, 101.0..104.0, 105.0..108.5); val b = listOf(14.8..17.0, 17.5..19.5, 21.0..24.0)
         val j = join("leads"); val way = j.course(a, b); val tone = j.tone(way); val t = List(330) { it * 0.05 }
         assertEquals(0.0, way.at(9.0), 0.01); assertTrue(tone.at(7.0) > 0.15); assertTrue(tone.at(10.0) in 0.4..0.7)
