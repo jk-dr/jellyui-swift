@@ -79,6 +79,8 @@ final class PlayerModel {
     /// two songs are running into one another right now (the full screen says so)
     /// (the screen can begin to go over a little before anything is heard)
     var joining: Bool { mixing || blend != nil }
+    /// a mix is under way, or still heard
+    var inMix: Bool { mixing || riding.map { !$0.shown } ?? false }
     private(set) var mixing = false { didSet { if !mixing, blend != nil { blend = nil } } }
     /// the two songs of the join under way, for the screen: both songs' lyrics and colours are shown, by how much is heard of each
     struct Blend: Equatable {
@@ -168,6 +170,37 @@ final class PlayerModel {
     /// the exact playback time right now (read by the lyrics every frame; it is not observable on purpose)
     /// the queue has played to its end: the bar stays there (the song itself waits at its start for the next press of play)
     private(set) var atEnd = false
+    /// at the end, and guests are invited: the screen says so, and the first song that is added plays at once
+    var awaiting: Bool { atEnd && waits }
+    private var waits = false
+    @ObservationIgnored private var hush: AVAudioPlayer?
+
+    /// The queue ran out while guests are invited. Silence is played meanwhile: with no sound at all iOS would put the app to sleep in a
+    /// pocket, and the next guest's song would wait there until somebody opened it.
+    private func waitForSongs() {
+        report("Stopped"); load(autoplay: false); atEnd = true; waits = true; seeks += 1; smoothChange = true
+        artworkTask?.cancel()
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = [MPMediaItemPropertyTitle: "Waiting For Songs", MPMediaItemPropertyArtist: "Guests can add them", MPNowPlayingInfoPropertyPlaybackRate: 0.0]
+        activate()
+        func le(_ n: Int, _ k: Int) -> Data { Data((0..<k).map { UInt8(n >> (8 * $0) & 255) }) }
+        let n = 16000
+        var wav = Data("RIFF".utf8)
+        wav.append(le(36 + n, 4)); wav.append(Data("WAVEfmt ".utf8))
+        for (v, k) in [(16, 4), (1, 2), (1, 2), (8000, 4), (16000, 4), (2, 2), (16, 2)] { wav.append(le(v, k)) }
+        wav.append(Data("data".utf8)); wav.append(le(n, 4)); wav.append(Data(count: n))
+        hush = try? AVAudioPlayer(data: wav); hush?.numberOfLoops = -1; hush?.play()
+        DebugLog.log("player", "waiting for songs")
+    }
+    /// (another song, or nobody is invited any more)
+    func doneWaiting() { hush?.stop(); hush = nil; if waits { waits = false; if let it = current { setNowPlaying(it); updateNowPlayingPosition() } } }
+
+    /// Only the playing song stays (in a join the one coming in too), and nothing is added by itself: the rest is the guests'.
+    func emptyForGuests() {
+        guard queue.indices.contains(index) else { return }
+        resetQueueState(); more = nil; repeatMode = "off"
+        let last = min(queue.count - 1, index + (riding.map { !$0.shown } ?? false ? 1 : 0))
+        queue = Array(queue[index...last]); index = 0
+    }
     var now: Double {
         if atEnd { return duration > 0 ? duration : current?.seconds ?? 0 }
         if let s = seekTarget { return s }
@@ -379,12 +412,13 @@ final class PlayerModel {
     func enqueueLast(_ s: Item) { addToQueue([s]) }
 
     func addToQueue(_ songs: [Item]) {
-        if queue.isEmpty { play(songs) } else { queue.append(contentsOf: songs) }
+        if queue.isEmpty { play(songs) } else { queue.append(contentsOf: songs); if awaiting { nextSong() } }
     }
 
     func playNext(_ song: Item) {
         if queue.isEmpty { play([song]); return }
         queue.insert(song, at: min(index + 1, queue.count))
+        if awaiting { nextSong() }
     }
 
     func remove(at i: Int) {
@@ -442,6 +476,7 @@ final class PlayerModel {
         // at the end of an endless queue: wait for the songs on their way (topUp carries on from here)
         if fetchingMore { pendingEnd = auto; return }
         if repeatMode == "all", let j = playableIndex(from: 0, step: 1) { jump(to: j, auto: auto) }
+        else if Invite.shared.live != nil { waitForSongs() }
         else if auto { report("Stopped"); load(autoplay: false); atEnd = true; seeks += 1 } // back at its start, stopped, though the bar stays at the end (not started and paused: that was heard, and told the server it was playing)
         else { stop() }
     }
@@ -479,6 +514,7 @@ final class PlayerModel {
 
     func play() {
         checkSoon()
+        if waits { doneWaiting() }
         if atEnd { atEnd = false; seeks += 1 }
         wantsPlay = true
         interrupted = false
@@ -619,6 +655,7 @@ final class PlayerModel {
 
     func stop() {
         report("Stopped")
+        hush?.stop(); hush = nil; waits = false; atEnd = false
         resetQueueState()
         warmTask?.cancel(); warming = false
         endHold()
@@ -832,6 +869,7 @@ final class PlayerModel {
 
     private func load(universal: Bool = false, autoplay: Bool = true, at start: Double = 0) {
         if atEnd { atEnd = false }
+        hush?.stop(); hush = nil; waits = false
         guard let it = current else { return }
         endHold()
         stallTask?.cancel()

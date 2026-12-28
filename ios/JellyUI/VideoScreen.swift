@@ -1,3 +1,4 @@
+import UserNotifications
 import AVFoundation
 import AVKit
 import MediaPlayer
@@ -5,7 +6,13 @@ import SwiftUI
 
 // MARK: - Orientation (video opens sideways)
 
-final class AppDelegate: NSObject, UIApplicationDelegate {
+final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions o: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        return true
+    }
+    /// the only notification there is: a guest who asks for something
+    nonisolated func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse) async { await MainActor.run { Invite.shared.show() } }
     static var mask: UIInterfaceOrientationMask = .portrait
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask { Self.mask }
     /// the system woke the app because a film or episode finished downloading in the background

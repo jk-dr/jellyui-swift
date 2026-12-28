@@ -611,6 +611,7 @@ final class LiveSocket {
         if m.MessageType != nil, !connected { DebugLog.log("live", "jellyfin's socket, not monarth's: off"); close(); off = true; return }
         if m.type == "hello" { connected = true; backoff = 2; DebugLog.log("live", "connected"); DebugLog.flush(); PlayerModel.shared.recheckNoLyrics(); return }
         DebugLog.log("live", "\(m.type ?? "?") \(m.id ?? "")") // Monarth's own: from here the polling is only a fallback
+        if connected, m.type == "invite" { Invite.shared.nudge(); return }
         guard connected, let raw = m.id else { return }
         // the app's ids are the server's 32 hex characters; with or without dashes
         let id = raw.replacingOccurrences(of: "-", with: "").lowercased()

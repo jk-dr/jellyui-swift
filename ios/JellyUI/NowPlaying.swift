@@ -106,17 +106,17 @@ struct MiniPlayer: View {
 
     var body: some View {
         if let it = pm.current {
-            let fav = Favs.isFav(it)
+            let fav = Favs.isFav(it), waiting = pm.awaiting
             // the web's phone player bar: cover, name and artist, then Back / Play / Next on one row; times and the bar under it
             VStack(spacing: 2) {
                 HStack(spacing: 12) {
                     Button { tap { open() } } label: {
                         HStack(spacing: 12) {
-                            Pic_(Pic.square(it, 160), radius: 8).frame(width: 52, height: 52)
+                            Pic_(waiting ? nil : Pic.square(it, 160), radius: 8).frame(width: 52, height: 52)
                             VStack(alignment: .leading, spacing: 1) {
-                                MarqueeText(text: it.title, font: .q(15), color: .pink)
+                                MarqueeText(text: waiting ? "Waiting For Songs" : it.title, font: .q(15), color: .pink)
                                 // lighter than the usual dim grey, with a soft shadow: readable over any cover's colour
-                                MarqueeText(text: it.artistLine, font: .q(12), color: Color.white.opacity(0.68))
+                                MarqueeText(text: waiting ? "Guests can add them" : it.artistLine, font: .q(12), color: Color.white.opacity(0.68))
                                     .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -143,9 +143,9 @@ struct MiniPlayer: View {
                     .allowsHitTesting(false)
             }
             .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .task(id: it.id) {
+            .task(id: waiting ? "" : it.id) {
                 // the cover's average colour, darkened, as the web's bar does
-                guard let u = Pic.square(it, 160), let c = await CoverColours.load(u) else {
+                guard !waiting, let u = Pic.square(it, 160), let c = await CoverColours.load(u) else {
                     if !Task.isCancelled { withAnimation(.easeInOut(duration: 0.3)) { tint = Color(red: 0.19, green: 0.05, blue: 0.07) } } // no cover: Monarth's own
                     return
                 }
@@ -552,7 +552,8 @@ struct NowPlaying: View {
         let v = grab ?? cross.map { $0.comes == past ? 0 : 1 } ?? (showLyrics ? 0 : 1)
         let spots = places
         let noLyrics = !loading && lines.isEmpty
-        let cover = it.flatMap { Pic.square($0, 160) }
+        let waiting = pm.awaiting // the queue ran out and guests are invited: no song is shown
+        let cover = waiting ? nil : it.flatMap { Pic.square($0, 160) }
         let ink = look.ink
 
         ZStack {
@@ -593,7 +594,13 @@ struct NowPlaying: View {
                 .allowsHitTesting(showLyrics)
                 .id(turn)
                 .transition(.opacity)
-            } }
+            } }.opacity(waiting ? 0 : 1).animation(.easeInOut(duration: 0.5), value: waiting)
+            if waiting {
+                ShimmerText(text: "Waiting For Songs", font: .lato(30), color: ink.color())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).padding(.top, top + 76).padding(.bottom, 222 + bottom).offset(y: -low * g.lift / 2)
+                    .modifier(RidesUp(ride: ride)).allowsHitTesting(false)
+                    .transition(.opacity.animation(.easeInOut(duration: 0.5)))
+            }
             do {
                 // no lyrics (or hidden): the cover and the name fill the space, centred
                 // the column sits between the header room and the controls; as the controls rise over the small queue only the cover
@@ -686,6 +693,7 @@ struct NowPlaying: View {
                 .animation(calm, value: [low, high])
                 .animation(.easeOut(duration: 0.25), value: nameH) // (the spinner under the name going)
                 .allowsHitTesting(false)
+                .opacity(waiting ? 0 : 1).animation(.easeInOut(duration: 0.5), value: waiting).accessibilityHidden(waiting)
 
                 // the name itself: a tap lists the song's album and artists to go to, a swipe is the screen's as beside it
                 let area = showLyrics ? CGRect(x: spots.small.maxX + 14, y: spots.small.minY, width: UIScreen.main.bounds.width - 134, height: 44)
@@ -1132,6 +1140,7 @@ struct NowPlaying: View {
             // no contentShape here: the padding below the bar is part of this view, and a shape over it swallowed every tap on the buttons under it
             // no layout animation inside the bar: the sheet's opening animation slid the times in from the top-left corner
             PlayBar(duration: pm.duration, ink: ink).geometryGroup().padding(.horizontal, 16).padding(.bottom, 131 + bottom)
+                .opacity(pm.awaiting ? 0 : 1).animation(.easeInOut(duration: 0.5), value: pm.awaiting).allowsHitTesting(!pm.awaiting)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }
@@ -1141,7 +1150,11 @@ struct NowPlaying: View {
     /// a turntable: filled while songs are mixed into one another (the Crossfade setting)
     private var djButton: some View {
         let ink = look.ink, on = settings.crossfade
-        return Button { press { settings.crossfade.toggle() } } label: {
+        return Button {
+            // (a mix that is heard plays on: it can be switched once it is over)
+            if pm.inMix { UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.6); return }
+            press { settings.crossfade.toggle() }
+        } label: {
             DeckIcon(on: on, mixing: pm.mixing, spins: pm.isPlaying, color: ink.color()).frame(width: 46, height: 46)
         }.buttonStyle(PressStyle()).accessibilityLabel("Mixing").accessibilityValue(on ? "On" : "Off")
     }
@@ -1268,16 +1281,20 @@ private struct ShareButton: View {
     let ink: Ink
     @State private var away = ShareButton.elsewhere
     @State private var picker = AVRoutePickerView()
+    private var waiting: Int { Invite.shared.waiting }
     private static var elsewhere: Bool { AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .airPlay } }
     var body: some View {
         Menu {
             Button { RoutePicker.open(picker) } label: { Label("AirPlay", systemImage: "airplayaudio") }
+            if Invite.shared.can { Button { Invite.shared.show() } label: { Label(Invite.shared.live == nil ? "Invite to queue" : waiting == 0 ? "Invitation" : "Invitation (\(waiting) waiting)", systemImage: "person.2") } }
         } label: {
             SVGPath(d: SHARE_D).stroke(away ? Color.pink : ink.color(), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                .frame(width: 24, height: 24).frame(width: 46, height: 46).contentShape(Rectangle())
+                .frame(width: 24, height: 24)
+                .overlay(alignment: .topTrailing) { if waiting > 0 { Circle().fill(Color.pink).frame(width: 9, height: 9).offset(x: 3, y: -1) } } // somebody waits for an answer
+                .frame(width: 46, height: 46).contentShape(Rectangle())
         }
         .background { RoutePicker(view: picker).frame(width: 46, height: 46).opacity(0.02).allowsHitTesting(false).accessibilityHidden(true) }
-        .accessibilityLabel("Share")
+        .accessibilityLabel("Share").accessibilityValue(waiting > 0 ? "\(waiting) waiting" : "")
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification).receive(on: DispatchQueue.main)) { _ in away = Self.elsewhere }
     }
 }
@@ -1541,6 +1558,10 @@ struct PlayBar: View {
     }
 
     /// where on a bar this wide the songs run into one another: at least wide enough to be seen, and a mix that is ending ends where it does
+    /// the light at the bar's end, and how bright it is: it fades out where it was when the mix is called off (the DJ button, a changed queue)
+    @State private var lit: MixMark?
+    @State private var glow = 0.0
+
     private func span(_ m: MixMark, _ w: CGFloat) -> (x: CGFloat, w: CGFloat) {
         let a = w * max(0, min(1, m.from / duration)), b = w * max(0, min(1, m.to / duration)), l = min(w, max(12, b - a))
         return (max(0, min(w - l, m.tail ? b - l : (a + b - l) / 2)), l)
@@ -1570,7 +1591,7 @@ struct PlayBar: View {
                 // ten times a second: on a three-minute song the bar moves two points a second, so a step is a fifth of a point
                 TimelineView(.animation(minimumInterval: 0.1, paused: Away.shared.on || !pm.isPlaying && drag == nil)) { _ in
                     let _ = pm.position // read here too: a seek while paused moves the bar, not only the time under it
-                    let marks = [pm.mixTail, pm.mixMark].compactMap { $0 }.filter { $0.id == pm.current?.id && duration > 0 }
+                    let marks = [pm.mixTail, lit].compactMap { $0 }.filter { $0.id == pm.current?.id && duration > 0 }
                     let f: CGFloat = CGFloat(drag ?? (duration > 0 ? max(0, min(1, pm.now / duration)) : 0))
                     ZStack(alignment: .leading) {
                         Capsule().fill(ink.color(0.3)).frame(height: 6)
@@ -1582,14 +1603,14 @@ struct PlayBar: View {
                                     Color.white
                                     ForEach(marks, id: \.self) { m in
                                         let s = span(m, g.size.width)
-                                        soft(s, g.size.width).opacity(0.45).frame(width: s.w).offset(x: s.x).blendMode(.destinationOut)
+                                        soft(s, g.size.width).opacity(0.45 * (m.tail ? 1 : glow)).frame(width: s.w).offset(x: s.x).blendMode(.destinationOut)
                                     }
                                 }.compositingGroup()
                             }
                         ZStack(alignment: .leading) {
                             ForEach(marks, id: \.self) { m in
                                 let s = span(m, g.size.width)
-                                MixGlow(ink: ink, width: s.w, playing: pm.isPlaying, edges: soft(s, g.size.width)).offset(x: s.x)
+                                MixGlow(ink: ink, width: s.w, playing: pm.isPlaying, edges: soft(s, g.size.width)).opacity(m.tail ? 1 : glow).offset(x: s.x)
                             }
                         }.frame(width: g.size.width, height: 6, alignment: .leading).clipShape(Capsule())
                         BarDot(ink: ink, flashing: pm.mixing && pm.isPlaying && drag == nil).scaleEffect(drag != nil ? 1.25 : 1)
@@ -1606,6 +1627,10 @@ struct PlayBar: View {
                         pm.seek(to: f * duration)
                     })
             }.frame(height: compact ? 20 : 40).padding(.horizontal, 6)
+            .onChange(of: pm.mixMark, initial: true) { _, m in
+                if let m { lit = m; withAnimation(.easeOut(duration: 0.6)) { glow = 1 } }
+                else { withAnimation(.easeOut(duration: 0.6)) { glow = 0 } completion: { if pm.mixMark == nil { lit = nil } } }
+            }
     }
 }
 
