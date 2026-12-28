@@ -43,6 +43,7 @@ SWITCHES = {
     "unlisted": False,     # an online song can't be looked up before it is filed
     "invitehome": False,   # no public address is known: an invitation can't be made
     "invitelost": 0,       # that many answers about a request are lost on their way: it is done, and the app hears of a failure
+    "invitelate": 0,       # that many of the next looks at the invitation are answered 1.5 s late, with what was so before
     "inviteaway": False,   # the invitation belongs to another device of the account
     "invite": False,       # guests can be let into the queue (/Monarth/Invite)
     "mix": True,           # songs can join (/Monarth/Mix); off: a server that doesn't know it
@@ -1358,7 +1359,11 @@ def guest(o):
 def _(h):
     l = invited(h)
     if h.command == "GET":
-        return h.ok({"v": 1, "live": shown(h, l)})
+        a = json.loads(json.dumps({"v": 1, "live": shown(h, l)}))
+        if S.sw["invitelate"] > 0:
+            S.sw["invitelate"] -= 1
+            time.sleep(1.5)
+        return h.ok(a)
     o = h.json({}) or {}
     if not 5 <= o.get("rotate", 20) <= 30 or not 0 < o.get("hours", 4) <= 12:
         raise Bad(400)

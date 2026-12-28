@@ -228,6 +228,8 @@ object Invite {
     }
     /** goes up with everything that is changed: a look that began before it tells of the time before it */
     private var turn = 0
+    /** looks can overlap (guests who act at the same moment), and their answers come in any order: how many were asked, and the newest that was shown */
+    private var asking = 0; private var heardOf = 0
     private val busy = mutableSetOf<String>()
     private var adding = false
     private var whose: String? = null
@@ -239,10 +241,11 @@ object Invite {
     suspend fun look() {
         if (whose != Session.userId) { if (whose != null) { owed = emptyMap(); added = emptySet(); link = "" }; live = null; whose = Session.userId }
         val me = whose ?: run { polling?.cancel(); polling = null; return }
-        val t = turn
+        val t = turn; val n = ++asking
         try {
             val d = Api.request("/Monarth/Invite", quiet = true, keep = false)
-            if (me == Session.userId && t != turn) nudge() else if (me == Session.userId) { take(decode<Answer>(d).live); can = true }
+            if (me != Session.userId || n < heardOf) return // (asked before the one already shown: older)
+            if (t != turn) nudge() else { heardOf = n; take(decode<Answer>(d).live); can = true }
         } catch (e: CancellationException) { throw e } catch (e: ApiError) { if (e.status == 404) { can = false; take(null) } } catch (_: Exception) {}
     }
 

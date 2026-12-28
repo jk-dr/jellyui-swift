@@ -13,6 +13,8 @@ tap $SHARE; sleep 2; shot menu
 tap_text "Invite to queue"; sleep 3; shot setup
 tap_text "Require approval"; sleep 2; shot choices; tap_text "External Only"; sleep 1
 tap_text "Start inviting"; sleep 3; shot going
+# (all at once, and the first look's answer comes last: what it says is old by then)
+server_set '{"invitelate":1}'
 guest '{"name":"Sam"}'; guest '{"name":"Alex","song":8,"external":true}'; guest '{"name":"Alex","song":10,"external":true}'; sleep 4; shot asked
 [ -n "$(at_text "Late Words")" ] || fail "the request is not shown"
 tap_text "Add Late Words"; sleep 3; shot added
