@@ -8,7 +8,13 @@ fresh
 start() { adb shell am start -W -n "$PKG/$ACTIVITY" >>"$OUT/launch.txt" 2>&1; sleep "${1:-10}"; }
 start
 see "Enter the address" 30
-tap_like "192.168"; sleep 2; typed "10.0.2.2:8770"; sleep 1; key ENTER
+tap_like "192.168"; sleep 2
+# (a busy keyboard can drop letters: typed again until it is all there)
+for _ in 1 2 3; do
+  typed "10.0.2.2:8770"; sleep 2; [ -z "$(at "10.0.2.2:8770")" ] || break
+  key MOVE_END; adb shell "input keyevent $(printf 'DEL %.0s' $(seq 20))"; sleep 1
+done
+key ENTER
 see "Username" 30
 tap_text "Username"; sleep 2; typed "demo"; sleep 1
 keyboard_away

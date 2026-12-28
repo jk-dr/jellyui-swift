@@ -32,7 +32,7 @@ said() { curl -fsS -G --data-urlencode "path=/Invite/Requests/$1" "$SERVER/__log
 # a song that needs no OK, with the first two answers lost on their way: it is in the queue, once
 key BACK; sleep 1
 server_set '{"invitelost":2}'
-guest '{"name":"Alex","song":6,"free":true}'; sleep 22; shot lost
+guest '{"name":"Alex","song":6,"free":true}'; for _ in $(seq 50); do [ "$(said r4)" -lt 1 ] || break; sleep 1; done; shot lost     # (asked again with each look, 15 s apart at most)
 [ "$(said r4)" -ge 1 ] || fail "a song whose answer was lost was not confirmed later"
 # a song from outside the library, which can't be looked up there yet: it is queued all the same, plays, and is filed
 server_set '{"unlisted":true}'
