@@ -12,6 +12,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.geometry.Size
 import android.content.Intent
@@ -154,21 +155,26 @@ object Invite {
     private var shown by mutableStateOf(false)
     var open: Boolean get() = shown; set(v) { shown = v; seen() }
 
-    // the notice at the top: who and what waits for the host, and the songs that came in by themselves since the host last looked. It stays until then
+    // the notice at the top
 
-    private class Note(val id: String, val text: String)
-    private var news by mutableStateOf(emptyList<Note>())
+    /** Who and what waits for the host's OK. It stays until it is answered, looked at or put away; what goes in by itself is not mentioned. */
+    data class Note(val guest: Guest? = null, val ask: Ask? = null) {
+        val id get() = ask?.rid ?: guest?.id ?: ""
+        val title get() = ask?.title ?: guest?.name ?: ""
+        val sub get() = ask?.let { listOfNotNull(it.name, it.artist).joinToString(" · ") } ?: "Wants to join"
+        val text get() = ask?.let { "${it.name} asks for ${it.title}" } ?: "$title wants to join"
+    }
     private var putAway by mutableStateOf(emptySet<String>())
     private var newest by mutableStateOf<String?>(null)
-    private val notes: List<Note> get() = live?.let { l -> l.guests.filter { !it.inside }.map { Note(it.id, "${it.name} wants to join") } + asks.map { Note(it.rid, "${it.name} asks for ${it.title}") } + news } ?: emptyList()
+    private val notes: List<Note> get() = live?.guests.orEmpty().filter { !it.inside }.map { Note(guest = it) } + asks.map { Note(ask = it) }
     /** the newest of them, and how many more there are */
-    val note: Pair<String, Int>? get() {
-        val n = notes
-        if (open || n.all { it.id in putAway }) return null
-        return (n.firstOrNull { it.id == newest } ?: n.last()).text to n.size - 1
+    val note: Pair<Note, Int>? get() {
+        if (open) return null
+        val n = notes; val new = n.filter { it.id !in putAway }
+        return (new.firstOrNull { it.id == newest } ?: new.lastOrNull())?.let { it to n.size - 1 }
     }
     /** looked at, or swiped away: it comes back with the next one */
-    fun seen() { news = emptyList(); putAway = notes.map { it.id }.toSet(); newest = null; outside() }
+    fun seen() { putAway = notes.map { it.id }.toSet(); newest = null; outside() }
 
     /** what the phone's notification opens the app with */
     const val OPEN = "app.monarth.android.INVITE"
@@ -180,12 +186,12 @@ object Invite {
         val n = note
         if (!Front.away || n == null) { if (posted != null) { posted = null; m.cancel(71) }; return }
         val body = if (n.second > 0) "+${n.second} more" else "Tap to answer"
-        if (posted == n.first + body) return
-        posted = n.first + body
+        if (posted == n.first.text + body) return
+        posted = n.first.text + body
         // (over what is on screen, but without a sound: music is playing)
         m.createNotificationChannel(NotificationChannel(CHANNEL, "Invitations", NotificationManager.IMPORTANCE_HIGH).apply { setSound(null, null) })
         val go = PendingIntent.getActivity(App.ctx, 71, Intent(App.ctx, MainActivity::class.java).setAction(OPEN).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        runCatching { m.notify(71, Notification.Builder(App.ctx, CHANNEL).setSmallIcon(R.drawable.ic_playing).setContentTitle(n.first).setContentText(body).setNumber(n.second + 1).setColor(0xFFF8CCCC.toInt()).setContentIntent(go).setAutoCancel(true).build()) }
+        runCatching { m.notify(71, Notification.Builder(App.ctx, CHANNEL).setSmallIcon(R.drawable.ic_playing).setContentTitle(n.first.text).setContentText(body).setNumber(n.second + 1).setColor(0xFFF8CCCC.toInt()).setContentIntent(go).setAutoCancel(true).build()) }
     }
 
     var failed by mutableStateOf<String?>(null); private set
@@ -256,11 +262,11 @@ object Invite {
         live = l
         if (l == null) {
             polling?.cancel(); polling = null; told = null
-            if (was != null) { news = emptyList(); putAway = emptySet(); PlayerModel.doneWaiting() }
+            if (was != null) { putAway = emptySet(); PlayerModel.doneWaiting() }
             pay(); outside(); return
         }
         if (link != l.url) { // another invitation: its requests may be numbered from the start again. What was accepted before still comes
-            link = l.url; added = emptySet(); byThemselves.clear(); seenAt.clear(); saidTaken.clear(); mark = java.util.UUID.randomUUID().toString().take(8)
+            link = l.url; added = emptySet(); seenAt.clear(); saidTaken.clear(); mark = java.util.UUID.randomUUID().toString().take(8)
             owed = owed.entries.associate { (k, v) -> (if (k.startsWith("old ")) k else "old ${java.util.UUID.randomUUID()} $k") to v }
         }
         if (was?.here == true && !l.here) PlayerModel.doneWaiting()
@@ -274,7 +280,7 @@ object Invite {
         // (so do those accepted on another device, and those whose answer was lost on its way here)
         val ask = asks.map { it.rid }
         if (l.here) for (r in l.requests) if (r.rid !in ask && r.rid !in busy && r.rid !in owed) {
-            if (r.rid in added) taken(r.rid) else { byThemselves[r.rid] = "${r.name} added ${r.title}"; answer(r, true, asked = false) }
+            if (r.rid in added) taken(r.rid) else answer(r, true, asked = false)
         }
         if (polling == null) polling = App.main { while (true) { delay(if (open && !LiveSocket.connected) 5000 else 15000); App.main { look() }.join() } }
         if (l.here) for (c in l.commands) obey(c)
@@ -354,8 +360,6 @@ object Invite {
             } finally { following = null }
         }
     }
-    /** songs that needed no OK, and what is said of each once it is in the queue */
-    private val byThemselves = HashMap<String, String>()
 
     /** What guests see as playing: its name, artist and cover, nothing else. False: the server doesn't know yet. */
     private suspend fun now(): Boolean {
@@ -437,7 +441,6 @@ object Invite {
                     owed = owed - rid
                     if (it != null) { if (old) PlayerModel.addToQueue(listOf(it)) else it.copy(guest = tag(rid, o)).let { s -> if (o.now && PlayerModel.video == null) PlayerModel.playNow(s) else if (o.next) PlayerModel.guestNext(s) else PlayerModel.addToQueue(listOf(s)) } }
                     if (!old) taken(rid)
-                    byThemselves.remove(rid)?.let { s -> if (it != null && !open) { news = news + Note(rid, s); newest = rid; outside() } }
                 }
             } finally { adding = false }
             if (!lost) pay() // (accepted meanwhile)
@@ -445,20 +448,30 @@ object Invite {
     }
 }
 
-/** Who asks for what, at the top over everything, until it is looked at (a tap) or put away (a swipe up). */
+/** Who or what waits for the host's OK, at the top over everything, like a notification: answered there, looked at (a tap) or put away (a swipe up). */
 @Composable
 fun InviteNote() {
     val pull = remember { Animatable(0f) }; val scope = rememberCoroutineScope()
-    AnimatedContent(Invite.note, Modifier.fillMaxWidth().padding(top = Insets.top + 4.dp), contentKey = { it != null }, contentAlignment = Alignment.TopCenter, label = "note",
-        transitionSpec = { slideInVertically { -2 * it } + fadeIn() togetherWith slideOutVertically { -2 * it } + fadeOut() using SizeTransform(false) }) { n ->
-        if (n != null) Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp), Alignment.Center) {
-            Row(Modifier.offset { IntOffset(0, pull.value.toInt()) }
+    AnimatedContent(Invite.note, Modifier.fillMaxWidth().padding(top = Insets.top + 4.dp), contentKey = { it?.first?.id }, contentAlignment = Alignment.TopCenter, label = "note",
+        // (from one to the next only a fade: it stays where it is)
+        transitionSpec = { (if (initialState == null) slideInVertically { -2 * it } + fadeIn() else fadeIn()) togetherWith (if (targetState == null) slideOutVertically { -2 * it } + fadeOut() else fadeOut()) using SizeTransform(false) }) { p ->
+        if (p != null) Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp), Alignment.Center) {
+            val n = p.first; val shape = RoundedCornerShape(24.dp)
+            Row(Modifier.offset { IntOffset(0, pull.value.toInt()) }.widthIn(max = 480.dp).fillMaxWidth()
                 .pointerInput(Unit) { detectVerticalDragGestures(onDragEnd = { if (pull.value < -14.dp.toPx()) Invite.seen(); scope.launch { pull.animateTo(0f) } }) { _, y -> scope.launch { pull.snapTo((pull.value + y).coerceAtMost(0f)) } } }
-                .semantics { liveRegion = LiveRegionMode.Polite }.tap(label = "Open the invitation") { Invite.show() }
-                .height(46.dp).background(hex(0x26262A), CircleShape).border(0.5.dp, Color.White.copy(alpha = 0.1f), CircleShape).padding(horizontal = 18.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                Sym(Ic.people, 18, Pink)
-                Txt(n.first, q(15, hex(0xF2F2F2)), Modifier.weight(1f, false), lines = 1)
-                if (n.second > 0) Box(Modifier.height(22.dp).background(Pink, CircleShape).padding(horizontal = 8.dp), Alignment.Center) { Txt("+${n.second}", q(13, Bg)) }
+                .shadow(16.dp, shape).background(hex(0x232327), shape).border(0.5.dp, Color.White.copy(alpha = 0.1f), shape).heightIn(min = 72.dp).padding(start = 12.dp, end = 14.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                Row(Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }.tap(label = n.text + if (p.second > 0) ", and ${p.second} more" else "") { Invite.show() }, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                    if (n.ask != null) Pic_(n.ask.picture, Modifier.size(48.dp), 10.dp)
+                    else Box(Modifier.size(48.dp).background(Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp)), Alignment.Center) { Sym(Ic.people, 22, Pink) }
+                    Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Txt(n.title, q(16, hex(0xF2F2F2)), Modifier.weight(1f, false), lines = 1)
+                            if (p.second > 0) Box(Modifier.height(19.dp).background(Pink, CircleShape).padding(horizontal = 7.dp), Alignment.Center) { Txt("+${p.second}", q(12, Bg)) }
+                        }
+                        Txt(n.sub, q(13, MidText), lines = 1)
+                    }
+                }
+                YesNo(if (n.ask != null) "Add ${n.title}" else "Let ${n.title} in") { yes -> if (n.ask != null) Invite.answer(n.ask, yes) else n.guest?.let { Invite.guest(it, yes) } }
             }
         }
     }
