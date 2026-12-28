@@ -417,7 +417,18 @@ final class PlayerModel {
 
     func playNext(_ song: Item) {
         if queue.isEmpty { play([song]); return }
-        queue.insert(song, at: min(index + 1, queue.count))
+        queue.insert(song, at: nextSpot)
+        if awaiting { nextSong() }
+    }
+    /// right after the playing song; in a join after the one coming in, which plays on in any case
+    private var nextSpot: Int { min(queue.count, index + (riding.map { !$0.shown && next?.id == $0.b.id } ?? false ? 2 : 1)) }
+
+    /// A guest's song that is to come next: after those asked for earlier that still wait there.
+    func guestNext(_ song: Item) {
+        if queue.isEmpty { play([song]); return }
+        var i = nextSpot
+        while i < queue.count, Invite.before(queue[i], song) { i += 1 }
+        queue.insert(song, at: i)
         if awaiting { nextSong() }
     }
 
@@ -1637,7 +1648,7 @@ final class PlayerModel {
         let by = Dictionary(fresh.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var q = queue, changed = false
         // a Discover song keeps the cover it was chosen by (the filed copy's picture can be the video's still)
-        func keep(_ f: Item, _ old: Item) -> Item { var f = f; if f.cover == nil, !newPicture { f.cover = old.cover }; return f }
+        func keep(_ f: Item, _ old: Item) -> Item { var f = f; if f.cover == nil, !newPicture { f.cover = old.cover }; f.guest = old.guest; return f }
         for i in q.indices { if let f = by[q[i].id].map({ keep($0, q[i]) }), f != q[i] { q[i] = f; changed = true } }
         if changed { queue = q }
         if let c = current, let f = by[c.id] { setNowPlaying(keep(f, c)) }

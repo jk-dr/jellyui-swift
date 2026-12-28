@@ -106,6 +106,8 @@ struct Item: Codable, Identifiable, Hashable {
     /// the app's own: a picture to show instead of the server's (a Discover song's catalogue cover; the server's is a video still
     /// until it files the song). Kept in the saved queue; never sent by the server.
     var cover: String?
+    /// the app's own, in the queue only: which guest's request it came from (see Invite.tag)
+    var guest: String?
     var name: String?
     var type: String?
     var mediaType: String?

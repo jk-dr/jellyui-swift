@@ -1089,6 +1089,8 @@ private struct PasswordSheet: View {
     struct Guest: Decodable, Identifiable, Equatable { var id: String; var name: String; var state: String; var added: Int?; var account: Bool?; var inside: Bool { state == "in" } }
     struct Ask: Decodable, Identifiable, Equatable {
         var rid: String; var name: String; var title: String; var artist: String?; var cover: String?; var seconds: Double?; var external: Bool?; var state: String?; var itemId: String?
+        /// where the guest wants it: "next" or "last"
+        var place: String?
         /// it waits for the host (an accepted one waits for this phone to take it)
         var open: Bool { state.map { $0 == "waiting" } ?? (itemId == nil) }
         var id: String { rid }
@@ -1167,6 +1169,8 @@ private struct PasswordSheet: View {
     @ObservationIgnored private var owed: [String: Owed] = UserDefaults.standard.data(forKey: "inviteOwes").flatMap { try? JSONDecoder().decode([String: Owed].self, from: $0) } ?? [:] { didSet { UserDefaults.standard.set(try? JSONEncoder().encode(owed), forKey: "inviteOwes") } }
     private struct Owed: Codable {
         var id: String; var title: String; var artist: String?; var seconds: Double?; var external: Bool
+        /// to come next, not last; and when it was asked for
+        var next: Bool?; var at: Int?
         /// A song that isn't in the library yet can't be looked up there: it is made as an online search result is, whose picture tag says so.
         /// The server fetches it when it is played, and the player takes its details over once it is filed.
         var online: Item { Item(id: id, name: title, type: "Audio", mediaType: "Audio", runTimeTicks: seconds.map { Int64($0 * 10_000_000) }, imageTags: ["Primary": "yt"], artists: artist.map { [$0] }) }
@@ -1175,6 +1179,26 @@ private struct PasswordSheet: View {
     @ObservationIgnored private var added = Set(UserDefaults.standard.stringArray(forKey: "inviteAdded") ?? []) { didSet { UserDefaults.standard.set(Array(added), forKey: "inviteAdded") } }
     /// the invitation those two belong to
     @ObservationIgnored private var link = UserDefaults.standard.string(forKey: "inviteLink") { didSet { UserDefaults.standard.set(link, forKey: "inviteLink") } }
+    /// this invitation's own word in its songs' tags: a song left over from another one is nobody's
+    @ObservationIgnored private var mark = UserDefaults.standard.string(forKey: "inviteMark") ?? "" { didSet { UserDefaults.standard.set(mark, forKey: "inviteMark") } }
+    /// when each request was first seen (ms), always later than the one before it: the order they were asked for in
+    @ObservationIgnored private var seenAt: [String: Int] = [:]
+    @ObservationIgnored private var lastSeen = 0
+    private func order(_ rid: String) -> Int {
+        if let n = seenAt[rid] { return n }
+        lastSeen = max(lastSeen + 1, Int(Date().timeIntervalSince1970 * 1000)); seenAt[rid] = lastSeen
+        return lastSeen
+    }
+    /// What a guest's song carries in the queue: invitation / request / when, with "next" if it was to come next.
+    private func tag(_ rid: String, _ o: Owed) -> String { "\(mark)/\(rid)/\(o.next == true ? "next" : "")\(o.at ?? 0)" }
+    /// the request a queued song came from, if it was made with this invitation
+    private func rid(_ s: Item) -> String? { s.guest.flatMap { let p = $0.split(separator: "/", omittingEmptySubsequences: false); return p.count == 3 && !mark.isEmpty && p[0] == mark ? String(p[1]) : nil } }
+    /// both of the same invitation and to come next, and `a` was asked for first
+    static func before(_ a: Item, _ b: Item) -> Bool {
+        func parts(_ s: Item) -> (Substring, Int)? { s.guest.flatMap { let p = $0.split(separator: "/", omittingEmptySubsequences: false); return p.count == 3 && p[2].hasPrefix("next") ? Int(p[2].dropFirst(4)).map { (p[0], $0) } : nil } }
+        guard let x = parts(a), let y = parts(b) else { return false }
+        return x.0 == y.0 && x.1 < y.1
+    }
     /// goes up with everything that is changed: a look that began before it tells of the time before it
     @ObservationIgnored private var turn = 0
     @ObservationIgnored private var adding = false
@@ -1215,10 +1239,11 @@ private struct PasswordSheet: View {
             pay(); outside(); return
         }
         if link != l.url { // another invitation: its requests may be numbered from the start again. What was accepted before still comes
-            link = l.url; added = []; byThemselves = [:]
+            link = l.url; added = []; byThemselves = [:]; seenAt = [:]; saidTaken = [:]; mark = String(UUID().uuidString.prefix(8))
             owed = Dictionary(uniqueKeysWithValues: owed.map { ($0.key.hasPrefix("old ") ? $0.key : "old \(UUID().uuidString) \($0.key)", $0.value) })
         }
         if was?.here == true, !hosting { PlayerModel.shared.doneWaiting() }
+        for r in l.requests { _ = order(r.rid) }
         // who or what is new since: said, unless the window shows it
         if let was {
             if let g = l.guests.last(where: { g in !g.inside && !was.guests.contains { $0.id == g.id } }) { newest = g.id }
@@ -1273,12 +1298,19 @@ private struct PasswordSheet: View {
             var last: [String]?, was: Bool?
             while !Task.isCancelled {
                 guard let self, self.hosting else { break }
-                let p = PlayerModel.shared, next = p.awaiting ? [] : Array(p.queue.dropFirst(p.index + 1).prefix(50)), ids = next.map(\.id), on = p.isPlaying
+                let p = PlayerModel.shared, next = p.awaiting ? [] : Array(p.queue.dropFirst(p.index + 1).prefix(50)), ids = next.map { $0.id + ($0.guest ?? "") }, on = p.isPlaying
                 if Date() > self.rest {
                     self.now()
                     if ids == last, on == was, ids != self.sentNext || on != self.sentPlaying {
                         var b: [String: Any] = ["playing": on]
-                        if ids != self.sentNext { b["next"] = next.map { ["title": String($0.title.prefix(200)), "artist": String($0.artistLine.prefix(200)), "cover": $0.id] } }
+                        if ids != self.sentNext {
+                            var said: Set<String> = [] // (a copy the host made of a guest's song is the host's)
+                            b["next"] = next.map { s in
+                                var o = ["title": String(s.title.prefix(200)), "artist": String(s.artistLine.prefix(200)), "cover": s.id]
+                                if let r = self.rid(s), said.insert(r).inserted { o["rid"] = r }
+                                return o
+                            }
+                        }
                         do { _ = try await Api.request("/Monarth/Invite/Queue", method: "PUT", body: b, quiet: true); self.sentNext = ids; self.sentPlaying = on }
                         catch { self.rest = Date().addingTimeInterval((error as? ApiError)?.status == 404 ? 300 : 10) }
                     }
@@ -1345,7 +1377,7 @@ private struct PasswordSheet: View {
                 struct Got: Decodable { var itemId: String? }
                 let d = try await Api.request("/Monarth/Invite/Requests/\(r.rid)", method: "POST", body: ["accept": yes], quiet: true)
                 // (no item: the link was made on another device, which adds it)
-                if yes, let id = (try? JSONDecoder().decode(Got.self, from: d))?.itemId, !added.contains(r.rid) { owed[r.rid] = Owed(id: id, title: r.title, artist: r.artist, seconds: r.seconds, external: r.external == true) }
+                if yes, let id = (try? JSONDecoder().decode(Got.self, from: d))?.itemId, !added.contains(r.rid) { owed[r.rid] = Owed(id: id, title: r.title, artist: r.artist, seconds: r.seconds, external: r.external == true, next: r.place == "next", at: order(r.rid)) }
             } catch let e as ApiError where e.status == 410 { failed = "\(r.title) can't be found any more." }
             catch { if asked { failed = Self.why(error) } }
             busy.remove(r.rid); turn += 1
@@ -1355,25 +1387,35 @@ private struct PasswordSheet: View {
     }
 
     /// Tells the server that a song is in the queue: only then does it leave its list.
-    private func taken(_ rid: String) { Task { _ = try? await Api.request("/Monarth/Invite/Requests/\(rid)", method: "POST", body: ["accept": true, "taken": true], quiet: true) } }
+    private func taken(_ rid: String) {
+        if let t = saidTaken[rid], Date().timeIntervalSince(t) < 5 { return } // (said just now: the list that still has it is older)
+        saidTaken[rid] = Date()
+        Task { do { _ = try await Api.request("/Monarth/Invite/Requests/\(rid)", method: "POST", body: ["accept": true, "taken": true], quiet: true) } catch { saidTaken[rid] = nil } }
+    }
+    @ObservationIgnored private var saidTaken: [String: Date] = [:]
 
-    /// Adds what is owed to the end of the queue, in the order it was asked for.
+    /// Adds what is owed to the queue, next or last, in the order it was asked for (so not while an answer is still on its way).
     private func pay() {
-        guard !adding, !owed.isEmpty else { return }
+        guard !adding, busy.isEmpty, !owed.isEmpty else { return }
         adding = true
         Task {
-            for (rid, o) in owed.sorted(by: { $0.key.localizedStandardCompare($1.key) == .orderedAscending }) {
+            var lost = false
+            for (rid, o) in owed.sorted(by: { ($0.value.at ?? 0, $0.key) < ($1.value.at ?? 0, $1.key) }) {
                 var it: Item?
-                do { it = try await Api.item(o.id, live: true) } catch let e as ApiError where e.status == 404 { if o.external { it = o.online } } catch { break } // (tried again with the next look)
+                do { it = try await Api.item(o.id, live: true) } catch let e as ApiError where e.status == 404 { if o.external { it = o.online } } catch { lost = true; break } // (tried again with the next look)
                 guard owed[rid] != nil else { continue } // (another invitation meanwhile: it comes with the next look)
                 let old = rid.hasPrefix("old ")
                 if !old { added.insert(rid) }
                 owed[rid] = nil
-                if let it { PlayerModel.shared.addToQueue([it]) }
+                if var it {
+                    if !old { it.guest = tag(rid, o) }
+                    if o.next == true, !old { PlayerModel.shared.guestNext(it) } else { PlayerModel.shared.addToQueue([it]) }
+                }
                 if !old { taken(rid) }
                 if let s = byThemselves.removeValue(forKey: rid), it != nil, !open { news.append(Note(id: rid, text: s)); newest = rid; outside() }
             }
             adding = false
+            if !lost { pay() } // (accepted meanwhile)
         }
     }
 }
