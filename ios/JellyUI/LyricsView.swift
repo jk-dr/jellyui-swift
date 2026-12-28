@@ -442,14 +442,24 @@ private struct Sung<Content: View>: View {
 /// The lyrics column's soft top and bottom: eased curves (no visible band where a straight ramp would end). `top`: the soft top is on.
 private struct LyricsFade: View {
     let top: Bool
+    /// over the small queue the soft top is half as deep: there is less to see, and more of it is whole
+    var raised: CGFloat = 0
     var body: some View {
         LinearGradient(gradient: Self.gradient, startPoint: .top, endPoint: .bottom)
+            .overlay(alignment: .top) {
+                GeometryReader { g in
+                    Color.black.frame(height: g.size.height * 0.21)
+                        .mask(alignment: .top) { LinearGradient(gradient: Self.short, startPoint: .top, endPoint: .bottom) }
+                        .opacity(Double(min(1, max(0, raised))))
+                }
+            }
             .overlay(alignment: .top) {
                 // off: the top fifth is filled in
                 GeometryReader { g in Color.black.frame(height: g.size.height * 0.21).opacity(top ? 0 : 1) }
             }
     }
 
+    private static let short = Gradient(stops: (0...10).map { k in let x = Double(k) / 10; return .init(color: .black.opacity(x * x * (3 - 2 * x)), location: 0.45 * x) })
     private static let gradient: Gradient = {
         func ss(_ u: Double) -> Double { let x = max(0, min(1, u)); return x * x * (3 - 2 * x) }
         var stops: [Gradient.Stop] = []
@@ -508,6 +518,32 @@ private struct SeekWatch: View {
 /// where the column of lyrics is scrolled to, as last laid out
 private final class Spot { var y: CGFloat?; var glide = Date.distantPast; /** the line they were last sent to */ var line = -1 }
 
+/// How far down the column stands over the small queue so that what is being sung is in view.
+enum LyricsFit {
+    /// the empty space above and below the words in a row
+    static let pad: CGFloat = 25
+    /// `s`: the line the column rests at; `sung`: the one being sung; `fill`: one before it whose last words are still sung (or -1);
+    /// `top`, `bottom`: the part of the column that is clear to see
+    static func shift(s: Int, sung: Int, fill: Int, height: (Int) -> CGFloat, inset: CGFloat, h: CGFloat, rest: CGFloat, lift: CGFloat, top: CGFloat, bottom: CGFloat) -> CGFloat {
+        var before: CGFloat = inset
+        for k in 0..<s { before += height(k) }
+        // (the first lines can't be scrolled as far)
+        let scroll = max(0, before + rest * height(s) - rest * h)
+        let at = before - scroll - min(lift, scroll) // where the resting line's row begins
+        func y(_ i: Int) -> CGFloat { i >= s ? at + (s..<i).reduce(0) { $0 + height($1) } : at - (i..<s).reduce(0) { $0 + height($1) } }
+        func from(_ i: Int) -> CGFloat { y(i) + pad }
+        func to(_ i: Int) -> CGFloat { y(i) + height(i) - pad }
+        let a = fill >= 0 ? min(fill, sung) : sung, b = max(s, sung)
+        var d: CGFloat = 0
+        // all of it; if that is too much, from the first line still sung on; and in any case the one being sung, from its beginning
+        if to(b) > bottom { d = bottom - to(b) }
+        if from(a) + d < top { d = top - from(a) }
+        if to(sung) + d > bottom { d = bottom - to(sung) }
+        if from(sung) + d < top { d = top - from(sung) }
+        return d
+    }
+}
+
 /// how tall each row is, once it has been laid out
 private final class Tall { var of: [LyricLine.ID: CGFloat] = [:] }
 
@@ -529,12 +565,17 @@ private final class Slide {
 }
 
 /// How much higher the lines stand over the small queue (`raised`: 0 closed, 1 there), worked out anew for every frame of its movement.
+/// `nudge`: moved down by that much there, so that all that is being sung is in view.
 private struct Raise: ViewModifier, Animatable {
     var raised: CGFloat
     let below: CGFloat
-    nonisolated var animatableData: CGFloat { get { raised } set { raised = newValue } }
+    var nudge: CGFloat
+    nonisolated var animatableData: AnimatablePair<CGFloat, CGFloat> { get { .init(raised, nudge) } set { raised = newValue.first; nudge = newValue.second } }
     func body(content: Content) -> some View {
-        content.visualEffect { [raised, below] c, g in c.offset(y: -min(0.2 * min(1, max(0, raised)) * max(0, g.size.height - 90), below)) }
+        content.visualEffect { [raised, below, nudge] c, g in
+            let r = min(1, max(0, raised))
+            return c.offset(y: r * nudge - min(LyricsView.lift * r * max(0, g.size.height - 90), below))
+        }
     }
 }
 /// Moved only as it is drawn: the layout hears nothing of it. The spring past the small queue carries the lyrics up under the status bar for
@@ -558,6 +599,11 @@ struct LyricsView: View {
     /// How much higher it stands while the small queue covers the lower part. The column is moved as a whole, with the queue, and not
     /// scrolled: a scroll for the queue and one to the next line got in each other's way, and the lines jumped a second later.
     var raised: CGFloat = 0
+    nonisolated static let lift: CGFloat = 0.2
+    /// how much of the column is clear of the controls over the small queue
+    var shown: CGFloat = 0
+    @State private var nudge: CGFloat = 0
+    @State private var tallness: CGFloat = 0 // the column's own height
 
     @Environment(\.ink) private var ink
     @State private var clock = LyricsClock()
@@ -574,8 +620,9 @@ struct LyricsView: View {
     @State private var seekedAt = Date.distantPast // a seek (the bar let go, a line tapped, the lock screen) just landed
 
     // written out (not the memberwise one): the private state above would make that initializer private
-    init(lines: [LyricLine], player: PlayerModel, song: String? = nil, unseen: Bool = false, topInset: CGFloat = 40, bottomInset: CGFloat = 200, raised: CGFloat = 0) {
+    init(lines: [LyricLine], player: PlayerModel, song: String? = nil, unseen: Bool = false, topInset: CGFloat = 40, bottomInset: CGFloat = 200, raised: CGFloat = 0, shown: CGFloat = 0) {
         self.raised = raised
+        self.shown = shown
         self.lines = lines
         self.player = player
         _time = State(initialValue: SongTime(song, player))
@@ -703,10 +750,18 @@ struct LyricsView: View {
             .onScrollGeometryChange(for: Bool.self) { spot.y = $0.contentOffset.y; return $0.contentOffset.y > 24 } action: { _, on in scrolled = on }
             // for the first line it is moved no further than it is scrolled
             .onScrollGeometryChange(for: CGFloat.self) { min(200, max(0, $0.contentOffset.y)) } action: { _, y in below = y }
+            // (moved down for a line still being sung, that line lies above the scroll view's own top; the mask below ends the column)
+            .scrollClipDisabled()
             // (all of the scroll view: moved inside it, the next scroll to a line took the move back again)
-            .modifier(Raise(raised: raised, below: below))
+            .modifier(Raise(raised: raised, below: below, nudge: nudge))
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tallness = $0; fit(nil) }
+            .onChange(of: [clock.sidx, clock.idx, clock.fill]) { old, new in
+                guard synced, Date() > hold else { return }
+                let far = !placed || new[0] < old[0] - 4 || new[0] > old[0] + 3 || Date().timeIntervalSince(seekedAt) < 0.3
+                fit(far ? nil : .timingCurve(0.45, 0.05, 0.15, 1, duration: 0.8))
+            }
             .mask {
-                LyricsFade(top: past || byHand)
+                LyricsFade(top: past || byHand, raised: raised)
                     // with the first line's own blur (LyricRow); by hand at once, so no line runs over the title
                     .animation(byHand ? .easeOut(duration: 0.25) : (snap && clock.filled != first ? LyricRow.quick : (past ? LyricRow.blurIn : .easeOut(duration: 0.25))), value: past || byHand)
             }
@@ -727,6 +782,7 @@ struct LyricsView: View {
                 DispatchQueue.main.async {
                     place()
                     // shown at once (a fade let a slow first open slide the sheet up with the lyrics still hidden)
+                    fit(nil)
                     withAnimation(.easeOut(duration: 0.06)) { placed = true }
                 }
                 rescue(proxy)
@@ -767,6 +823,19 @@ struct LyricsView: View {
             if clock.sidx == i { await again(proxy, gently: true) }
         }
     }
+    /// Over the small queue only a few lines are in view, and the column moves on to the next line a moment before the last one is sung out:
+    /// that one went under the top's soft edge. So the column stands lower by what it takes to keep every line that is still being sung in
+    /// view, and the coming one under it; and a very long line higher, clear of the controls.
+    private func fit(_ a: Animation?) {
+        let d = nudged()
+        guard abs(d - nudge) > 0.5 else { return }
+        if let a, raised > 0 { withAnimation(a) { nudge = d } } else { var t = Transaction(); t.disablesAnimations = true; withTransaction(t) { nudge = d } }
+    }
+    private func nudged() -> CGFloat {
+        let s = clock.sidx, i = clock.idx, h = tallness
+        guard s >= 0, i >= 0, lines.indices.contains(max(s, i)), h > 0, shown > 0 else { return 0 }
+        return LyricsFit.shift(s: s, sung: i, fill: clock.fill, height: { tall.of[lines[$0].id] ?? 0 }, inset: topInset, h: h, rest: Self.rest, lift: Self.lift * max(0, h - 90), top: h * 0.09, bottom: shown)
+    }
     /// The same for the first moments on the screen, over and over.
     private func rescue(_ proxy: ScrollViewProxy) {
         Task { @MainActor in
@@ -774,6 +843,7 @@ struct LyricsView: View {
                 try? await Task.sleep(for: .milliseconds(150))
                 if let y = spot.y, scrolled != (y > 24) { scrolled = y > 24 }
                 await again(proxy)
+                if placed, Date() > hold, !browsing { fit(nil) }
             }
         }
     }

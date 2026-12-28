@@ -1091,11 +1091,16 @@ final class PlayerModel {
         while SongCache.shared.cached(b.id) == nil { guard j.outA - now > 6, await wait(2) else { return nil } }
         // the join was made from these very files
         // (or from the same sound in another file)
-        // (the sound is always looked for: the phone's decoder can begin the same file a little elsewhere than the server's, and
-        // the song then stuttered where it met the clip)
+        // The sound is always looked for. In the server's own file it lies where the server says, whatever is found (what was found there
+        // was wrong each time it differed, by up to 49 ms), unless this phone heard otherwise in an earlier join
         var laterA = 0.0, laterB = 0.0
+        func place(_ side: String, _ id: String, _ f: URL, _ size: Int64, _ found: Double) -> Double {
+            let own = Mixes.size(f), k = Lined.known(side, id, own), v = k ?? (own == size ? 0 : found)
+            if abs(found - v) > 0.001 { DebugLog.log("mix", String(format: "\(side == "a" ? "old" : "new") song found %.1f ms later, taken as %.1f\(k != nil ? " (heard)" : "")", found * 1000, v * 1000)) }
+            return v
+        }
         if let f = SongCache.shared.cached(b.id) {
-            if let s = await Mixes.shift(clip, at: [0.2, 0.5].map { j.joinB + $0 }, in: f, place: j.inB - j.joinB, log: "end \(pair)") { laterB = s }
+            if let s = await Mixes.shift(clip, at: [0.2, 0.5].map { j.joinB + $0 }, in: f, place: j.inB - j.joinB, log: "end \(pair)") { laterB = place("b", b.id, f, j.sizeB, s) }
             else if Mixes.size(f) == j.sizeB { DebugLog.log("mix", "the clip's end isn't in the next song"); return nil }
             else {
             DebugLog.log("mix", "the next song's saved copy is another file \(b.id)")
@@ -1109,7 +1114,7 @@ final class PlayerModel {
                 else { DebugLog.log("mix", "this song's saved copy is another file \(a.id)"); staleSong = a.id }
                 return nil
             }
-            laterA = s
+            laterA = place("a", a.id, fa, j.sizeA, s)
         }
         if laterA != 0 || laterB != 0 { DebugLog.log("mix", String(format: "the copies run %.1f and %.1f ms later", laterA * 1000, laterB * 1000)); j = MixJoin(j, a: laterA, b: laterB) }
         // when "Mixing" shows, and the light on the bar: as heard, not as planned
@@ -1160,6 +1165,7 @@ final class PlayerModel {
         m.marks.append(m.player.addBoundaryTimeObserver(forTimes: [NSValue(time: Mix.t(m.join.switchAt))], queue: .main) { [weak self] in
             MainActor.assumeIsolated { self?.showDue() }
         })
+        if let e = riding?.sound ?? sounds[ObjectIdentifier(av)]?.eq, let f = SongCache.shared.cached(m.a) { m.compare(e, out, size: Mixes.size(f)) }
         let host = CMClockGetHostTimeClock()
         var when = CMSyncConvertTime(Mix.t(out), from: clock, to: host)
         #if DEBUG

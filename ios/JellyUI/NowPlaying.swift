@@ -333,6 +333,10 @@ struct NowPlaying: View {
     @State private var sheetY: CGFloat = UIScreen.main.bounds.height
     /// the queue: 0 closed, 1 small (the controls risen, the list under them), 2 full (the list fills the screen); in between while a finger moves it
     @State private var qp: CGFloat = 0
+    /// The same for the lyrics and everything above them, in two parts: the way up to the small queue (0...1), and on to the full one
+    /// (0...1). They don't take part in the spring: they come to rest at the small queue's height, and only what is below bounces.
+    @State private var low: CGFloat = 0
+    @State private var high: CGFloat = 0
     private var keepAwake: Bool { !coverOnly && !settings.lyricsHidden && !lines.isEmpty && pm.isPlaying && qp < 1.5 }
     @State private var zoneDrag = false // a swipe from the controls is moving the queue: the list under it must not scroll
     @State private var qBase: CGFloat = 0 // the level when the drag began
@@ -374,14 +378,19 @@ struct NowPlaying: View {
     private var canLyrics: Bool { !settings.lyricsHidden && (loading || !lines.isEmpty) }
     /// the cover's two places: small in the header over the lyrics, large in the middle without them
     private var places: (small: CGRect, large: CGRect) {
-        let p = stood, up = max(0, qg.lifted(qp) - qg.lift)
+        let p = stood, up = ride.up
         return (p.small.offsetBy(dx: 0, dy: -up), p.large.offsetBy(dx: 0, dy: -up))
+    }
+    /// how far the page rides up with the list. What stands above the controls keeps its place while they spring past the small queue, and
+    /// is pushed along only once they reach it: under the header with lyrics, under the name without
+    private var ride: Ride {
+        let H = UIScreen.main.bounds.height
+        return Ride(L: qg.lifted(qp), high: high, g: qg, room: showsLyrics ? max(0, H - Insets.top - 76 - 222 - Insets.bottom - qg.lift) : max(0, stood.large.minY - Insets.top - 64))
     }
     /// the same, before they ride up with the list on its way to the full queue
     private var stood: (small: CGRect, large: CGRect) {
         let W = UIScreen.main.bounds.width, H = UIScreen.main.bounds.height, top = Insets.top
-        let L = qg.lifted(qp)
-        let room = H - (top + 64) - (222 + Insets.bottom + min(L, qg.lift))
+        let room = H - (top + 64) - (222 + Insets.bottom + low * qg.lift)
         let side = max(72, min(420, W * 0.82, room - 90))
         return (CGRect(x: 16, y: top + 14, width: 44, height: 44),
                 CGRect(x: (W - side) / 2, y: top + 64 + (room - nameH - side) / 2, width: side, height: side))
@@ -409,7 +418,7 @@ struct NowPlaying: View {
         if Date().timeIntervalSince(Away.shared.restored) < 1 {
             let q = Away.shared.queue
             _sheetY = State(initialValue: 0); _shown = State(initialValue: true); _early = State(initialValue: true); _late = State(initialValue: true)
-            _qp = State(initialValue: q.level); _qBase = State(initialValue: q.level); _qFromButton = State(initialValue: q.byButton)
+            _qp = State(initialValue: q.level); _low = State(initialValue: min(1, q.level)); _high = State(initialValue: max(0, q.level - 1)); _qBase = State(initialValue: q.level); _qFromButton = State(initialValue: q.byButton)
         }
         // lyrics (or the knowledge that there are none) loaded ahead are there from the first frame: no spinner swapped for the cover after the opening
         if let c = PlayerModel.shared.current, let m = LyricsMemo.map[c.id] ?? LyricsStore.savedLines(c) {
@@ -435,8 +444,8 @@ struct NowPlaying: View {
     @ViewBuilder private func column(_ c: Column, song: String?, showLyrics: Bool, grabbed: CGFloat) -> some View {
         // two songs run into one another: their lines lie in the same place, and the second song's background and words fade in over the first's
         LyricsView(lines: c.lines, player: pm, song: c.song, unseen: qp > 1.98 || grabbed > 0.98, topInset: -12, bottomInset: UIScreen.main.bounds.height * 0.4,
-                   raised: qg.lifted(qp) / qg.lift)
-            .modifier(Smaller(raised: qg.lifted(qp) / qg.lift))
+                   raised: low, shown: (UIScreen.main.bounds.height - Insets.top - 76 - 222 - Insets.bottom - 1.14 * qg.lift) / Smaller.to)
+            .modifier(Smaller(raised: low))
             .modifier(LoopFade(song: c.side == 0 ? c.song : nil))
             .modifier(MixFade(side: c.side, hidden: qp > 0.5 && c.song != song))
             .allowsHitTesting(c.song == song)
@@ -481,7 +490,7 @@ struct NowPlaying: View {
         SongMenu(it: it, player: true) { Icon(name: "moreV", size: 22, color: look.ink.color()).frame(width: 44, height: 44).contentShape(Rectangle()) }
             .padding(.top, y).padding(.trailing, 12)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-            .modifier(RidesUp(L: qg.lifted(qp), g: qg, fades: true))
+            .modifier(RidesUp(ride: ride, fades: true))
             .allowsHitTesting(qp < 1.2)
             .zIndex(4)
     }
@@ -529,7 +538,8 @@ struct NowPlaying: View {
         let it = pm.current
         let g = qg
         let L = g.lifted(qp)
-        let up = max(0, L - g.lift) // how far past the small queue: the header, lyrics and controls ride up with the list
+        let ride = ride
+        let up = ride.up // how far past the small queue: the header, lyrics and controls ride up with the list
         let named = cur == nil || cur?.id == it?.id ? it : cur
         let smallName = showsLyrics ? named : old ?? named
         let largeName = showsLyrics ? old ?? named : named
@@ -558,7 +568,7 @@ struct NowPlaying: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                             .offset(x: 23) // the column leaves 46 on the right for the side strip: centred on the screen, not the column
                             // the risen controls cover the column's lower part: centred in what is still seen
-                            .offset(y: -min(L, g.lift) / 2)
+                            .offset(y: -low * g.lift / 2)
                             // (only if they take a moment: lyrics that are nearly there don't flash it first)
                             .transition(.asymmetric(insertion: .opacity.animation(.easeIn(duration: 0.2).delay(0.3)), removal: .opacity.animation(.easeOut(duration: 0.15))))
                     }
@@ -568,13 +578,13 @@ struct NowPlaying: View {
                             Text("Lyrics need a connection").font(.lato(22))
                         }
                         .foregroundStyle(ink.color().opacity(0.55))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity).offset(x: 23, y: -min(L, g.lift) / 2)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity).offset(x: 23, y: -low * g.lift / 2)
                         .transition(.opacity)
                     }
                 }
                 .padding(.top, top + 76).padding(.bottom, 222 + bottom).padding(.trailing, 46)
-                .modifier(OverKeys(L: L, g: g))
-                .modifier(RidesUp(L: L, g: g, fades: true, drawn: true))
+                .modifier(OverKeys(ride: ride))
+                .modifier(RidesUp(ride: ride, fades: true, drawn: true))
                 .opacity(Double(max(0, 1 - 1.3 * v)))
                 .allowsHitTesting(showLyrics)
                 .id(turn)
@@ -584,7 +594,7 @@ struct NowPlaying: View {
                 // no lyrics (or hidden): the cover and the name fill the space, centred
                 // the column sits between the header room and the controls; as the controls rise over the small queue only the cover
                 // shrinks to fit (the title and artist keep their size and stay under it)
-                let room = H - (top + 64) - (222 + bottom + min(L, g.lift))
+                let room = H - (top + 64) - (222 + bottom + low * g.lift)
                 let side = max(72, min(420, UIScreen.main.bounds.width * 0.82, room - 90))
                 VStack(spacing: 0) {
                     if it != nil {
@@ -668,7 +678,7 @@ struct NowPlaying: View {
                     names(smallName ?? it, center: false, hidden: !showLyrics)
                     .accessibilityHidden(!showLyrics)
                 }
-                .modifier(RidesUp(L: L, g: g))
+                .modifier(RidesUp(ride: ride))
                 .animation(.easeOut(duration: 0.25), value: nameH) // (the spinner under the name going)
                 .allowsHitTesting(false)
 
@@ -810,7 +820,7 @@ struct NowPlaying: View {
         #if DEBUG
         .onReceive(NotificationCenter.default.publisher(for: .tourQueue)) { n in
             let k = n.object as? Int ?? 1
-            if k >= 100 { withAnimation(.interactiveSpring(response: 0.13, dampingFraction: 0.9)) { qp = CGFloat(k - 100) / 100 } } else { setQ(k == 3 ? 1 : CGFloat(k), elastic: k == 3) }
+            if k >= 100 { pullQ(CGFloat(k - 100) / 100) } else { setQ(k == 3 ? 1 : CGFloat(k), elastic: k == 3) }
         } // the CI tour's "queue" screen: the small queue
         #endif
         // the song changed: its lines are put up in this same update (a task would run a frame later)
@@ -911,6 +921,11 @@ struct NowPlaying: View {
         Task { try? await Task.sleep(nanoseconds: 310_000_000); pm.showFull = false }
     }
 
+    /// the queue follows the finger to this level. (Pulled up from no queue, the page above stops at the small queue's height)
+    private func pullQ(_ l: CGFloat) {
+        withAnimation(.interactiveSpring(response: 0.13, dampingFraction: 0.9)) { qp = l; low = min(1, max(0, l)); high = qBase == 0 ? 0 : max(0, l - 1) }
+    }
+
     /// the web's --qease: .27 s, cubic-bezier(.5, 0, .2, 1)
     private func setQ(_ level: CGFloat, elastic: Bool = false) {
         zoneDrag = false
@@ -920,6 +935,8 @@ struct NowPlaying: View {
         // lowered, or let go on the way up to it).
         Away.shared.queue = (level, qFromButton)
         withAnimation(elastic || (level == 1 && qp > 1.03) ? .spring(response: 0.42, dampingFraction: 0.6) : .spring(response: 0.3, dampingFraction: 0.92)) { qp = level }
+        // (the lyrics and what is above them: there without the bounce)
+        withAnimation(.spring(response: 0.3, dampingFraction: level == 1 ? 1 : 0.92)) { low = min(1, level); high = max(0, level - 1) }
         qBase = level
     }
 
@@ -1011,7 +1028,7 @@ struct NowPlaying: View {
                 } else if !noQueue, mode == 2, v.translation.height < 0, abs(v.translation.height) < 110, -v.translation.width > 0.4 * -v.translation.height, takesCover(v) {
                     // it set off as a swipe up and turned towards the corner: the queue goes back down, the cover comes along
                     mode = 3; zoneDrag = false
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.92)) { qp = qBase }
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.92)) { qp = qBase; low = min(1, qBase); high = max(0, qBase - 1) }
                 }
                 if mode == 3 { moved.at = Date(); hold(v); return }
                 let dy = v.translation.height
@@ -1029,7 +1046,7 @@ struct NowPlaying: View {
                     if !zoneDrag { zoneDrag = true }
                     // on a tight spring, not set outright: a fast flick is over in three or four touches, and the queue jumped open
                     // in as many steps with nothing left to glide. A slow drag still stays under the finger.
-                    withAnimation(.interactiveSpring(response: 0.13, dampingFraction: 0.9)) { qp = qg.level(qg.lifted(qBase) - dy) }
+                    pullQ(qg.level(qg.lifted(qBase) - dy))
                     qPeak = max(qPeak, qg.level(qg.lifted(qBase) - dy))
                 }
             }
@@ -1225,31 +1242,37 @@ struct EdgeFades: View {
 // animation of its own from where it was to where it ends, they went different ways on a quick pull past the small queue and back: the
 // lyrics jumped ahead of the controls, faded and came back.
 
+/// How far the page rides up. `L`: how far the controls have risen, spring and all. `high`: the page's own way on to the full queue.
+/// `room`: how far the controls can go past the small queue before they reach what stands above.
+private struct Ride {
+    var L: CGFloat, high: CGFloat
+    let g: QGeo, room: CGFloat
+    var up: CGFloat { max(0, g.range * min(1, high), L - g.lift - room) }
+    var data: AnimatablePair<CGFloat, CGFloat> { get { .init(L, high) } set { L = newValue.first; high = newValue.second } }
+}
 /// Past the small queue it rides up with the list. (`fades`: gone before the full queue is there, but not for a pull that springs back)
 private struct RidesUp: ViewModifier, Animatable {
-    var L: CGFloat
-    let g: QGeo
+    var ride: Ride
     var fades = false
     /// moved only as it is drawn (see `Drawn`)
     var drawn = false
-    nonisolated var animatableData: CGFloat { get { L } set { L = newValue } }
+    nonisolated var animatableData: AnimatablePair<CGFloat, CGFloat> { get { ride.data } set { ride.data = newValue } }
     func body(content: Content) -> some View {
-        let up = max(0, L - g.lift)
-        content.offset(y: drawn ? 0 : -up).modifier(Drawn { _ in CGAffineTransform(translationX: 0, y: drawn ? -up : 0) }.ignoredByLayout()).opacity(fades ? Double(max(0, min(1, (1.95 - g.level(L)) / 0.5))) : 1)
+        let up = ride.up
+        content.offset(y: drawn ? 0 : -up).modifier(Drawn { _ in CGAffineTransform(translationX: 0, y: drawn ? -up : 0) }.ignoredByLayout()).opacity(fades ? Double(max(0, min(1, (0.95 - up / ride.g.range) / 0.5))) : 1)
     }
 }
-/// The lyrics end over the risen controls.
+/// The lyrics end over the risen controls, also while those spring past the small queue and the lyrics don't.
 private struct OverKeys: ViewModifier, Animatable {
-    var L: CGFloat
-    let g: QGeo
-    nonisolated var animatableData: CGFloat { get { L } set { L = newValue } }
+    var ride: Ride
+    nonisolated var animatableData: AnimatablePair<CGFloat, CGFloat> { get { ride.data } set { ride.data = newValue } }
     func body(content: Content) -> some View {
         content.mask(alignment: .top) {
             // (the box's own padding under the lines, 222 + the bottom inset, is part of the masked area)
             VStack(spacing: 0) {
                 Rectangle()
-                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 0.14 * max(0, min(g.lift, L)))
-                Color.clear.frame(height: 222 + g.bottom + max(0, min(L, g.lift)))
+                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 0.14 * max(0, min(ride.g.lift, ride.L)))
+                Color.clear.frame(height: 222 + ride.g.bottom + max(0, ride.L - ride.up))
             }
         }
     }
@@ -1257,11 +1280,12 @@ private struct OverKeys: ViewModifier, Animatable {
 /// The lyrics are a little smaller while the small queue covers the lower part: the whole sung line fits over the controls, and the start
 /// of the next. (Drawn smaller, not laid out anew: the lines break where they did, and nothing has to be scrolled)
 private struct Smaller: ViewModifier, Animatable {
-    /// 0 closed, 1 the small queue, more past it
+    static let to: CGFloat = 0.82
+    /// 0 closed, 1 the small queue
     var raised: CGFloat
     nonisolated var animatableData: CGFloat { get { raised } set { raised = newValue } }
     func body(content: Content) -> some View {
-        content.scaleEffect(1 - 0.18 * min(1, max(0, raised)), anchor: UnitPoint(x: 18 / max(1, UIScreen.main.bounds.width - 46), y: 0))
+        content.scaleEffect(1 - (1 - Self.to) * min(1, max(0, raised)), anchor: UnitPoint(x: 18 / max(1, UIScreen.main.bounds.width - 46), y: 0))
     }
 }
 
@@ -1310,23 +1334,26 @@ private struct TintedFoot: View {
         }
     }
 }
-private struct ComesUp: ViewModifier {
-    /// the first song's stay whole until the second's are half way over them, and are gone when those are whole
-    var first = false
-    func body(content: Content) -> some View { let k = MixSweep.shared.k; content.opacity(first ? min(1, 2 * (1 - k)) : k) }
-}
+/// One picture that is always there and changes its colours. (In a join there were two, the second song's fading in over the first's: put in
+/// in the middle of the running animation, iOS left it undrawn, and the edges were gone until the join was over and then there at once.)
 private struct Tinted<Content: View>: View {
     let tint: EdgeTint
     @ViewBuilder let content: (EdgeTint.Edges) -> Content
     var body: some View {
-        if let p = tint.pair {
-            // in a join the second song's lie over the first's and come up exactly as its background does. (One colour worked out
-            // between the two jumped: it was told five times a second, and a quick change is over in two of them.)
-            ZStack { content(p.a).modifier(ComesUp(first: true)); content(p.b).modifier(ComesUp()) }
-        } else {
-            TimelineView(.animation(minimumInterval: 1 / 30, paused: tint.from == nil || Away.shared.on)) { c in content(tint.at(max(c.date, Date()))) }
+        let p = tint.pair, k = MixSweep.shared.k
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: tint.from == nil || p != nil || Away.shared.on)) { c in
+            let e = tint.at(max(c.date, Date()))
+            Blended(k: p == nil ? 0 : k, a: p?.a ?? e, b: p?.b ?? e, content: content)
         }
     }
+}
+/// between two songs' colours, worked out anew for every frame of the background's own change
+private struct Blended<Content: View>: View, Animatable {
+    var k: Double
+    let a: EdgeTint.Edges, b: EdgeTint.Edges
+    let content: (EdgeTint.Edges) -> Content
+    nonisolated var animatableData: Double { get { k } set { k = newValue } }
+    var body: some View { content(a.to(b, min(1, max(0, k)))) }
 }
 
 private extension View {
