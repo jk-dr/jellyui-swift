@@ -1133,30 +1133,32 @@ private struct PasswordSheet: View {
 
     // MARK: the notice at the top
 
-    /// Who and what waits for the host, and the songs that came in by themselves since the host last looked. It stays until then.
-    struct Note: Equatable { let id: String, text: String }
-    private var news: [Note] = []
+    /// Who and what waits for the host's OK. It stays until it is answered, looked at or put away; what goes in by itself is not mentioned.
+    struct Note {
+        var guest: Guest?, ask: Ask?
+        var id: String { ask?.rid ?? guest?.id ?? "" }
+        var title: String { ask?.title ?? guest?.name ?? "" }
+        var sub: String { ask.map { [$0.name, $0.artist].compactMap { $0 }.joined(separator: " · ") } ?? "Wants to join" }
+        var text: String { ask.map { "\($0.name) asks for \($0.title)" } ?? "\(title) wants to join" }
+    }
     private var putAway: Set<String> = []
     private var newest: String?
-    private var notes: [Note] {
-        guard let l = live else { return [] }
-        return l.guests.filter { !$0.inside }.map { Note(id: $0.id, text: "\($0.name) wants to join") } + asks.map { Note(id: $0.rid, text: "\($0.name) asks for \($0.title)") } + news
-    }
+    private var notes: [Note] { (live?.guests.filter { !$0.inside } ?? []).map { Note(guest: $0) } + asks.map { Note(ask: $0) } }
     /// the newest of them, and how many more there are
-    var note: (text: String, more: Int)? {
-        let n = notes
-        guard !open, n.contains(where: { !putAway.contains($0.id) }), let first = n.first(where: { $0.id == newest }) ?? n.last else { return nil }
-        return (first.text, n.count - 1)
+    var note: (Note, more: Int)? {
+        let n = notes, new = n.filter { !putAway.contains($0.id) }
+        guard !open, let first = new.first(where: { $0.id == newest }) ?? new.last else { return nil }
+        return (first, n.count - 1)
     }
     /// looked at, or swiped away: it comes back with the next one
-    func seen() { news = []; putAway = Set(notes.map(\.id)); newest = nil; outside() }
+    func seen() { putAway = Set(notes.map(\.id)); newest = nil; outside() }
 
     @ObservationIgnored private var posted: String?
     /// With the app away: one notification of the phone's, replaced each time with the newest and the count.
     func outside() {
         let c = UNUserNotificationCenter.current()
-        guard Front.away, let n = note else { if posted != nil { posted = nil; c.removeDeliveredNotifications(withIdentifiers: ["invite"]) }; return }
-        let body = n.more > 0 ? "+\(n.more) more" : "Tap to answer"
+        guard Front.away, let (n, more) = note else { if posted != nil { posted = nil; c.removeDeliveredNotifications(withIdentifiers: ["invite"]) }; return }
+        let body = more > 0 ? "+\(more) more" : "Tap to answer"
         guard posted != n.text + body else { return }
         posted = n.text + body
         let x = UNMutableNotificationContent()
@@ -1246,11 +1248,11 @@ private struct PasswordSheet: View {
         if l != live { live = l }
         guard let l else {
             polling?.cancel(); polling = nil; told = nil
-            if was != nil { news = []; putAway = []; PlayerModel.shared.doneWaiting() }
+            if was != nil { putAway = []; PlayerModel.shared.doneWaiting() }
             pay(); outside(); return
         }
         if link != l.url { // another invitation: its requests may be numbered from the start again. What was accepted before still comes
-            link = l.url; added = []; byThemselves = [:]; seenAt = [:]; saidTaken = [:]; mark = String(UUID().uuidString.prefix(8))
+            link = l.url; added = []; seenAt = [:]; saidTaken = [:]; mark = String(UUID().uuidString.prefix(8))
             owed = Dictionary(uniqueKeysWithValues: owed.map { ($0.key.hasPrefix("old ") ? $0.key : "old \(UUID().uuidString) \($0.key)", $0.value) })
         }
         if was?.here == true, !hosting { PlayerModel.shared.doneWaiting() }
@@ -1263,7 +1265,7 @@ private struct PasswordSheet: View {
         // songs that need no OK wait in the list until this phone has taken them, also those the server would ask about
         // (so do those accepted on another device, and those whose answer was lost on its way here)
         if hosting { let ask = Set(asks.map(\.rid)); for r in l.requests where !ask.contains(r.rid) && !busy.contains(r.rid) && owed[r.rid] == nil {
-            if added.contains(r.rid) { taken(r.rid) } else { byThemselves[r.rid] = "\(r.name) added \(r.title)"; answer(r, true, asked: false) }
+            if added.contains(r.rid) { taken(r.rid) } else { answer(r, true, asked: false) }
         } }
         if polling == nil { polling = Task { [weak self] in
             while !Task.isCancelled {
@@ -1362,8 +1364,6 @@ private struct PasswordSheet: View {
             self?.following = nil
         }
     }
-    /// songs that needed no OK, and what is said of each once it is in the queue
-    @ObservationIgnored private var byThemselves: [String: String] = [:]
 
     /// What guests see as playing: its name, artist and cover, nothing else. False: the server doesn't know yet.
     private func now() async -> Bool {
@@ -1455,7 +1455,6 @@ private struct PasswordSheet: View {
                     else if o.next == true, !old { PlayerModel.shared.guestNext(it) } else { PlayerModel.shared.addToQueue([it]) }
                 }
                 if !old { taken(rid) }
-                if let s = byThemselves.removeValue(forKey: rid), it != nil, !open { news.append(Note(id: rid, text: s)); newest = rid; outside() }
             }
             adding = false
             if !lost { pay() } // (accepted meanwhile)
@@ -1463,36 +1462,61 @@ private struct PasswordSheet: View {
     }
 }
 
-/// Who asks for what, at the top over everything, until it is looked at (a tap) or put away (a swipe up).
+/// Who or what waits for the host's OK, at the top over everything, like a notification: answered there, looked at (a tap) or put away (a swipe up).
 struct InviteNote: View {
     @State private var inv = Invite.shared
     @State private var pull: CGFloat = 0
     var body: some View {
         VStack {
-            if let n = inv.note {
-                HStack(spacing: 10) {
-                    Sym("person.2.fill", 15).foregroundStyle(Color.pink)
-                    Text(n.text).font(.q(15)).foregroundStyle(Color(hex: 0xf2f2f2)).lineLimit(1).contentTransition(.opacity)
-                    if n.more > 0 {
-                        Text("+\(n.more)").font(.q(13)).foregroundStyle(Color.bg).contentTransition(.numericText()).padding(.horizontal, 8).frame(height: 22).background(Color.pink, in: Capsule())
+            if let (n, more) = inv.note {
+                HStack(spacing: 12) {
+                    HStack(spacing: 12) {
+                        if let r = n.ask { Pic_(r.picture, radius: 10).frame(width: 48, height: 48) }
+                        else { Sym("person.2.fill", 18).foregroundStyle(Color.pink).frame(width: 48, height: 48).background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous)) }
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 8) {
+                                Text(n.title).font(.q(16)).foregroundStyle(Color(hex: 0xf2f2f2)).lineLimit(1)
+                                if more > 0 { Text("+\(more)").font(.q(12)).foregroundStyle(Color.bg).padding(.horizontal, 7).frame(height: 19).background(Color.pink, in: Capsule()).fixedSize() }
+                            }
+                            Text(n.sub).font(.q(13)).foregroundStyle(Color.midText).lineLimit(1)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .contentShape(Rectangle()).onTapGesture { inv.show() }
+                    .accessibilityElement(children: .ignore).accessibilityLabel(n.text + (more > 0 ? ", and \(more) more" : "")).accessibilityAddTraits(.isButton)
+                    YesNo(what: n.ask.map { "Add \($0.title)" } ?? "Let \(n.title) in") { yes in
+                        if let r = n.ask { inv.answer(r, yes) } else if let g = n.guest { inv.guest(g, yes) }
                     }
                 }
-                .padding(.horizontal, 18).frame(height: 46).background(Color(hex: 0x26262a), in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.1), lineWidth: 0.5)).shadow(color: .black.opacity(0.4), radius: 12, y: 4)
-                .contentShape(Capsule())
-                .onTapGesture { inv.show() }
-                .gesture(DragGesture().onChanged { pull = min(0, $0.translation.height) }.onEnded { d in
-                    if d.translation.height < -14 { inv.seen() }
+                .id(n.id).transition(.opacity)
+                .padding(.leading, 12).padding(.trailing, 14).frame(minHeight: 72).background(Color(hex: 0x232327), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 0.5)).shadow(color: .black.opacity(0.45), radius: 16, y: 6)
+                // (measured on the screen: the banner itself moves with the finger, and by its own measure the finger would stand still)
+                .highPriorityGesture(DragGesture(minimumDistance: 6, coordinateSpace: .global).onChanged { pull = min(0, $0.translation.height) }.onEnded { d in
+                    DebugLog.log("invite", "banner pulled \(Int(d.translation.height))")
+                    if d.translation.height < -14 || d.predictedEndTranslation.height < -40 { inv.seen() }
                     withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { pull = 0 }
                 })
-                .offset(y: pull).padding(.horizontal, 24)
-                .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
+                .offset(y: pull).padding(.horizontal, 10).frame(maxWidth: 480)
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
             Spacer(minLength: 0)
         }
         .padding(.top, 4)
-        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: inv.note.map { "\($0.text)\($0.more)" })
+        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: inv.note.map { "\($0.0.id)\($0.more)" })
+    }
+}
+
+private struct YesNo: View {
+    let what: String
+    let answer: (Bool) -> Void
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach([false, true], id: \.self) { yes in
+                Button { answer(yes) } label: {
+                    Sym(yes ? "checkmark" : "xmark", 15).foregroundStyle(yes ? Color.black : Color.midText).frame(width: 40, height: 36).background(yes ? Color.white : Color.white.opacity(0.09), in: Capsule()).frame(minHeight: 44)
+                }.buttonStyle(PressStyle()).accessibilityLabel(yes ? what : "No")
+            }
+        }
     }
 }
 
@@ -1606,7 +1630,7 @@ struct InviteSheet: View {
                             Text([r.artist, r.name].compactMap { $0 }.joined(separator: " · ")).font(.q(13)).foregroundStyle(Color.dimText).lineLimit(1)
                             if r.external == true { Text("Not in your library").font(.q(12)).foregroundStyle(Color.pink) }
                         }.frame(maxWidth: .infinity, alignment: .leading)
-                        yesNo("Add \(r.title)") { inv.answer(r, $0) }
+                        YesNo(what: "Add \(r.title)") { inv.answer(r, $0) }
                     }.padding(.horizontal, 14).padding(.vertical, 8)
                 }
             }
@@ -1646,18 +1670,8 @@ struct InviteSheet: View {
                     .accessibilityLabel("\(g.name)'s permissions").accessibilityValue(opened == g.id ? "Shown" : "Hidden")
                 if let n = g.added, n > 0 { Text(n == 1 ? "1 song" : "\(n) songs").font(.q(14)).foregroundStyle(Color.dimText) }
                 Button { inv.guest(g, false) } label: { Text("Remove").font(.q(15)).foregroundStyle(Color.danger).frame(minHeight: 44).contentShape(Rectangle()) }.buttonStyle(PressStyle()).accessibilityLabel("Remove \(g.name)")
-            } else { who; yesNo("Let \(g.name) in") { inv.guest(g, $0) } }
+            } else { who; YesNo(what: "Let \(g.name) in") { inv.guest(g, $0) } }
         }.padding(.horizontal, 16).padding(.vertical, 4).frame(minHeight: 52)
-    }
-
-    private func yesNo(_ what: String, _ f: @escaping (Bool) -> Void) -> some View {
-        HStack(spacing: 6) {
-            ForEach([false, true], id: \.self) { yes in
-                Button { f(yes) } label: {
-                    Sym(yes ? "checkmark" : "xmark", 15).foregroundStyle(yes ? Color.black : Color.midText).frame(width: 40, height: 36).background(yes ? Color.white : Color.white.opacity(0.09), in: Capsule()).frame(minHeight: 44).contentShape(Rectangle())
-                }.buttonStyle(PressStyle()).accessibilityLabel(yes ? what : "No")
-            }
-        }
     }
 
     private func big(_ t: String, _ c: Color, _ f: @escaping () async -> Void) -> some View {
