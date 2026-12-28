@@ -406,7 +406,6 @@ struct NowPlaying: View {
     @State private var turn = 0
     /// one more each time the app comes back to the screen: nothing is drawn while it is away, and lines that changed meanwhile came
     /// back stuck half way through their fades (all blurred and dark), so the lyrics are put up afresh
-    @State private var woke = 0
     /// the song before, for that moment: the name that is leaving stays its own, the one coming in is the new song's
     @State private var old: Item?
     @State private var nameH: CGFloat = 81 // the height of the large name under the cover
@@ -500,11 +499,11 @@ struct NowPlaying: View {
     private var columns: [Column] {
         if let d = duo, d.blend == pm.blend, showsLyrics {
             return [(d.blend.a, d.a, 1), (d.blend.b, d.b, 2)].map { s, l, side in
-                Column(id: "\(s.id)|\(woke)", song: s.id, lines: l, side: side, ink: Pic.square(s, 160).flatMap { CoverInk.cached($0)?.ink })
+                Column(id: "\(s.id)", song: s.id, lines: l, side: side, ink: Pic.square(s, 160).flatMap { CoverInk.cached($0)?.ink })
             }
         }
-        if let c = cross { return [Column(id: "\(c.song.id)|\(woke)", song: c.song.id, lines: c.lines, side: 0, ink: Pic.square(c.song, 160).flatMap { CoverInk.cached($0)?.ink })] }
-        return lines.isEmpty ? [] : [Column(id: "\(lyricsFor ?? "")|\(woke)", song: lyricsFor, lines: lines, side: 0, ink: nil)]
+        if let c = cross { return [Column(id: "\(c.song.id)", song: c.song.id, lines: c.lines, side: 0, ink: Pic.square(c.song, 160).flatMap { CoverInk.cached($0)?.ink })] }
+        return lines.isEmpty ? [] : [Column(id: "\(lyricsFor ?? "")", song: lyricsFor, lines: lines, side: 0, ink: nil)]
     }
     private func pairUp() {
         guard let b = pm.blend, b.a.id != b.b.id else { duo = nil; crossing = nil; return }
@@ -863,9 +862,8 @@ struct NowPlaying: View {
         }
         .task(id: "\(it?.id ?? "")|\(Net.shared.online)") { await loadSong(it) }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
-            var t = Transaction(); t.disablesAnimations = true
+            // (the lyrics move to their place by themselves, before the first frame: put up afresh, they were gone for a moment)
             Away.shared.back = Date()
-            withTransaction(t) { woke += 1 }
         }
         // the server re-timed the lyrics on screen: the new lines go up in their place
         .onReceive(NotificationCenter.default.publisher(for: .lyricsChanged)) { n in

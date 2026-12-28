@@ -606,6 +606,7 @@ struct LyricsView: View {
     /// how much of the column is clear of the controls over the small queue
     var shown: CGFloat = 0
     @State private var nudge: CGFloat = 0
+    @State private var landing: Int? // the line they were put at as the app came back
     @State private var tallness: CGFloat = 0 // the column's own height
 
     @Environment(\.ink) private var ink
@@ -712,6 +713,7 @@ struct LyricsView: View {
             .onChange(of: goal) { old, new in
                 spot.glide = Date(); spot.line = new
                 if synced { check(proxy, new) }
+                if landing == new { landing = nil; return } // (it is there already)
                 guard synced, Date() > hold else { return }
                 if browsing { browsing = false }
                 // a bar that repeats in a join, or the small queue opened (the line still sung is back in its place): a line or two back, by a short glide
@@ -790,6 +792,21 @@ struct LyricsView: View {
                 }
                 rescue(proxy)
             }
+            // on the way back into the app: the line of the moment, at its place and in its look, all at once and before anything is drawn. The
+            // lines were not followed meanwhile, and gliding or fading there from where they were left looked like a page being put together
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+                var t = Transaction(); t.disablesAnimations = true
+                withTransaction(t) {
+                    let was = goal
+                    start()
+                    hold = .distantPast; if browsing { browsing = false }
+                    guard synced, goal >= 0 else { return }
+                    landing = goal == was ? nil : goal
+                    spot.glide = Date(); spot.line = goal
+                    proxy.scrollTo(goal, anchor: UnitPoint(x: 0.5, y: Self.rest))
+                    fit(nil)
+                }
+            }
             // back in the app: were the lines not ready when they were put at their place, they lay at the top
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in rescue(proxy) }
             .onChange(of: lines.first?.id) { _, _ in start() }
@@ -858,7 +875,7 @@ struct LyricsView: View {
                 try? await Task.sleep(for: .milliseconds(150))
                 if let y = spot.y, scrolled != (y > 24) { scrolled = y > 24 }
                 await again(proxy)
-                if placed, Date() > hold, !browsing { fit(nil) }
+                if placed, Date() > hold, !browsing { fit(nil, same: true, keep: true) }
             }
         }
     }
