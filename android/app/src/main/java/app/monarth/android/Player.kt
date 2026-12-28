@@ -502,7 +502,7 @@ object PlayerModel {
         if (fetchingMore) { pendingEnd = auto; awake(30_000); return }
         val first = if (repeatMode == "all") playableIndex(0, 1) else null
         if (first != null) jump(first, auto)
-        else if (Invite.live != null) waitForSongs()
+        else if (Invite.hosting) waitForSongs()
         else if (auto) { report("Stopped", ended = true); load(autoplay = false); parked = true; atEnd = true; seeks++ } // back at its start, stopped
         else stop()
     }

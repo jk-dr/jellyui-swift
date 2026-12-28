@@ -25,4 +25,12 @@ key MEDIA_NEXT; sleep 5; shot theirs; key MEDIA_NEXT; sleep 4; shot waiting
 adb logcat -d | grep -q "waiting for songs" || fail "it does not wait at the end"
 guest '{"name":"Alex","song":2}'; sleep 3; shot asks
 tap 540 170; sleep 3; shot window
+# what the server was told: the accepted song only left its list once it was in the queue
+said() { curl -fsS -G --data-urlencode "path=/Invite/Requests/$1" "$SERVER/__log" | python3 -c 'import json, sys; print(sum(1 for e in json.load(sys.stdin) if (e["body"] or {}).get("taken")))'; }
+[ "$(said r1)" -ge 1 ] || fail "the server was not told that the song is in the queue"
+# a song that needs no OK, with the first two answers lost on their way: it is in the queue, once
+key BACK; sleep 1
+server_set '{"invitelost":2}'
+guest '{"name":"Alex","song":6,"free":true}'; sleep 22; shot lost
+[ "$(said r4)" -ge 1 ] || fail "a song whose answer was lost was not confirmed later"
 assert_no_crash

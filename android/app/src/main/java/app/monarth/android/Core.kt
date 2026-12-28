@@ -201,7 +201,7 @@ object Api {
         if (method == "GET" && keep && code in 200..299 && data.size < 4_000_000) Disk.write(Disk.answers, u.toString(), data)
         if (code == 401 && !quiet) withContext(Dispatchers.Main) { Session.signOut() }
         // Monarth's own admin addresses say what was wrong
-        if (code !in 200..299) throw ApiError(code, (if (path.startsWith("/JellyUI/Admin/")) parseJson(data)["error"].str else null) ?: "Server error ($code)")
+        if (code !in 200..299) throw ApiError(code, (if (path.startsWith("/JellyUI/Admin/") || path.startsWith("/Monarth/Invite")) runCatching { parseJson(data)["error"].str }.getOrNull() else null) ?: "Server error ($code)")
         data
     }
 

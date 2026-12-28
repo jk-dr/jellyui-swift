@@ -40,6 +40,9 @@ SWITCHES = {
     "mixslow": 0,          # the first pair: no answer once, then pending this many times
     "mixhigh": True,       # joins have the "high" clip too
     "levels": "",          # how the two songs of a join are heard: "", "scratch", "first", "second", "early"
+    "invitehome": False,   # no public address is known: an invitation can't be made
+    "invitelost": 0,       # that many answers about a request are lost on their way: it is done, and the app hears of a failure
+    "inviteaway": False,   # the invitation belongs to another device of the account
     "invite": False,       # guests can be let into the queue (/Monarth/Invite)
     "mix": True,           # songs can join (/Monarth/Mix); off: a server that doesn't know it
     "audioBps": 0,         # most bytes a second for songs, 0: no limit
@@ -1308,9 +1311,22 @@ def recode(l):
     l["codeEnds"] = soon(l["rotate"])
 
 
+def device(h):
+    d = re.search(r'DeviceId="([^"]+)', h.headers.get("Authorization") or "")
+    return d and d.group(1)
+
+
+def shown(h, l):
+    if not l:
+        return None
+    here = l["device"] == device(h)
+    return dict({k: v for k, v in l.items() if k not in ("me", "ids", "device", "said")}, here=here, now=soon(0),
+                requests=[r if here else {k: v for k, v in r.items() if k != "itemId"} for r in l["requests"]])
+
+
 def told(h, l):
     S.push({"type": "invite"})
-    h.ok({"v": 1, "live": l and {k: v for k, v in l.items() if k not in ("me", "ids")}})
+    h.ok({"v": 1, "live": shown(h, l)})
 
 
 def guest(o):
@@ -1319,14 +1335,14 @@ def guest(o):
         raise Bad(409)
     g = next((g for g in l["guests"] if g["name"] == o["name"]), None)
     if not g:
-        g = {"id": "g%d" % (len(l["guests"]) + 1), "name": o["name"], "state": "waiting" if l["askGuests"] else "in", "added": 0}
+        g = {"id": "g%d" % (len(l["guests"]) + 1), "name": o["name"], "state": "waiting" if l["askGuests"] else "in", "added": 0, "account": bool(o.get("account"))}
         l["guests"].append(g)
     if o.get("song"):
         it = S.lib.items[mk(KIND["song"], int(o["song"]))]
         rid, ext = "r%d" % (len(l["ids"]) + 1), bool(o.get("external"))
         l["ids"][rid] = it["Id"]
         r = {"rid": rid, "guest": g["id"], "name": g["name"], "title": it["Name"], "artist": ", ".join(it["Artists"]), "cover": "/Items/%s/Images/Primary?fillWidth=120&fillHeight=120" % it["Id"], "seconds": it["RunTimeTicks"] // SEC, "external": ext, "state": "waiting"}
-        if not l["askSongs"] and not ext:
+        if o.get("free") or not l["askSongs"] and not ext:
             r.update(itemId=it["Id"], state="accepted")
         l["requests"].append(r)
     S.push({"type": "invite"})
@@ -1337,14 +1353,16 @@ def guest(o):
 def _(h):
     l = invited(h)
     if h.command == "GET":
-        return h.ok({"v": 1, "live": l and {k: v for k, v in l.items() if k not in ("me", "ids")}})
+        return h.ok({"v": 1, "live": shown(h, l)})
     o = h.json({}) or {}
     if not 5 <= o.get("rotate", 20) <= 30 or not 0 < o.get("hours", 4) <= 12:
         raise Bad(400)
     if h.command == "DELETE":
         S.invite = l = None
     elif h.command == "POST":
-        S.invite = l = {"me": h.me, "ids": {}, "url": h.base() + "/Monarth/Join#pretend-secret", "ends": soon(60 * o.get("hours", 4)), "rotate": o.get("rotate", 20),
+        if S.sw["invitehome"]:
+            raise Bad(409, '{"error": "no_address"}')
+        S.invite = l = {"me": h.me, "device": "another" if S.sw["inviteaway"] else device(h), "said": {}, "ids": {}, "url": h.base() + "/Monarth/Join#pretend-secret", "ends": soon(60 * o.get("hours", 4)), "rotate": o.get("rotate", 20),
                         "askGuests": o.get("askGuests", True), "askSongs": o.get("askSongs", True), "paused": None, "guests": [], "requests": []}
         recode(l)
     elif not l:
@@ -1366,7 +1384,11 @@ def _(h, gid):
         g["state"] = "in"
     else:
         l["guests"].remove(g)
+        for r in l["requests"]:
+            if r["guest"] == gid:
+                l["said"][r["rid"]] = "refused"
         l["requests"] = [r for r in l["requests"] if r["guest"] != gid]
+        recode(l)
     told(h, l)
 
 
@@ -1375,16 +1397,30 @@ def _(h, rid):
     l = invited(h)
     if not l or rid not in l["ids"]:
         raise Bad(404)
-    yes = (h.json({}) or {}).get("accept")
+    o = h.json({}) or {}
+    yes, here, was = o.get("accept"), l["device"] == device(h), l["said"].get(rid)
     r = next((r for r in l["requests"] if r["rid"] == rid), None)
-    if r and yes and r["state"] == "waiting":
-        r.update(itemId=l["ids"][rid], state="accepted")
-    elif r:
-        l["requests"].remove(r) # refused, or in the host's queue
+    if was == "refused" and yes:
+        raise Bad(409, '{"error": "already_refused"}')
+    if not yes and (was == "taken" or r and r["state"] == "accepted"):
+        raise Bad(409, '{"error": "already_accepted"}')
+    if o.get("taken") and not here:
+        raise Bad(409, '{"error": "other_device"}')
+    if r and not yes:
+        l["said"][rid] = "refused"
+        l["requests"].remove(r)
+    elif r and o.get("taken"):
+        l["said"][rid] = "taken"
+        l["requests"].remove(r)
         for g in l["guests"]:
-            g["added"] += 1 if yes and g["id"] == r["guest"] else 0
+            g["added"] += g["id"] == r["guest"]
+    elif r:
+        r.update(itemId=l["ids"][rid], state="accepted")
     S.push({"type": "invite"})
-    h.ok({"itemId": l["ids"][rid]} if yes else {})
+    if S.sw["invitelost"]:
+        S.sw["invitelost"] -= 1
+        raise Bad(503)
+    h.ok(dict({"state": "accepted"}, **({"itemId": l["ids"][rid]} if here else {})) if yes else {"state": "refused"})
 
 
 @on("/Monarth/Invite/Now", "PUT")

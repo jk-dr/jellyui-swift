@@ -125,11 +125,18 @@ object Invite {
         val picture: String? get() = cover?.takeIf { it.startsWith("/") && !it.startsWith("//") }?.let { Session.server + it }
     }
     @Serializable data class Live(val url: String, val code: String, val codeEnds: String, val ends: String, val rotate: Int, val askGuests: Boolean, val askSongs: Boolean,
-                                  val guests: List<Guest> = emptyList(), val requests: List<Ask> = emptyList(), /** new guests are kept out until then: too many wrong codes */ val paused: String? = null)
+                                  val guests: List<Guest> = emptyList(), val requests: List<Ask> = emptyList(), /** new guests are kept out until then: too many wrong codes */ val paused: String? = null,
+                                  /** the link was made on this device: the songs come here, and to no other of the account's */ val here: Boolean = false, /** the server's clock */ val now: String? = null)
     @Serializable private data class Answer(val live: Live? = null)
     @Serializable private data class Got(val itemId: String? = null)
 
     var live by mutableStateOf<Live?>(null); private set
+    val hosting get() = live?.here == true
+    /** how far the server's clock is ahead of this phone's (ms): the times it gives are counted from its own */
+    private var ahead by mutableLongStateOf(0L)
+    /** a time of the server's, by this phone's clock */
+    fun time(s: String?): Long? = clock(s)?.minus(ahead)
+    private fun clock(s: String?): Long? = s?.let { runCatching { java.time.OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull() }
     /** false: this server has no such thing, or its owner doesn't want it. As last heard from it */
     var can by Pref("inviteCan", false); private set
     private var shown by mutableStateOf(false)
@@ -178,42 +185,56 @@ object Invite {
     /** songs that are to be added, by request, until they are: an answer must not be lost with the connection, nor a song added twice */
     private var owed: Map<String, String> = runCatching { json.decodeFromString<Map<String, String>>(Prefs.string("inviteOwed") ?: "{}") }.getOrDefault(emptyMap())
         set(v) { field = v; Prefs.set("inviteOwed", json.encodeToString(v)) }
-    private var done: Set<String> = Prefs.strings("inviteDone").toSet()
-        set(v) { field = v; Prefs.set("inviteDone", json.encodeToString(v.toList())) }
+    /** requests whose song is in the queue: from then on the server is only told so again, until it has heard it */
+    private var added: Set<String> = Prefs.strings("inviteAdded").toSet()
+        set(v) { field = v; Prefs.set("inviteAdded", json.encodeToString(v.toList())) }
+    /** the invitation those two belong to */
+    private var link: String = Prefs.string("inviteLink") ?: ""
+        set(v) { field = v; Prefs.set("inviteLink", v) }
+    /** goes up with everything that is changed: a look that began before it tells of the time before it */
+    private var turn = 0
     private val busy = mutableSetOf<String>()
     private var adding = false
     private var whose: String? = null
     private const val AGAIN = "That didn't work. Check the connection and try again."
 
-    fun time(s: String?): Long? = s?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() }
     fun show() { failed = null; open = true; nudge() }
     fun nudge() { App.main { look() } }
 
     suspend fun look() {
-        if (whose != Session.userId) { live = null; whose = Session.userId }
+        if (whose != Session.userId) { if (whose != null) { owed = emptyMap(); added = emptySet(); link = "" }; live = null; whose = Session.userId }
         val me = whose ?: run { polling?.cancel(); polling = null; return }
+        val t = turn
         try {
             val d = Api.request("/Monarth/Invite", quiet = true, keep = false)
-            if (me == Session.userId) { take(decode<Answer>(d).live); can = true }
+            if (me == Session.userId && t == turn) { take(decode<Answer>(d).live); can = true }
         } catch (e: CancellationException) { throw e } catch (e: ApiError) { if (e.status == 404) { can = false; take(null) } } catch (_: Exception) {}
     }
 
-    private fun take(l: Live?) {
+    private fun take(new: Live?) {
         val was = live
+        clock(new?.now)?.let { val a = it - System.currentTimeMillis(); if (abs(a - ahead) > 1500) ahead = a }
+        val l = new?.copy(now = null, requests = new.requests.filter { !(it.rid in busy && it.open) }) // (answered here, and the answer is on its way)
         live = l
         if (l == null) {
             polling?.cancel(); polling = null; told = null
-            if (was != null) { done = emptySet(); news = emptyList(); putAway = emptySet(); PlayerModel.doneWaiting() }
-            outside(); return
+            if (was != null) { news = emptyList(); putAway = emptySet(); PlayerModel.doneWaiting() }
+            pay(); outside(); return
         }
+        if (link != l.url) { // another invitation: its requests may be numbered from the start again. What was accepted before still comes
+            link = l.url; added = emptySet(); byThemselves.clear()
+            owed = owed.entries.associate { (k, v) -> (if (k.startsWith("old ")) k else "old ${java.util.UUID.randomUUID()} $k") to v }
+        }
+        if (was?.here == true && !l.here) PlayerModel.doneWaiting()
         // who or what is new since: said, unless the window shows it
         if (was != null) {
             val g = l.guests.lastOrNull { g -> !g.inside && was.guests.none { it.id == g.id } }; val r = l.requests.lastOrNull { r -> r.open && was.requests.none { it.rid == r.rid } }
             (r?.rid ?: g?.id)?.let { newest = it }
         }
         // library songs that need no OK wait in the list until this phone has taken them
-        for (r in l.requests) if (r.state == "accepted" || r.state == null && r.itemId != null) {
-            if (r.rid !in done) { byThemselves[r.rid] = "${r.name} added ${r.title}"; answer(r, true) } else if (r.rid !in owed && r.rid !in busy) taken(r.rid) // (added, and the server hasn't heard)
+        // (so do those accepted on another device, and those whose answer was lost on its way here)
+        if (l.here) for (r in l.requests) if (!r.open && r.rid !in busy && r.rid !in owed) {
+            if (r.rid in added) taken(r.rid) else { byThemselves[r.rid] = "${r.name} added ${r.title}"; answer(r, true) }
         }
         if (polling == null) polling = App.main { while (true) { delay(if (open && !LiveSocket.connected) 5000 else 15000); App.main { look() }.join() } }
         PlayerModel.stayUp(); now(); pay(); outside()
@@ -223,7 +244,7 @@ object Invite {
 
     /** What guests see as playing: its name, artist and cover, nothing else. */
     fun now() {
-        if (live == null) return
+        if (!hosting) return
         val c = PlayerModel.current; val id = c?.id ?: ""
         if (told == id) return
         told = id
@@ -234,12 +255,23 @@ object Invite {
     }
 
     private suspend fun send(path: String, method: String, body: Map<String, Any?>? = null) {
-        failed = null
-        try { take(decode<Answer>(Api.request("/Monarth/Invite$path", method = method, body = body, quiet = true, keep = false)).live) }
-        catch (e: CancellationException) { throw e } catch (_: Exception) { failed = AGAIN; look() }
+        failed = null; turn++
+        try {
+            val d = Api.request("/Monarth/Invite$path", method = method, body = body, quiet = true, keep = false)
+            turn++
+            // (a guest let in or removed: more changes than that guest, the code too)
+            if (path.isEmpty() && method != "DELETE") take(decode<Answer>(d).live) else look()
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { turn++; failed = why(e); look() }
+    }
+    private fun why(e: Exception): String = when ((e as? ApiError)?.message) {
+        "no_address" -> "Connect with the server's public address first. Guests can't reach the one you use at home."
+        "already_refused", "already_accepted" -> "That was already answered on another device."
+        "other_device" -> "This invitation was made on another device."
+        "sign_in" -> "Sign in again first."
+        else -> if ((e as? ApiError)?.status == 429) "Too many tries. Wait a moment, then try again." else AGAIN
     }
     suspend fun start(hours: Int, rotate: Int, askGuests: Boolean, askSongs: Boolean, empty: Boolean = false) {
-        told = null; done = emptySet()
+        told = null
         send("", "POST", mapOf("hours" to hours, "rotate" to rotate, "askGuests" to askGuests, "askSongs" to askSongs))
         if (empty && failed == null) PlayerModel.emptyForGuests()
     }
@@ -248,22 +280,24 @@ object Invite {
     fun guest(g: Guest, yes: Boolean) { App.main { if (g.inside) send("/Guests/${g.id}", "DELETE") else send("/Guests/${g.id}", "POST", mapOf("accept" to yes)) } }
 
     fun answer(r: Ask, yes: Boolean) {
-        if (r.rid in done) return
-        done = done + r.rid; busy += r.rid
-        live = live?.let { l -> l.copy(requests = l.requests.filter { it.rid != r.rid }) }
+        if (r.rid in busy) return
+        busy += r.rid; turn++
+        if (r.open) { failed = null; live = live?.let { l -> l.copy(requests = l.requests.filter { it.rid != r.rid }) } }
         App.main {
             try {
+                // (no item: the link was made on another device, which adds it)
                 val id = decode<Got>(Api.request("/Monarth/Invite/Requests/${r.rid}", method = "POST", body = mapOf("accept" to yes), quiet = true, keep = false)).itemId
-                if (yes && id != null) { owed = owed + (r.rid to id); pay() }
+                if (yes && id != null && r.rid !in added) owed = owed + (r.rid to id)
             } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                if ((e as? ApiError)?.status == 410) failed = "${r.title} can't be found any more." else { done = done - r.rid; failed = AGAIN }
-                look()
-            } finally { busy -= r.rid }
+                if ((e as? ApiError)?.status == 410) failed = "${r.title} can't be found any more." else if (r.open) failed = why(e) // (asked again with the next look)
+            } finally { busy -= r.rid; turn++ }
+            pay()
+            if (r.open) look()
         }
     }
 
-    /** Tells the server that a song is in the queue, so it leaves its list. */
-    private fun taken(rid: String) { App.main { try { Api.request("/Monarth/Invite/Requests/$rid", method = "POST", body = mapOf("accept" to true), quiet = true, keep = false) } catch (e: CancellationException) { throw e } catch (_: Exception) {} } }
+    /** Tells the server that a song is in the queue: only then does it leave its list. */
+    private fun taken(rid: String) { App.main { try { Api.request("/Monarth/Invite/Requests/$rid", method = "POST", body = mapOf("accept" to true, "taken" to true), quiet = true, keep = false) } catch (e: CancellationException) { throw e } catch (_: Exception) {} } }
 
     /** Adds what is owed to the end of the queue, in the order it was asked for. */
     private fun pay() {
@@ -272,11 +306,14 @@ object Invite {
         App.main {
             try {
                 for ((rid, id) in owed) {
-                    try {
-                        val it = Api.item(id)
-                        owed = owed - rid; PlayerModel.addToQueue(listOf(it)); taken(rid)
-                        byThemselves.remove(rid)?.let { s -> if (!open) { news = news + Note(rid, s); newest = rid; outside() } }
-                    } catch (e: ApiError) { if (e.status == 404) owed = owed - rid else break } catch (e: CancellationException) { throw e } catch (_: Exception) { break } // (tried again with the next look)
+                    val it = try { Api.item(id) } catch (e: CancellationException) { throw e } catch (e: Exception) { if ((e as? ApiError)?.status == 404) null else break } // (tried again with the next look)
+                    if (rid !in owed) continue // (another invitation meanwhile: it comes with the next look)
+                    val old = rid.startsWith("old ")
+                    if (!old) added = added + rid
+                    owed = owed - rid
+                    if (it != null) PlayerModel.addToQueue(listOf(it))
+                    if (!old) taken(rid)
+                    byThemselves.remove(rid)?.let { s -> if (it != null && !open) { news = news + Note(rid, s); newest = rid; outside() } }
                 }
             } finally { adding = false }
         }
@@ -309,7 +346,7 @@ fun InviteSheet() {
     var hours by remember { mutableStateOf(4) }; var rotate by remember { mutableStateOf(20) }
     var guests by remember { mutableStateOf(true) }; var songs by remember { mutableStateOf(true) }
     var empty by remember { mutableStateOf(Prefs.bool("inviteEmpty", true)) }
-    var busy by remember { mutableStateOf(false) }; var removed by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
     ModalBottomSheet({ Invite.open = false }, sheetState = state, containerColor = hex(0x121214), shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
         Column(Modifier.fillMaxHeight(0.92f)) {
             Row(Modifier.fillMaxWidth().padding(start = 36.dp, end = 36.dp, bottom = 14.dp)) {
@@ -339,7 +376,8 @@ fun InviteSheet() {
                 } else {
                     Going(l)
                     val at = l.guests.filter { !it.inside }; val inside = l.guests.filter { it.inside }; val asks = l.requests.filter { it.open }
-                    if (at.isNotEmpty()) SGroup("Wants to join") { for (g in at) row { Person(g) {} } }
+                    if (!l.here) Txt("Made on another device: songs go to the queue there. You can still answer here.", q(14, DimText), Modifier.padding(start = 16.dp, end = 16.dp, bottom = 20.dp))
+                    if (at.isNotEmpty()) SGroup("Wants to join", if (at.any { !it.account }) "Without an account, a guest can type any name." else null) { for (g in at) row { Person(g) } }
                     if (asks.isNotEmpty()) SGroup("Requests") {
                         for (r in asks) row {
                             Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
@@ -352,14 +390,11 @@ fun InviteSheet() {
                             }
                         }
                     }
-                    if (inside.isNotEmpty()) SGroup(if (inside.size == 1) "1 guest" else "${inside.size} guests") { for (g in inside) row { Person(g) { removed = true } } }
+                    if (inside.isNotEmpty()) SGroup(if (inside.size == 1) "1 guest" else "${inside.size} guests", "Removing a guest makes a new code and drops the songs they are still waiting for.") { for (g in inside) row { Person(g) } }
                     SGroup(note = "Changing the time makes a new code. Guests who are in stay in.") {
                         row { StepperRow("New code every", l.rotate.toDouble(), 5.0..30.0, 5.0, every) { Invite.change("rotate", it.toInt()) } }
                         row { ToggleRow("Approve guests", l.askGuests) { Invite.change("askGuests", it) } }
                         row { ToggleRow("Approve songs", l.askSongs) { Invite.change("askSongs", it) } }
-                    }
-                    if (removed) SGroup(note = "Someone you removed can still ask to come back with the old link. A new one keeps them out; every guest needs it again.") {
-                        row { ActRow("Make a new link", disabled = busy) { scope.launch { busy = true; Invite.start(hours, l.rotate, l.askGuests, l.askSongs); busy = false; removed = false } } }
                     }
                     var stopping by remember { mutableStateOf(false) }
                     Big("Stop inviting", Danger) { stopping = true }
@@ -393,11 +428,11 @@ private fun Going(l: Invite.Live) = Column(Modifier.fillMaxWidth().padding(botto
 }
 
 @Composable
-private fun Person(g: Invite.Guest, removed: () -> Unit) = Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 4.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-    Column(Modifier.weight(1f)) { Txt(g.name, q(16, hex(0xECECEC)), lines = 1); if (g.account) Txt("Signed in", q(13, DimText)) }
+private fun Person(g: Invite.Guest) = Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 4.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+    Column(Modifier.weight(1f)) { Txt(g.name, q(16, hex(0xECECEC)), lines = 1); Txt(if (g.account) "Signed in" else "No account", q(13, if (g.account) Pink else DimText)) }
     if (g.inside) {
         if (g.added > 0) Txt(if (g.added == 1) "1 song" else "${g.added} songs", q(14, DimText))
-        Box(Modifier.tap(label = "Remove ${g.name}") { Invite.guest(g, false); removed() }.heightIn(min = 44.dp), Alignment.Center) { Txt("Remove", q(15, Danger)) }
+        Box(Modifier.tap(label = "Remove ${g.name}") { Invite.guest(g, false) }.heightIn(min = 44.dp), Alignment.Center) { Txt("Remove", q(15, Danger)) }
     } else YesNo("Let ${g.name} in") { Invite.guest(g, it) }
 }
 
