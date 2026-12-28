@@ -1057,6 +1057,8 @@ final class PlayerModel {
     /// the mix is set to begin, or has silently
     func mixBegins(_ clip: String) -> Bool { mix.map { $0.armed && $0.join.key == clip } ?? false }
     func within(_ s: Double) -> Double { spot(s) }
+    /// the mix that waits here is offered to the others, as soon as it can be
+    func offerMix() { if let m = mix, let a = current, a.id == m.a, next?.id == m.b.id { Together.shared.ready(a, m.b, m.join.key) } }
     /// (the server has another clip for these songs by now)
     func forgetMix(_ all: Bool) { if all { found = [] } }
     /// a stream was sent to a place: where it lands is up to a second off what it says, so its saved copy takes over as soon as it is in

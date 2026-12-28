@@ -155,7 +155,7 @@ enum Tour {
                 case "full": player.showFull = true
                 case "nofull": player.showFull = false
                 case "eq": SongEq.shared.song = player.current
-                case "dj": Settings.shared.crossfade.toggle()
+                case "dj": if Together.shared.on { Together.shared.switchMixing() } else { Settings.shared.crossfade.toggle() }
                 case "invite": Invite.shared.show()
                 case "party": Task { await Invite.shared.start(hours: 4, rotate: 20, approval: "none", playback: "control", empty: true) }
                 case "partyq": Task { await Invite.shared.start(hours: 4, rotate: 20, approval: "none", playback: "control") }

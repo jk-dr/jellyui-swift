@@ -1148,12 +1148,12 @@ struct NowPlaying: View {
 
     /// a turntable: filled while songs are mixed into one another (the Crossfade setting)
     private var djButton: some View {
-        let ink = look.ink, along = Together.shared.on && !Together.shared.mixes, on = along ? Together.shared.line?.mix?.on == true : settings.crossfade
+        let ink = look.ink, along = Together.shared.on && !Together.shared.mayMix, on = Together.shared.on ? Together.shared.mixing : settings.crossfade
         return Button {
             // (a mix that is heard plays on: it can be switched once it is over)
             // (listening together: the host's button counts, and a mix is played only if every device has it)
             if pm.inMix || along { UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.6); return }
-            press { settings.crossfade.toggle() }
+            press { if Together.shared.on { Together.shared.switchMixing() } else { settings.crossfade.toggle() } }
         } label: {
             DeckIcon(on: on, mixing: pm.mixing, spins: pm.isPlaying, color: ink.color(along ? 0.35 : 1)).frame(width: 46, height: 46)
         }.buttonStyle(PressStyle()).accessibilityLabel("Mixing").accessibilityValue(on ? "On" : "Off")
@@ -1552,17 +1552,25 @@ struct PlayBar: View {
                 bar
                     // while two songs run into one another: its name over the bar
                     .overlay(alignment: .top) {
+                        // (alone each is in the middle; the second one fades in as the first moves aside for it)
+                        let shares = Together.shared.sharing
                         HStack(spacing: 6) {
-                            Sym("mix", 14)
-                            Text("Mixing").font(.q(13)).tracking(1.6).padding(.trailing, -1.6).heavy(0.9)
-                        }.foregroundStyle(ink.color()).shimmer(pm.mixing)
-                            .padding(.horizontal, 12).padding(.vertical, 5).background(ink.color(0.16), in: Capsule())
-                            .opacity(pm.mixing ? 1 : 0).animation(.easeInOut(duration: pm.mixing ? 0.2 : 0.5), value: pm.mixing)
-                            .offset(y: -25).allowsHitTesting(false).accessibilityHidden(!pm.mixing)
+                            if shares { label("person.2", "Sharing").transition(.opacity.combined(with: .scale(scale: 0.85))) }
+                            if pm.mixing { label("mix", "Mixing", lit: true).transition(.opacity.combined(with: .scale(scale: 0.85))) }
+                        }.fixedSize()
+                            .animation(.smooth(duration: 0.4), value: pm.mixing).animation(.smooth(duration: 0.4), value: shares)
+                            .offset(y: -25).allowsHitTesting(false)
                     }
                 HStack { now; Spacer(minLength: 0); total }.padding(.horizontal, 6)
             }
         }
+    }
+
+    private func label(_ icon: String, _ text: String, lit: Bool = false) -> some View {
+        HStack(spacing: 6) {
+            Sym(icon, 14)
+            Text(text).font(.q(13)).tracking(1.6).padding(.trailing, -1.6).heavy(0.9)
+        }.foregroundStyle(ink.color()).shimmer(lit).padding(.horizontal, 12).padding(.vertical, 5).background(ink.color(0.16), in: Capsule())
     }
 
     /// where on a bar this wide the songs run into one another: at least wide enough to be seen, and a mix that is ending ends where it does
