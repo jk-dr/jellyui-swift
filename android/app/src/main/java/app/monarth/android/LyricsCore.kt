@@ -411,8 +411,8 @@ object LiveSocket {
         val u = (Session.server + "/Monarth/Live").toHttpUrlOrNull()?.newBuilder()?.addQueryParameter("api_key", token)?.addQueryParameter("deviceId", Session.deviceId)?.build() ?: return
         task = client.newWebSocket(Request.Builder().url(u).header("Authorization", Session.authHeader()).build(), object : WebSocketListener() {
             private fun main(w: WebSocket, f: () -> Unit) { App.main { if (task === w) f() } }
-            override fun onMessage(webSocket: WebSocket, text: String) = main(webSocket) { handle(text) }
-            override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) = main(webSocket) { handle(bytes.utf8()) }
+            override fun onMessage(webSocket: WebSocket, text: String) { val got = ServerClock.host(); main(webSocket) { handle(text, got) } } // (the clock's answers are timed here, before anything else waits its turn)
+            override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) = onMessage(webSocket, bytes.utf8())
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) = main(webSocket) { ended(code) }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { val code = response?.code; main(webSocket) { ended(code) } }
         })
@@ -430,13 +430,18 @@ object LiveSocket {
     }
 
     @Serializable private data class Msg(val type: String? = null, val id: String? = null, val messageType: String? = null, val hasLyrics: Boolean? = null, val command: Invite.Command? = null)
-    private fun handle(text: String) {
+    @Serializable private data class Time(val type: String? = null, val c: Double = 0.0, @kotlinx.serialization.SerialName("in") val came: Double = 0.0, @kotlinx.serialization.SerialName("out") val left: Double = 0.0)
+    /** asks the server's clock; the answer goes to ServerClock */
+    fun askTime() { task?.send("{\"type\":\"time\",\"c\":${ServerClock.host()}}") }
+    private fun handle(text: String, got: Double) {
+        if ("\"time\"" in text) runCatching { decode<Time>(text.toByteArray()) }.getOrNull()?.takeIf { it.type == "time" }?.let { ServerClock.take(it.c, it.came, it.left, got); return }
         val m = runCatching { decode<Msg>(text.toByteArray()) }.getOrNull() ?: return
         // Jellyfin answers a WebSocket on any path with its own socket (it starts with ForceKeepAlive): this server has no Monarth
         // live connection yet, so it is left alone until the app is next opened
         if (m.messageType != null && !connected) { DebugLog.log("live", "the server's own socket, not monarth's: off"); close(); off = true; return }
-        if (m.type == "hello") { connected = true; backoff = 2; DebugLog.log("live", "connected"); DebugLog.flush(); PlayerModel.recheckNoLyrics(); return }
+        if (m.type == "hello") { connected = true; backoff = 2; ServerClock.again(); App.main { Together.look() }; DebugLog.log("live", "connected"); DebugLog.flush(); PlayerModel.recheckNoLyrics(); return }
         DebugLog.log("live", "${m.type ?: "?"} ${m.id ?: ""}") // Monarth's own: from here the polling is only a fallback
+        if (connected && m.type == "together") { Together.told(text); return }
         if (connected && m.type == "invite") { m.command?.let { Invite.obey(it) }; Invite.nudge(); return } // (a guest's press is done straight from here)
         val id = Scores.norm(m.id ?: return)
         if (!connected) return

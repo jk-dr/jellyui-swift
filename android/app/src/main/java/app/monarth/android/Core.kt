@@ -82,6 +82,8 @@ data class Item(
     val cover: String? = null,
     /** the app's own, in the queue only: which guest's request it came from (see Invite.tag) */
     val guest: String? = null,
+    /** the app's own, in the queue only: its key while devices listen together */
+    val tk: String? = null,
     val name: String? = null, val type: String? = null, val mediaType: String? = null, val collectionType: String? = null,
     val productionYear: Int? = null, val runTimeTicks: Long? = null, val overview: String? = null, val genres: List<String>? = null,
     val communityRating: Double? = null, val officialRating: String? = null, val imageTags: Map<String, String>? = null,
@@ -203,7 +205,7 @@ object Api {
         if (method == "GET" && keep && code in 200..299 && data.size < 4_000_000) Disk.write(Disk.answers, u.toString(), data)
         if (code == 401 && !quiet) withContext(Dispatchers.Main) { Session.signOut() }
         // Monarth's own admin addresses say what was wrong
-        if (code !in 200..299) throw ApiError(code, (if (path.startsWith("/JellyUI/Admin/") || path.startsWith("/Monarth/Invite")) runCatching { parseJson(data)["error"].str }.getOrNull() else null) ?: "Server error ($code)")
+        if (code !in 200..299) throw ApiError(code, (if (path.startsWith("/JellyUI/Admin/") || path.startsWith("/Monarth/Invite") || path.startsWith("/Monarth/Together")) runCatching { parseJson(data)["error"].str }.getOrNull() else null) ?: "Server error ($code)")
         data
     }
 

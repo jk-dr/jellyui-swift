@@ -842,8 +842,8 @@ private fun Controls(st: FullState, it: Item?, noLyrics: Boolean, full: Boolean,
         val lyrics = @Composable { Box(Modifier.graphicsLayer { alpha = if (noLyrics) 0.3f else 1f }.tap(!noLyrics && !full, label = "Lyrics") { if (queued) { st.setQueue(0f, false); if (!showLyrics) st.toggleLyrics() } else st.toggleLyrics() }.size(46.dp), Alignment.Center) { Glyph(24.dp, if (showLyrics && !noLyrics && !queued) bubbleOn else bubble, color = ink) } }
         // songs mixed into one another, or not (the Crossfade setting): filled while they are
         val dj = @Composable {
-            val on = Settings.crossfade
-            Box(Modifier.tap(!full, label = if (on) "Mixing on" else "Mixing off") { if (!PlayerModel.inMix) { Settings.crossfade = !Settings.crossfade; PlayerModel.needPrep() } }.size(46.dp), Alignment.Center) {
+            val along = Together.on; val on = Settings.crossfade && !along // (devices that listen together don't mix)
+            Box(Modifier.graphicsLayer { alpha = if (along) 0.3f else 1f }.tap(!full && !along, label = if (on) "Mixing on" else "Mixing off") { if (!PlayerModel.inMix) { Settings.crossfade = !Settings.crossfade; PlayerModel.needPrep() } }.size(46.dp), Alignment.Center) {
                 if (on) DeckOn { st.look.ink.color() } else Glyph(24.dp, record) { st.look.ink.color() }
             }
         }
@@ -852,6 +852,7 @@ private fun Controls(st: FullState, it: Item?, noLyrics: Boolean, full: Boolean,
             val open by remember { derivedStateOf { st.qp > 0.5f } }
             Fs("queueAdd", if (open) "Close queue" else "Open queue", ink, !full) { if (st.qp > 0.5f) st.setQueue(0f, false) else st.openQueue() }
         }
+        val dim = Modifier.graphicsLayer { alpha = if (Together.locked) 0.35f else 1f }
         val prev = @Composable { Fs("skipPrev", "Previous", ink, !full) { PlayerModel.previous() } }
         val next = @Composable { Fs("skipNext", "Next", ink, !full) { PlayerModel.nextSong() } }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = (18 + foot).dp), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
@@ -861,9 +862,9 @@ private fun Controls(st: FullState, it: Item?, noLyrics: Boolean, full: Boolean,
             } else {
                 Box(Modifier.fillMaxWidth(), Alignment.Center) {
                     // the three below stand a little further apart
-                    Row(Modifier.width(228.dp)) { Cell { prev() }; Cell { play(54.dp) }; Cell { next() } }
+                    Row(dim.width(228.dp)) { Cell { prev() }; Cell { play(54.dp) }; Cell { next() } }
                     // shuffle at the screen's left edge, repeat (off / all / one) at its right
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) { shuffle(); Spacer(Modifier.weight(1f)); repeat() }
+                    Row(dim.fillMaxWidth().padding(horizontal = 14.dp)) { shuffle(); Spacer(Modifier.weight(1f)); repeat() }
                 }
                 // (the first not on a server that doesn't mix)
                 Row(horizontalArrangement = Arrangement.spacedBy(if (Mixes.supported) 6.dp else 20.dp)) { if (Mixes.supported) Cell { dj() }; Cell { lyrics() }; Cell { queue() }; Cell { ShareButton(ink, !full) } }
@@ -934,7 +935,9 @@ private fun ShareButton(ink: () -> Color, on: Boolean) {
             else MenuItem("Looking for Chromecast…", Ic.tv, enabled = false) {}
             MenuItem("Speakers and headphones", Ic.speakers) { open = false; runCatching { SystemOutputSwitcherDialogController.showDialog(view.context) } }
             val n = Invite.waiting
-            if (Invite.can) MenuItem(if (Invite.live == null) "Create Invitation" else if (n == 0) "Invitation" else "Invitation ($n waiting)", Ic.people) { open = false; Invite.show() }
+            if (Together.on) MenuItem(if (Together.guest) "Leave ${Together.room?.name ?: "Invitation"}" else "Stop Listening Together", Ic.signOut) { open = false; Together.leave() }
+            else if (!Invite.hosting && !away) MenuItem("Join Invitation", Ic.people) { open = false; Together.open = true }
+            if (Invite.can && !Together.guest) MenuItem(if (Invite.live == null) "Create Invitation" else if (n == 0) "Invitation" else "Invitation ($n waiting)", Ic.people) { open = false; Invite.show() }
         }
     }
 }

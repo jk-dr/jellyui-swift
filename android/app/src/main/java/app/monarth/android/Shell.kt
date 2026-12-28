@@ -172,6 +172,7 @@ fun RootView() {
         Over(Nav.play) { r -> key(r.id) { VideoScreen(r) } }
         SongEq.song?.let { SongEqSheet(it) }
         if (Invite.open) InviteSheet()
+        if (Together.open) JoinSheet()
         Editor.target?.let { EditScreen(it) }
         PlaylistEditor.target?.let { key(it) { PlaylistSheet(it) } }
         ToastLayer()

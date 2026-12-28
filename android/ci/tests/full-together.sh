@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Listening together: joining with the host and the code, keeping to the server's moment, what others press, and what a guest may not.
+. "$(dirname "$0")/../lib.sh"
+. "$(dirname "$0")/../player.sh"
+. "$(dirname "$0")/../full.sh"
+. "$(dirname "$0")/../screen.sh"
+room() { curl -fsS -X POST -d "$1" "$SERVER/__room" >/dev/null; }
+said() { adb logcat -d | grep "\[together\]" || true; }
+asked() { curl -fsS -G --data-urlencode "path=/Together/$1" "$SERVER/__log" | python3 -c 'import json, sys; print(" ".join(str((e["body"] or {}).get(sys.argv[1], "")) for e in json.load(sys.stdin)))' "$2"; }
+song() { for _ in $(seq 15); do adb shell dumpsys media_session | grep -q "description=$1" && return 0; sleep 1; done; return 1; }
+fresh
+server_set '{"invite":true}'
+full 5 4 9 3
+room '{"start":[8,3,10],"may":"control"}'
+tap $SHARE; sleep 2; shot menu
+tap_text "Join Invitation"; sleep 3; shot join
+tap_like "Code"; sleep 2; adb shell input text zzzzzz; sleep 3; shot wrong
+[ -n "$(at_text "Wrong code or wrong host.")" ] || fail "a wrong code is not said"
+adb shell input text 8hfvcg; sleep 6; shot joined
+said | grep -q "in, as a guest, 3 songs" || fail "the code does not join"
+song "Late Words" || fail "the host's song does not play"
+# it finds its moment
+for _ in $(seq 25); do ! said | grep -q "off -\?[0-9]\{1,2\} ms" || break; sleep 1; done
+said | tail -20
+said | grep -q "off -\?[0-9]\{1,2\} ms" || fail "never within a tenth of a second of the host"
+# what others press
+room '{"do":"pause"}'; sleep 3; shot paused
+adb shell dumpsys media_session | grep -q "state=PAUSED" || fail "the host's pause does not pause here"
+room '{"do":"play"}'; sleep 3
+room '{"do":"next"}'; song "Two Voices" || fail "the host's skip is not followed"
+# what is pressed here goes to the server, and comes back
+key MEDIA_NEXT; song "Quiet Ending" || fail "a skip here does nothing"
+asked Do do | grep -q next || fail "the server was not asked to skip"
+# nothing allowed: the buttons are dim, and nothing happens
+room '{"end":true}'; sleep 3; shot ended
+said | grep -q "out" || fail "the end was not noticed"
+room '{"start":[8,3,10],"may":"none"}'
+adb shell am start -a android.intent.action.VIEW -d "'monarth://join?secret=s3cret'" >/dev/null; sleep 5; shot link
+tap_text "Join"; sleep 6
+key MEDIA_NEXT; sleep 1; shot locked
+sleep 2; song "Late Words" || fail "a guest without permission skipped"
+assert_no_crash

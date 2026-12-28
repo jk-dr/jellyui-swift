@@ -100,7 +100,11 @@ class PlayerFace : SimpleBasePlayer(Looper.getMainLooper()) {
     }
 
     private fun done(): ListenableFuture<*> = Futures.immediateVoidFuture()
-    override fun handleSetPlayWhenReady(on: Boolean): ListenableFuture<*> { if (on) PlayerModel.play() else PlayerModel.pause(); return done() }
+    override fun handleSetPlayWhenReady(on: Boolean): ListenableFuture<*> {
+        // (listening together: for everybody, as with the button)
+        if (Together.on && PlayerModel.isPlaying != on && Together.toggle()) return done()
+        if (on) PlayerModel.play() else PlayerModel.pause(); return done()
+    }
     override fun handlePrepare(): ListenableFuture<*> = done()
     override fun handleSetDeviceVolume(v: Int, flags: Int): ListenableFuture<*> { Television.volume = v; return done() }
     override fun handleIncreaseDeviceVolume(flags: Int): ListenableFuture<*> { Television.volume += 1; return done() }

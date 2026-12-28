@@ -58,7 +58,7 @@ import kotlin.math.abs
 @OptIn(UnstableApi::class)
 object PlayerModel {
     private var queueS by mutableStateOf<List<Item>>(emptyList())
-    var queue: List<Item> get() = queueS; set(v) { queueS = v; needPrep(); queueRev++; saveSoon() }
+    var queue: List<Item> get() = queueS; set(v) { queueS = v; needPrep(); queueRev++; saveSoon(); Together.changed() }
     var index by mutableIntStateOf(0)
     private var sounds by mutableStateOf(false)
     var isPlaying: Boolean
@@ -325,6 +325,7 @@ object PlayerModel {
 
     fun play(songs: List<Item>, at: Int = 0, more: QueueMore? = null, shuffle: Boolean = false) {
         if (songs.isEmpty()) return
+        if (Together.on) { if (shuffle) flashShuffle(); Together.replace(songs, at.coerceIn(0, songs.size - 1), more); return }
         report("Stopped")
         resetQueueState()
         smoothChange = false
@@ -377,11 +378,11 @@ object PlayerModel {
     /** Shuffle the songs still to come (the one playing and those already played stay where they are). */
     fun shuffleUpcoming() { if (index + 1 < queue.size) queue = queue.take(index + 1) + queue.drop(index + 1).shuffled() }
 
-    fun cycleRepeat() { repeatMode = when (repeatMode) { "off" -> "all"; "all" -> "one"; else -> "off" } }
+    fun cycleRepeat() { if (Together.press("repeat", mapOf("repeat" to when (repeatMode) { "off" -> "all"; "all" -> "one"; else -> "none" }))) return; repeatMode = when (repeatMode) { "off" -> "all"; "all" -> "one"; else -> "off" } }
 
     private fun topUp() {
         val m = more ?: return
-        if (fetchingMore) return
+        if (fetchingMore || !Together.fills) return
         fetchingMore = true
         val gen = queueGeneration
         App.main {
@@ -397,6 +398,7 @@ object PlayerModel {
 
     fun jump(to: Int, auto: Boolean = false) {
         if (to !in queue.indices || !Net.playable(queue[to])) return
+        if (!auto && Together.jump(to)) return
         smoothChange = auto
         report("Stopped", ended = auto)
         index = to
@@ -405,14 +407,16 @@ object PlayerModel {
 
     /** Plays a song now, put in right after the playing one; the songs queued behind it stay. */
     fun playNow(it: Item) {
+        if (Together.guest) { Together.add(it, if (Together.may) "now" else "last"); return }
         if (queue.isEmpty() || current == null) { play(listOf(it)); return }
         queue = queue.take(index + 1) + it + queue.drop(index + 1)
         jump(index + 1)
     }
 
-    fun addToQueue(songs: List<Item>) { if (queue.isEmpty()) play(songs) else if (songs.isNotEmpty()) { queue = queue + songs; if (awaiting) nextSong() } }
+    fun addToQueue(songs: List<Item>) { if (Together.guest) for (s in songs) Together.add(s, "last") else if (queue.isEmpty()) play(songs) else if (songs.isNotEmpty()) { queue = queue + songs; if (awaiting) nextSong() } }
 
     fun playNext(song: Item) {
+        if (Together.guest) { Together.add(song, "next"); return }
         if (queue.isEmpty()) { play(listOf(song)); return }
         val i = nextSpot
         queue = queue.take(i) + song + queue.drop(i)
@@ -506,6 +510,7 @@ object PlayerModel {
     }
 
     fun nextSong(auto: Boolean = false) {
+        if (!auto && Together.press("next")) return
         // (the finished song is loaded again)
         if (auto && repeatMode == "one") { report("Stopped", ended = true); load(); return }
         // the next song that can play (offline, songs not saved on the phone are skipped)
@@ -514,12 +519,14 @@ object PlayerModel {
         if (fetchingMore) { pendingEnd = auto; awake(30_000); return }
         val first = if (repeatMode == "all") playableIndex(0, 1) else null
         if (first != null) jump(first, auto)
+        else if (Together.on) seeks++ // (the server says what comes after the last song)
         else if (Invite.hosting) waitForSongs()
         else if (auto) { report("Stopped", ended = true); load(autoplay = false); parked = true; atEnd = true; seeks++ } // back at its start, stopped
         else stop()
     }
 
     fun previous() {
+        if (Together.press("previous")) return
         if (now <= 3 && index > 0) playableIndex(index - 1, -1)?.let { jump(it); return }
         // back to the start of this song, playing (also from a pause)
         seek(0.0)
@@ -527,6 +534,7 @@ object PlayerModel {
     }
 
     fun toggle() {
+        if (Together.toggle()) return
         // a song still being fetched, or waiting out a dropped connection, shows Pause though the player itself is stopped: the tap pauses it
         val p = made
         val on = if (warming || holding || stalled || pendingStart != null) wantsPlay else p != null && p.playWhenReady && !broke && !interrupted && p.playbackState != Player.STATE_IDLE
@@ -535,6 +543,7 @@ object PlayerModel {
 
     fun play() {
         if (current == null) return
+        if (Together.goOn()) return
         awaiting = false
         wantsPlay = true
         gaveUp = 0
@@ -554,6 +563,7 @@ object PlayerModel {
     private fun sound() { if (onTv && exo.playbackState == Player.STATE_IDLE) exo.prepare(); if (interrupted) { quietly { exo.pause() }; interrupted = false }; exo.play() }
 
     fun pause() {
+        Together.stopHere() // (a film, headphones coming out: the others play on)
         wantsPlay = false
         if (warming || pendingStart != null) loading = false
         endHold()
@@ -568,6 +578,10 @@ object PlayerModel {
     }
 
     fun seek(to: Double) {
+        if (Together.press("seek", mapOf("position" to (maxOf(0.0, to) * 1000).toLong()))) {
+            if (Together.holding) { seekToken++; seekTarget = maxOf(0.0, to); position = maxOf(0.0, to); seekStarts++; seeks++ }
+            return
+        }
         atEnd = false; awaiting = false
         val s = maxOf(0.0, to)
         sampleHeard()
@@ -688,6 +702,7 @@ object PlayerModel {
     }
 
     fun stop() {
+        if (Together.on) Together.leave()
         report("Stopped")
         awaiting = false; atEnd = false
         resetQueueState()
@@ -794,12 +809,90 @@ object PlayerModel {
         val first = !opened
         opened = true; loading = false
         exo.duration.let { if (it != C.TIME_UNSET && it > 0 && cutKey == null) cur?.let { c -> if (c.shown) duration = length(c.place(it / 1000.0), c.it) } }
+        if (lining) return // (started at its moment, see start)
         val s = pendingStart ?: seekTarget
         if (s == null) { if (first) tell(); return }
         if (pendingStart != null) { pendingStart = null; seekToken++ }
         seekTarget = s
         if (landed(s)) arrived() else waitForPlace(s, seekToken)
     }
+
+    // MARK: at the same moment as other devices (Together)
+
+    val onTelevision: Boolean get() = onTv
+    val speed: Float get() = made?.playbackParameters?.speed ?: 1f
+    /** Where the song that sounds really is; null: it doesn't play, or is on its way to another place. */
+    val exact: Double? get() = if (opened && !broke && !lining && !onTv && seekTarget == null && pendingStart == null && cur?.join == null && made?.isPlaying == true) exoNow else null
+    private var startToken = 0
+    /** being made ready for its moment: the player's "ready" is no reason to play */
+    private var lining = false
+    val canStart: Boolean get() = !warming && !holding && !onTv && opened && !broke && cur != null && cur?.join == null && made?.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+    fun cancelStart() { startToken++; if (lining) { lining = false; seekTarget = null } }
+
+    /** Starts the song so that it is where `place` says at every moment (`place`: a moment of this phone's clock in ms to a place in s), at
+     *  `from` at the earliest. `lead`: how long this phone takes to sound, in ms. False: it couldn't, or something else was asked meanwhile. */
+    suspend fun start(from: Double, lead: Double, place: (Double) -> Double): Boolean {
+        val t = cur ?: return false
+        // a stream lands a little off its place: from the saved copy, as soon as there is one
+        val saved = if (onFile) null else SongCache.cached(t.it.id)
+        if (saved != null) { load(autoplay = false, at = maxOf(0.0, place(maxOf(from, ServerClock.host())))); return false }
+        val p = exo; val tok = ++startToken
+        fun same() = startToken == tok && cur === t && !broke
+        if (!p.isCurrentMediaItemSeekable && place(maxOf(from, ServerClock.host())) > 0.5) { realign = t.it.id; return false } // (it can only be read from its start: once it is saved)
+        lining = true
+        wantsPlay = true; gaveUp = 0L; awaiting = false; atEnd = false
+        PlaybackService.start()
+        quietly { p.pause(); if (p.playbackParameters.speed != 1f) p.setPlaybackSpeed(1f) }
+        var ahead = 400.0
+        repeat(5) {
+            val asked = ServerClock.host()
+            val at = maxOf(from, asked + ahead); val s = maxOf(0.0, place(at))
+            pendingStart = null; seekToken++; seekTarget = s; position = s; seeks++
+            clock.reset()
+            p.seekTo(Math.round(s * 1000))
+            while (p.playbackState != Player.STATE_READY) { if (ServerClock.host() - asked > 15_000) { if (same()) cancelStart(); return false }; delay(10); if (!same()) return false }
+            val wait = at - lead - ServerClock.host()
+            if (wait > 0) {
+                delay(wait.toLong())
+                if (!same()) return false
+                lining = false; seekTarget = null; loading = false
+                clock.reset(); sound(); seeks++; tell()
+                return true
+            }
+            ahead = (ServerClock.host() - asked) * 1.4 + lead + 100 // (the making ready took longer than thought)
+        }
+        if (same()) cancelStart()
+        return false
+    }
+    /** The queue as the server has it. `at`: where the song that plays is in it now. */
+    fun follow(q: List<Item>, at: Int?) {
+        if (q.isEmpty()) { queueGeneration++; report("Stopped"); empty(); isPlaying = false }
+        fetchingMore = false; pendingEnd = null; atEnd = false; awaiting = false
+        queue = q
+        index = at ?: minOf(index, maxOf(0, q.size - 1))
+        if (more != null && q.size - index <= 5) topUp()
+    }
+    /** Another song, made ready at a place but not started. */
+    fun go(to: Int, at: Double) {
+        val s = queue.getOrNull(to) ?: return
+        cancelStart()
+        smoothChange = false
+        report("Stopped")
+        index = to
+        if (s.id != "none" && Net.playable(s)) { load(autoplay = false, at = maxOf(0.0, at)); return }
+        // (a song this account may not hear, or offline: silent until the next one)
+        empty()
+        duration = s.seconds; position = at; pendingStart = null; seekTarget = null; seekToken++; isPlaying = false; loading = false
+        tell()
+    }
+    /** Still, at a place. */
+    fun rest(at: Double) {
+        if (made?.playWhenReady == true || wantsPlay) { cancelStart(); pause() }
+        if (canStart && seekTarget == null && abs(now - at) > 0.05) { position = at; land(at); seeks++ }
+    }
+    fun followRepeat(r: String) { val m = if (r == "none") "off" else r; if (repeatMode != m) repeatMode = m }
+    /** a little faster or slower for a moment, too little to be heard */
+    fun nudge(rate: Float) { made?.let { if (!onTv && it.playbackParameters.speed != rate) it.setPlaybackSpeed(rate) } }
 
     // MARK: a song that stops with an error
 
@@ -1079,7 +1172,7 @@ object PlayerModel {
         val c = cur
         if (c != null && !c.shown) return // one is under way: it plays on
         val a = current; val b = next
-        val pair = if (Settings.crossfade && Mixes.supported && repeatMode != "one" && a != null && b != null && a.id != b.id && c != null && !broke && !onTv && !isOnline(a) && !isOnline(b) && !albumOrder(a, b)) "${a.id}|${b.id}" else null
+        val pair = if (Settings.crossfade && !Together.on && Mixes.supported && repeatMode != "one" && a != null && b != null && a.id != b.id && c != null && !broke && !onTv && !isOnline(a) && !isOnline(b) && !albumOrder(a, b)) "${a.id}|${b.id}" else null
         if (pair == null) mixMark = null
         if (pair == mixPair) return
         val mark = mixMark
@@ -1515,7 +1608,7 @@ object PlayerModel {
     fun applyFresh(fresh: List<Item>, newPicture: Boolean = false) {
         val by = fresh.associateBy { it.id }
         // a Discover song keeps the cover it was chosen by (the filed copy's picture can be the video's still)
-        fun keep(f: Item, old: Item) = f.copy(cover = if (f.cover == null && !newPicture) old.cover else f.cover, guest = old.guest)
+        fun keep(f: Item, old: Item) = f.copy(cover = if (f.cover == null && !newPicture) old.cover else f.cover, guest = old.guest, tk = old.tk)
         val q = queue.map { old -> by[old.id]?.let { keep(it, old) } ?: old }
         if (q != queue) queue = q
         val here = q.associateBy { it.id }
