@@ -1105,6 +1105,8 @@ private struct PasswordSheet: View {
         var picture: URL? { cover.flatMap { $0.hasPrefix("/") && !$0.hasPrefix("//") ? Api.url($0) : nil } }
     }
     struct Live: Decodable, Equatable {
+        /// its own name, the same however often the code changes; an older server has none
+        var id: String?
         var url: String; var code: String; var codeEnds: String; var ends: String; var rotate: Int; var askGuests: Bool; var askSongs: Bool
         var guests: [Guest]; var requests: [Ask]
         /// new guests are kept out until then: too many wrong codes
@@ -1402,7 +1404,7 @@ private struct PasswordSheet: View {
     private func send(_ path: String, _ method: String, _ body: [String: Any]? = nil) async -> Bool {
         failed = nil; turn += 1
         do {
-            let d = try await Api.request("/Monarth/Invite" + path, method: method, body: body, quiet: true)
+            let d = try await Api.request("/Monarth/Invite" + path, query: ["id": path.isEmpty && method == "POST" ? nil : live?.id], method: method, body: body, quiet: true)
             turn += 1
             // (a guest let in or removed: more changes than that guest, the code too)
             if path.isEmpty, method != "DELETE" { take(try JSONDecoder().decode(Answer.self, from: d).live) } else { await look() }
@@ -1414,6 +1416,7 @@ private struct PasswordSheet: View {
         switch e?.message {
         case "no_address": return "Connect with the server's public address first. Guests can't reach the one you use at home."
         case "already_refused", "already_accepted": return "That was already answered on another device."
+        case "changed": return "That invitation has ended."
         case "other_device": return "Your other device already has an invitation."
         case "sign_in": return "Sign in again first."
         default: return e?.status == 429 ? "Too many tries. Wait a moment, then try again." : "That didn't work. Check the connection and try again."
@@ -1706,7 +1709,7 @@ final class Together {
         } catch { if let s = (error as? ApiError)?.status, s == 404 || s == 410 { await look() } }
     }
 
-    struct Told: Decodable { var room: String?; var rev: Int?; var queueRev: Int?; var timeline: Line?; var want: Bool?; var ended: Bool?; var left: String? }
+    struct Told: Decodable { var room: String?; var rev: Int?; var queueRev: Int?; var timeline: Line?; var want: Bool?; var ended: Bool?; var left: String?; var lead: String? }
     /// The server's live message.
     func told(_ text: String) {
         guard let m = try? JSONDecoder().decode(Told.self, from: Data(text.utf8)) else { return }
@@ -1715,8 +1718,19 @@ final class Together {
         if m.ended == true || m.left != nil && m.left == room?.devices?.first(where: { $0.you == true })?.id { let g = guest, n = room?.name; left(); if g { m.ended == true ? Toast.shared.say("\(n ?? "The host") stopped listening together", "person.2", "\(n ?? "The host") stopped") : Toast.shared.say("You're out of the invitation", "person.2", "Removed") }; return }
         if let v = m.rev, v < room?.rev ?? 0 { return }
         if let v = m.rev { room?.rev = v }
+        if let h = m.lead { led(by: h) }
         if let q = m.queueRev, q != room?.queueRev { Task { await look() } } // (its queue first: the song may not be in this one)
         else if m.left == nil { set(m.timeline) }
+    }
+
+    /// Who the host is changed: its phone lost its connection, and another stands in until it is back.
+    private func led(by id: String) {
+        guard var d = room?.devices, d.first(where: { $0.lead == true })?.id != id else { return }
+        guard d.contains(where: { $0.id == id }) else { Task { await look() }; return } // (somebody who came in just now)
+        for i in d.indices { d[i].lead = d[i].id == id }
+        room?.devices = d
+        DebugLog.log("together", host ? "this device is the host" : "another device is the host")
+        PlayerModel.shared.needPrep()
     }
 
     // MARK: the queue
@@ -1889,7 +1903,7 @@ final class Together {
     func press(_ what: String, _ more: [String: Any] = [:]) -> Bool {
         guard on, !applying else { return false }
         if locked { no(); return true }
-        if what == "seek" || more["position"] != nil, may { hold = ServerClock.host() + 1500 }
+        if what == "seek" || more["position"] != nil, !locked, room?.may != "vote" || host { hold = ServerClock.host() + 1500 }
         let before = doing
         doing = Task {
             await before?.value
@@ -2009,7 +2023,7 @@ final class Together {
     @ObservationIgnored private var answered: Set<String> = []
     @ObservationIgnored private var offered: String?
     /// this device is the one whose DJ button counts
-    var mixes: Bool { on && fills && (room?.owner == true || host) }
+    var mixes: Bool { host }
     private func pairKey(_ a: String, _ b: String) -> String { ([a, b] + (room?.devices ?? []).map(\.id).sorted()).joined(separator: "|") }
     /// a mix is wanted from `a` to `b`: this device may offer it, or one was offered
     func wantsMix(_ a: Item, _ b: Item) -> Bool {
