@@ -1110,20 +1110,19 @@ struct NowPlaying: View {
                     .padding(.horizontal, 14)
                 }
                 HStack(spacing: 0) {
+                    // (not on a server that doesn't mix)
+                    if Mixes.supported { cell { djButton } }
                     // the lyrics button (new in the Swift app): shows or hides the lyrics
                     cell { Button { press { if !noLyrics { withAnimation(Self.swap) { coverOnly.toggle() }; UserDefaults.standard.set(coverOnly, forKey: "player.coverOnly") } } } label: {
-                        // two lines of words in a speech bubble (our own drawing, the same on the web)
-                        SVGPath(d: "M7 3.5h10a4 4 0 0 1 4 4v6a4 4 0 0 1-4 4h-5.2L8.1 20.6c-.5.42-1.1.1-1.1-.5v-2.6a4 4 0 0 1-4-4v-6a4 4 0 0 1 4-4z")
-                            .stroke(ink.color(), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                            .overlay(SVGPath(d: "M7.4 8.8h9.2M7.4 12.3h5").stroke(ink.color(), style: StrokeStyle(lineWidth: 2, lineCap: .round)))
-                            .frame(width: 24, height: 24).frame(width: 46, height: 46)
+                        // two lines of words in a speech bubble (our own drawing, the same on the web): filled while they are shown
+                        FillIcon(shape: BUBBLE_D, inside: WORDS_D, cut: WORDS_CUT, on: showsLyrics && !noLyrics, color: ink.color()).frame(width: 46, height: 46)
                     }.buttonStyle(.plain).opacity(noLyrics ? 0.3 : 1).accessibilityLabel("Lyrics") }
                     // opens the small queue (a swipe up from there opens the full one); closes the queue when it is open
                     fs("queueAdd", qp > 0.5 ? "Close queue" : "Open queue") { qFromButton = false; setQ(qp > 0.5 ? 0 : 1) }
-                    // where it plays (Android's Chromecast button stands in the same place)
-                    cell { AirPlayButton(ink: ink).frame(width: 46, height: 46) }
+                    // sends it somewhere: to other speakers
+                    cell { ShareButton(ink: ink) }
                 }
-                .frame(width: 288) // a little further apart than the three above
+                .frame(width: Mixes.supported ? 328 : 288)
             }
             // full width, so the shuffle and loop buttons at the screen's edges take taps
             .frame(maxWidth: .infinity)
@@ -1138,6 +1137,14 @@ struct NowPlaying: View {
     }
 
     private func cell<C: View>(@ViewBuilder _ c: () -> C) -> some View { c().frame(width: 76).frame(maxWidth: .infinity) }
+
+    /// a turntable: filled while songs are mixed into one another (the Crossfade setting)
+    private var djButton: some View {
+        let ink = look.ink, on = settings.crossfade
+        return Button { press { settings.crossfade.toggle() } } label: {
+            DeckIcon(on: on, mixing: pm.mixing, spins: pm.isPlaying, color: ink.color()).frame(width: 46, height: 46)
+        }.buttonStyle(PressStyle()).accessibilityLabel("Mixing").accessibilityValue(on ? "On" : "Off")
+    }
 
     /// shuffle / repeat: full colour with a dot under it when on, faint when off
     private func modeButton(_ d: String?, loop: String? = nil, on: Bool, label: String, _ action: @escaping () -> Void) -> some View {
@@ -1208,21 +1215,82 @@ struct Spinner: View {
     }
 }
 
-/// Apple's own button and list of places to play on (Apple TVs, HomePods, speakers, headphones), in the player's text colour; pink
-/// while the song plays on one of them.
-private struct AirPlayButton: UIViewRepresentable {
-    let ink: Ink
-    func makeUIView(context: Context) -> AVRoutePickerView {
-        let v = AVRoutePickerView()
-        v.backgroundColor = .clear
-        v.prioritizesVideoDevices = false
-        v.accessibilityLabel = "Play on another device"
-        return v
+/// The drawings of the two buttons that fill in while they are on. (`cut`: what is left out of the filled one, drawn the other way round)
+private let BUBBLE_D = "M7 3.5h10a4 4 0 0 1 4 4v6a4 4 0 0 1-4 4h-5.2L8.1 20.6c-.5.42-1.1.1-1.1-.5v-2.6a4 4 0 0 1-4-4v-6a4 4 0 0 1 4-4z"
+private let WORDS_D = "M7.4 8.8h9.2M7.4 12.3h5", WORDS_CUT = "M7.4 7.7a1.1 1.1 0 0 0 0 2.2h9.2a1.1 1.1 0 0 0 0-2.2zM7.4 11.2a1.1 1.1 0 0 0 0 2.2h5a1.1 1.1 0 0 0 0-2.2z"
+/// a turntable: its deck, then the record and the arm
+private let DECK_D = "M6 3.5h12a3 3 0 0 1 3 3v11a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3v-11a3 3 0 0 1 3-3z"
+private let RECORD_D = "M6.4 12a3.6 3.6 0 1 0 7.2 0a3.6 3.6 0 1 0 -7.2 0z", ARM_D = "M17.3 7.2v5.6l-1 2.6"
+private struct FillIcon: View {
+    let shape: String, inside: String, cut: String, on: Bool, color: Color
+    var body: some View {
+        let line = StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round)
+        ZStack {
+            SVGPath(d: shape + inside).stroke(color, style: line).opacity(on ? 0 : 1)
+            ZStack { SVGPath(d: shape + cut).fill(color); SVGPath(d: shape).stroke(color, style: line) }.compositingGroup().opacity(on ? 1 : 0)
+        }.frame(width: 24, height: 24).animation(.easeInOut(duration: 0.15), value: on)
     }
-    func updateUIView(_ v: AVRoutePickerView, context: Context) {
-        let c = UIColor(ink.color())
-        if v.tintColor != c { v.tintColor = c }
-        v.activeTintColor = UIColor(Color.pink)
+}
+/// The turntable. While two songs are being mixed its needle goes down on the record, and the record turns.
+private struct DeckIcon: View {
+    let on: Bool, mixing: Bool, spins: Bool, color: Color
+    var body: some View {
+        let line = StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round)
+        // (24 points across: the drawing's own units)
+        let record = Circle().frame(width: 9.2, height: 9.2).position(x: 10, y: 12), turn = Angle.degrees(mixing ? 25 : 0), pivot = UnitPoint(x: 17.3 / 24, y: 7.2 / 24)
+        ZStack {
+            SVGPath(d: DECK_D + RECORD_D + ARM_D).stroke(color, style: line).opacity(on ? 0 : 1)
+            ZStack {
+                SVGPath(d: DECK_D).fill(color); SVGPath(d: DECK_D).stroke(color, style: line)
+                record.blendMode(.destinationOut)
+                SVGPath(d: ARM_D).stroke(.black, style: line).rotationEffect(turn, anchor: pivot).blendMode(.destinationOut)
+                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !mixing || !spins)) { t in
+                    ZStack {
+                        Circle().fill(color).frame(width: 3.4, height: 3.4)
+                        // the light on its grooves: what shows that it turns
+                        ForEach([0.0, 180], id: \.self) { Circle().trim(from: 0, to: 0.2).stroke(color, style: StrokeStyle(lineWidth: 1.1, lineCap: .round)).frame(width: 6.3, height: 6.3).rotationEffect(.degrees($0)) }.opacity(mixing ? 1 : 0)
+                    }
+                    .rotationEffect(.degrees(mixing ? (t.date.timeIntervalSinceReferenceDate * 200).truncatingRemainder(dividingBy: 360) : 0))
+                    .position(x: 10, y: 12)
+                }
+                // where the needle lies over the record it is drawn, not left out
+                SVGPath(d: ARM_D).stroke(color, style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)).rotationEffect(turn, anchor: pivot).mask { record }
+            }.compositingGroup().opacity(on ? 1 : 0)
+        }
+        .frame(width: 24, height: 24).animation(.easeInOut(duration: 0.15), value: on).animation(.spring(response: 0.5, dampingFraction: 0.8), value: mixing)
+    }
+}
+/// an arrow up out of a box
+let SHARE_D = "M12 14.6V3.4M8.2 7l3.8-3.8L15.8 7M8 10.4H6.8a2 2 0 0 0-2 2v6.2a2 2 0 0 0 2 2h10.4a2 2 0 0 0 2-2v-6.2a2 2 0 0 0-2-2H16"
+
+/// Where the song can be sent. Pink while it plays on other speakers.
+private struct ShareButton: View {
+    let ink: Ink
+    @State private var away = ShareButton.elsewhere
+    @State private var picker = AVRoutePickerView()
+    private static var elsewhere: Bool { AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .airPlay } }
+    var body: some View {
+        Menu {
+            Button { RoutePicker.open(picker) } label: { Label("AirPlay", systemImage: "airplayaudio") }
+        } label: {
+            SVGPath(d: SHARE_D).stroke(away ? Color.pink : ink.color(), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                .frame(width: 24, height: 24).frame(width: 46, height: 46).contentShape(Rectangle())
+        }
+        .background { RoutePicker(view: picker).frame(width: 46, height: 46).opacity(0.02).allowsHitTesting(false).accessibilityHidden(true) }
+        .accessibilityLabel("Share")
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification).receive(on: DispatchQueue.main)) { _ in away = Self.elsewhere }
+    }
+}
+/// Apple's own list of places to play on (Apple TVs, HomePods, speakers, headphones). It opens only from its own button, which is kept
+/// unseen behind ours.
+private struct RoutePicker: UIViewRepresentable {
+    let view: AVRoutePickerView
+    func makeUIView(context: Context) -> AVRoutePickerView { view.backgroundColor = .clear; view.prioritizesVideoDevices = false; return view }
+    func updateUIView(_ v: AVRoutePickerView, context: Context) {}
+    static func open(_ v: AVRoutePickerView) {
+        let b = v.subviews.compactMap { $0 as? UIButton }.first
+        DebugLog.log("player", b == nil ? "Apple's list of speakers has no button" : "Apple's list of speakers opens")
+        b?.sendActions(for: .touchUpInside)
     }
 }
 

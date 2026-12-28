@@ -240,10 +240,22 @@ struct MixCourse {
     }
 }
 
+@MainActor @Observable private final class MixHome {
+    static let shared = MixHome()
+    var on = UserDefaults.standard.object(forKey: "mixSupported") as? Bool ?? true
+}
 /// Asks for plans and keeps their clips.
 enum Mixes {
-    /// false: this server doesn't join songs (it has no such address)
-    @MainActor static var supported = true
+    /// false: this server doesn't join songs (it has no such address: no plugin, or its owner doesn't want it). As last heard from it
+    @MainActor static var supported: Bool {
+        get { MixHome.shared.on }
+        set { guard newValue != MixHome.shared.on else { return }; MixHome.shared.on = newValue; UserDefaults.standard.set(newValue, forKey: "mixSupported"); PlayerModel.shared.needPrep() }
+    }
+    /// Asks the server whether it does: when the app is opened or signed in, and when the connection is back.
+    static func look() async {
+        do { _ = try await Api.request("/Monarth/Mix/Keep", quiet: true, live: true, keep: false); await MainActor.run { supported = true } }
+        catch let e as ApiError { if e.status == 404 { await MainActor.run { supported = false } } } catch {}
+    }
     private static let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("mixes", isDirectory: true)
 
     static func ask(_ a: String, _ b: String) async -> MixPlan? {
