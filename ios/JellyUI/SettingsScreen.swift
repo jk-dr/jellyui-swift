@@ -1104,7 +1104,14 @@ private struct PasswordSheet: View {
         var here: Bool?
         /// the server's clock
         var now: String?
+        /// which songs need the host's OK: "none", "external" or "all". An older server only knows askSongs
+        var approval: String?
+        /// what guests may do to the player: "none", "vote" or "control"
+        var playback: String?
+        var commands: [Command]?
+        var mode: String { approval ?? (askSongs ? "external" : "none") }
     }
+    struct Command: Decodable, Equatable { var cid: String; var `do`: String }
     private struct Answer: Decodable { var live: Live? }
 
     private(set) var live: Live?
@@ -1114,8 +1121,8 @@ private struct PasswordSheet: View {
     func left(_ s: String?) -> Double? { s.flatMap(Self.date).map { $0.timeIntervalSinceNow - ahead } }
     /// false: this server has no such thing, or its owner doesn't want it. As last heard from it
     private(set) var can = UserDefaults.standard.bool(forKey: "inviteCan") { didSet { UserDefaults.standard.set(can, forKey: "inviteCan") } }
-    /// songs the host has to answer: those from outside the library, if the host wants that. All others go in by themselves
-    var asks: [Ask] { live.map { l in l.askSongs ? l.requests.filter { $0.open && $0.external == true } : [] } ?? [] }
+    /// songs the host has to answer: what the server lets wait (an older one holds all or outside ones: only the latter are asked about, if wanted)
+    var asks: [Ask] { live.map { l in l.requests.filter { $0.open && (l.approval != nil || l.askSongs && $0.external == true) } } ?? [] }
     var open = false { didSet { seen() } }
     private(set) var failed: String?
 
@@ -1190,7 +1197,8 @@ private struct PasswordSheet: View {
         let t = turn
         do {
             let d = try await Api.request("/Monarth/Invite", quiet: true, live: true, keep: false)
-            guard me == Session.shared.userId, t == turn else { return }
+            guard me == Session.shared.userId else { return }
+            guard t == turn else { nudge(); return }
             take(try JSONDecoder().decode(Answer.self, from: d).live); can = true
         } catch let e as ApiError { if e.status == 404 { can = false; take(nil) } } catch {}
     }
@@ -1228,7 +1236,58 @@ private struct PasswordSheet: View {
                 await self.look()
             }
         } }
-        now(); pay(); outside()
+        for c in l.commands ?? [] where hosting { obey(c) }
+        follow(); pay(); outside()
+    }
+
+    // MARK: what guests see and do
+
+    @ObservationIgnored private var obeyed: Set<String> = []
+    /// A guest pressed a button, or enough of them voted for it: done once, whatever happens to the answer.
+    private func obey(_ c: Command) {
+        if obeyed.insert(c.cid).inserted {
+            let p = PlayerModel.shared
+            if p.video == nil {
+                switch c.do {
+                case "next": p.nextSong()
+                case "previous": p.previous()
+                case "play": if !p.isPlaying { p.toggle() }
+                case "pause": if p.isPlaying { p.pause() }
+                default: break
+                }
+            }
+        }
+        Task { _ = try? await Api.request("/Monarth/Invite/Commands/\(c.cid)", method: "POST", body: [String: Any](), quiet: true) }
+    }
+
+    @ObservationIgnored private var following: Task<Void, Never>?
+    @ObservationIgnored private var sentNext: [String]?
+    @ObservationIgnored private var sentPlaying: Bool?
+    /// after a failure: not before then
+    @ObservationIgnored private var rest = Date.distantPast
+    /// Tells the server what plays and what comes next, whenever that has changed and then stayed so for a second.
+    private func follow() {
+        guard hosting, following == nil else { return }
+        sentNext = nil; sentPlaying = nil
+        following = Task { [weak self] in
+            var last: [String]?, was: Bool?
+            while !Task.isCancelled {
+                guard let self, self.hosting else { break }
+                let p = PlayerModel.shared, next = p.awaiting ? [] : Array(p.queue.dropFirst(p.index + 1).prefix(50)), ids = next.map(\.id), on = p.isPlaying
+                if Date() > self.rest {
+                    self.now()
+                    if ids == last, on == was, ids != self.sentNext || on != self.sentPlaying {
+                        var b: [String: Any] = ["playing": on]
+                        if ids != self.sentNext { b["next"] = next.map { ["title": String($0.title.prefix(200)), "artist": String($0.artistLine.prefix(200)), "cover": $0.id] } }
+                        do { _ = try await Api.request("/Monarth/Invite/Queue", method: "PUT", body: b, quiet: true); self.sentNext = ids; self.sentPlaying = on }
+                        catch { self.rest = Date().addingTimeInterval((error as? ApiError)?.status == 404 ? 300 : 10) }
+                    }
+                }
+                last = ids; was = on
+                try? await Task.sleep(for: .seconds(1))
+            }
+            self?.following = nil
+        }
     }
     /// songs that needed no OK, and what is said of each once it is in the queue
     @ObservationIgnored private var byThemselves: [String: String] = [:]
@@ -1236,13 +1295,13 @@ private struct PasswordSheet: View {
     /// What guests see as playing: its name, artist and cover, nothing else.
     func now() {
         guard hosting else { return }
-        let c = PlayerModel.shared.current, id = c?.id ?? ""
+        let c = PlayerModel.shared.awaiting ? nil : PlayerModel.shared.current, id = c?.id ?? ""
         guard told != id else { return }
         told = id
         Task {
             var b: [String: Any] = [:]
             if let c { b = ["title": c.title, "artist": c.artistLine, "cover": c.id] }
-            do { _ = try await Api.request("/Monarth/Invite/Now", method: "PUT", body: b, quiet: true) } catch { if told == id { told = nil } }
+            do { _ = try await Api.request("/Monarth/Invite/Now", method: "PUT", body: b, quiet: true) } catch { if told == id { told = nil; rest = Date().addingTimeInterval(10) } }
         }
     }
 
@@ -1266,9 +1325,9 @@ private struct PasswordSheet: View {
         default: return e?.status == 429 ? "Too many tries. Wait a moment, then try again." : "That didn't work. Check the connection and try again."
         }
     }
-    func start(hours: Int, rotate: Int, askGuests: Bool, askSongs: Bool, empty: Bool = false) async {
-        told = nil
-        guard await send("", "POST", ["hours": hours, "rotate": rotate, "askGuests": askGuests, "askSongs": askSongs]) else { return }
+    func start(hours: Int, rotate: Int, askGuests: Bool, approval: String, playback: String, empty: Bool = false) async {
+        told = nil; sentNext = nil; rest = .distantPast
+        guard await send("", "POST", ["hours": hours, "rotate": rotate, "askGuests": askGuests, "approval": approval, "askSongs": approval != "none", "playback": playback]) else { return }
         if empty { PlayerModel.shared.emptyForGuests() }
         _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) // (for when the phone is in a pocket)
     }
@@ -1369,10 +1428,16 @@ struct InviteSheet: View {
     @State private var hours = 4
     @State private var rotate = 20.0
     @State private var askGuests = true
-    @State private var askSongs = false
+    @State private var approval = "none"
+    @State private var playback = "none"
+    private static let approvals = [Option(value: "none", label: "None"), .init(value: "external", label: "External Only"), .init(value: "all", label: "All")]
+    private static let playbacks = [Option(value: "none", label: "Off"), .init(value: "vote", label: "By vote"), .init(value: "control", label: "On")]
     @AppStorage("inviteEmpty") private var empty = true
     @State private var busy = false
     @State private var stopping = false
+    /// only as tall as what is in it (past the screen's height it scrolls)
+    @State private var head: CGFloat = 80
+    @State private var tall: CGFloat = 480
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -1388,16 +1453,18 @@ struct InviteSheet: View {
                     }.buttonStyle(PressStyle()).accessibilityLabel("Close")
                 }
                 .padding(.horizontal, 36).padding(.top, 24).padding(.bottom, 14)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { head = $0 }
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if let f = inv.failed { Text(f).font(.q(14)).foregroundStyle(Color.danger).padding(.horizontal, 16).padding(.bottom, 16) }
                 if let l = inv.live { going(l) } else { setup }
             }
-            .padding(.horizontal, 20).padding(.top, 6).padding(.bottom, 12)
+            .padding(.horizontal, 20).padding(.top, 6).padding(.bottom, 4)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall = $0 }
         }
-        .scrollIndicators(.hidden)
+        .scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize)
         }
-        .presentationDetents([.large]).presentationDragIndicator(.visible).presentationBackground(Color(hex: 0x121214))
+        .presentationDetents([.height(head + tall)]).presentationDragIndicator(.visible).presentationBackground(Color(hex: 0x121214))
         .task { await inv.look() }
     }
 
@@ -1410,16 +1477,22 @@ struct InviteSheet: View {
         }
         SGroup {
             ToggleRow(label: "Approve guests", value: $askGuests)
-            ToggleRow(label: "Approve external songs", value: $askSongs)
+            SelectRow(label: "Require approval", options: Self.approvals, value: $approval)
+            SelectRow(label: "Guests can skip and pause", options: Self.playbacks, value: $playback)
             ToggleRow(label: "Start with an empty queue", value: $empty)
         }
-        big("Start inviting", Color.pink) { busy = true; await inv.start(hours: hours, rotate: Int(rotate), askGuests: askGuests, askSongs: askSongs, empty: empty); busy = false }.opacity(busy ? 0.5 : 1).disabled(busy)
+        big("Start inviting", Color.pink) { busy = true; await inv.start(hours: hours, rotate: Int(rotate), askGuests: askGuests, approval: approval, playback: playback, empty: empty); busy = false }.opacity(busy ? 0.5 : 1).disabled(busy)
     }
 
     @ViewBuilder private func going(_ l: Invite.Live) -> some View {
         VStack(spacing: 14) {
             QR(text: l.url + "&c=" + l.code).padding(12).frame(width: 190, height: 190).background(.white, in: RoundedRectangle(cornerRadius: 20, style: .continuous)).accessibilityLabel("QR code of the invitation")
-            Text(l.code).font(.q(34)).tracking(7).padding(.trailing, -7).foregroundStyle(.white).accessibilityLabel("Code " + l.code.map(String.init).joined(separator: " "))
+            HStack(spacing: 7) {
+                ForEach(Array(l.code.enumerated()), id: \.offset) { _, c in
+                    Text(String(c)).font(.q(28)).foregroundStyle(.white).contentTransition(.opacity).frame(maxWidth: 46, minHeight: 56).background(Color.surfaceHi, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+            }
+            .accessibilityElement(children: .ignore).accessibilityLabel("Code " + l.code.map(String.init).joined(separator: " "))
             TimelineView(.periodic(from: .now, by: 1)) { t in
                 let s = max(0, Int((inv.left(l.codeEnds) ?? 0) + Date().timeIntervalSince(t.date)))
                 Text(String(format: "New code in %d:%02d", s / 60, s % 60)).font(.q(14)).monospacedDigit().foregroundStyle(Color.dimText)
@@ -1453,7 +1526,8 @@ struct InviteSheet: View {
         SGroup {
             StepperRow(label: "New code every", value: Binding(get: { Double(l.rotate) }, set: { inv.change(["rotate": Int($0)]) }), min: 5, max: 30, step: 5) { "\(Int($0)) min" }
             ToggleRow(label: "Approve guests", value: Binding(get: { l.askGuests }, set: { inv.change(["askGuests": $0]) }))
-            ToggleRow(label: "Approve external songs", value: Binding(get: { l.askSongs }, set: { inv.change(["askSongs": $0]) }))
+            SelectRow(label: "Require approval", options: Self.approvals.filter { l.approval != nil || $0.value != "all" }, value: Binding(get: { l.mode }, set: { inv.change(l.approval != nil ? ["approval": $0] : ["askSongs": $0 != "none"]) }))
+            if let p = l.playback { SelectRow(label: "Guests can skip and pause", options: Self.playbacks, value: Binding(get: { p }, set: { inv.change(["playback": $0]) })) }
         }
         big("Stop inviting", Color.danger) { stopping = true }
             .confirmationDialog("Stop inviting?", isPresented: $stopping, titleVisibility: .visible) { Button("Stop inviting", role: .destructive) { Task { await inv.stop() } } } message: { Text("The link stops working and every guest is out. Songs already in the queue stay.") }
