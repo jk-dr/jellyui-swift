@@ -1481,7 +1481,7 @@ def entry(o, by="admin"):
 class Room:
     def __init__(self, owner):
         self.id, self.rev, self.qrev, self.queue, self.owner, self.inside, self.may, self.line = "room1", 1, 1, [], owner, False, "control", None
-        self.lead, self.away, self.mix, self.other = "d1", False, None, True  # other: what the pretended device says to a mix (None: nothing)
+        self.mixing, self.lead, self.away, self.mix, self.other = True, "d1", False, None, True  # other: what the pretended device says to a mix (None: nothing)
 
     def at(self):
         """the song and place by now, as the devices work it out too"""
@@ -1515,6 +1515,8 @@ class Room:
         """a mix is proposed: played only once every device has said that it has it"""
         keys = [x["key"] for x in self.queue]
         key, pos, on = self.at()
+        if not self.mixing:
+            bad(409, "off")
         if key != a or keys.index(a) + 1 >= len(keys) or keys[keys.index(a) + 1] != b or self.line["repeat"] == "one":
             bad(409, "changed")
         p = plan(*[next(x["itemId"] for x in self.queue if x["key"] == k) for k in (a, b)])
@@ -1525,6 +1527,7 @@ class Room:
         if p["outA"] * 1000 - pos < 8000:
             bad(409, "late")
         self.said = {}
+        self.line = dict(self.line, key=key, position=pos, at=ms(), length=next(x["length"] for x in self.queue if x["key"] == key))
         self.mix = m = {"id": "%08x" % random.getrandbits(32), "on": False, "from": a, "to": b, "clip": p["key"], "out": round(p["outA"] * 1000), "length": round(p["joinB"] * 1000), "in": round(p["inB"] * 1000), "switch": round(p["switchAt"] * 1000)}
         self.tell()
         if self.other is not None:
@@ -1553,14 +1556,14 @@ class Room:
     def tell(self, queue=False):
         self.rev += 1
         self.qrev += queue
-        S.push({"type": "together", "room": self.id, "rev": self.rev, "queueRev": self.qrev, "now": ms(), "timeline": self.now(), "lead": self.lead})
+        S.push({"type": "together", "room": self.id, "rev": self.rev, "queueRev": self.qrev, "now": ms(), "timeline": self.now(), "lead": self.lead, "mixing": self.mixing})
 
     def now(self):
         return self.line and dict(self.line, **({"mix": dict(self.mix)} if self.mix else {}))
 
     def shown(self):
         d = [{"id": "d1", "name": "admin", "device": None, "you": self.owner, "owner": True, "fill": True, "lead": self.lead == "d1"}, {"id": "d2", "name": "kid", "device": None, "you": not self.owner, "owner": False, "fill": False, "lead": self.lead == "d2"}]
-        r = {"id": self.id, "rev": self.rev, "queueRev": self.qrev, "owner": self.owner, "name": "admin", "in": self.inside, "devices": d}
+        r = {"id": self.id, "rev": self.rev, "queueRev": self.qrev, "owner": self.owner, "name": "admin", "in": self.inside, "devices": d, "mixing": self.mixing}
         if self.inside:
             r.update(may="control" if self.owner else self.may, timeline=self.now(), queue=self.queue)
         else:
@@ -1572,6 +1575,11 @@ class Room:
             bad(409, "nothing_playing")
         key, pos, on = self.at()
         what, keys = o["do"], [x["key"] for x in self.queue]
+        if what == "mixing":
+            self.mixing = o["on"]
+            if not o["on"] and self.mix and not (key == self.mix["from"] and pos > self.mix["out"] - 4000):
+                self.mix = None
+            return self.tell()
         if o.get("from") and o["from"] != key and what != "jump":
             bad(409, "changed")
         i = keys.index(key)
@@ -1615,6 +1623,7 @@ def _(h):
         bad(409, "room_there")
     o = h.json({})
     r = S.room = Room(True)
+    r.mixing = o.get("mixing", True)
     r.inside, r.queue = True, [entry(x) for x in o["songs"]]
     r.set(r.queue[o["index"]]["key"], o["position"], o["playing"], 0, repeat=o["repeat"])
     if abs(o.get("at", 0) - ms()) < 5000:

@@ -1514,7 +1514,7 @@ final class Together {
     struct Device: Decodable, Equatable, Identifiable { var id: String; var name: String?; var device: String?; var you: Bool?; var owner: Bool?; var fill: Bool?; var lead: Bool? }
     struct Room: Decodable {
         var id: String; var rev: Int; var queueRev: Int; var owner: Bool; var name: String?; var `in`: Bool; var devices: [Device]?
-        var may: String?; var timeline: Line?; var queue: [Song]?; var song: Playing?
+        var mixing: Bool?; var may: String?; var timeline: Line?; var queue: [Song]?; var song: Playing?
         struct Playing: Decodable { var title: String?; var artist: String? }
     }
     private struct Answer: Decodable { var now: Double?; var room: Room?; var state: String?; var name: String?; var own: Bool?; var secret: String?; var rev: Int?; var queueRev: Int? }
@@ -1522,6 +1522,8 @@ final class Together {
     private(set) var room: Room?
     /// this device listens along
     var on: Bool { room?.in == true }
+    /// the queue is shared: others listen along, or have come in to add songs
+    var sharing: Bool { on || Invite.shared.hosting && Invite.shared.live?.guests.isEmpty == false }
     /// a guest in somebody else's room
     var guest: Bool { on && room?.owner == false }
     var may: Bool { room?.may == "control" }
@@ -1647,7 +1649,7 @@ final class Together {
         let line = p.rides == nil ? p.exact ?? p.now : p.now, on = p.isPlaying, at = ServerClock.shared.now
         let from = max(0, p.index - 20), part = Array(p.queue[from..<min(p.queue.count, from + 400)])
         do {
-            var b: [String: Any] = ["songs": part.map(Self.told), "index": p.index - from, "position": (line * 10_000).rounded() / 10, "playing": on, "repeat": p.repeatMode == "off" ? "none" : p.repeatMode]
+            var b: [String: Any] = ["songs": part.map(Self.told), "index": p.index - from, "position": (line * 10_000).rounded() / 10, "playing": on, "repeat": p.repeatMode == "off" ? "none" : p.repeatMode, "mixing": Settings.shared.crossfade]
             if let at { b["at"] = (at * 10).rounded() / 10 }
             let a = try await send("", "POST", b)
             if let r = a.room { enter(r) }
@@ -1662,7 +1664,7 @@ final class Together {
         let p = PlayerModel.shared
         if !r.owner { p.more = nil }
         room = r
-        rode = [:]; refused = []; answered = []; offered = nil; stoppedAll = nil
+        rode = [:]; refused = []; answered = []; offered = nil; offerAfter = 0; stoppedAll = nil
         p.needPrep() // (no join of its own from here on)
         take(r)
         ticking?.cancel()
@@ -1709,7 +1711,7 @@ final class Together {
         } catch { if let s = (error as? ApiError)?.status, s == 404 || s == 410 { await look() } }
     }
 
-    struct Told: Decodable { var room: String?; var rev: Int?; var queueRev: Int?; var timeline: Line?; var want: Bool?; var ended: Bool?; var left: String?; var lead: String? }
+    struct Told: Decodable { var room: String?; var rev: Int?; var queueRev: Int?; var timeline: Line?; var want: Bool?; var ended: Bool?; var left: String?; var lead: String?; var mixing: Bool? }
     /// The server's live message.
     func told(_ text: String) {
         guard let m = try? JSONDecoder().decode(Told.self, from: Data(text.utf8)) else { return }
@@ -1719,6 +1721,7 @@ final class Together {
         if let v = m.rev, v < room?.rev ?? 0 { return }
         if let v = m.rev { room?.rev = v }
         if let h = m.lead { led(by: h) }
+        if let x = m.mixing, x != room?.mixing { room?.mixing = x; if x { refused = []; offerAfter = 0 }; PlayerModel.shared.needPrep() }
         if let q = m.queueRev, q != room?.queueRev { Task { await look() } } // (its queue first: the song may not be in this one)
         else if m.left == nil { set(m.timeline) }
     }
@@ -2022,6 +2025,19 @@ final class Together {
     @ObservationIgnored private var refused: Set<String> = []
     @ObservationIgnored private var answered: Set<String> = []
     @ObservationIgnored private var offered: String?
+    @ObservationIgnored private var offerAfter = 0.0
+    /// songs are mixed here: one switch for everybody, where the server has it, else the host's own
+    var mixing: Bool { room?.mixing ?? Settings.shared.crossfade }
+    /// this device's DJ button does something
+    var mayMix: Bool { on && (host || room?.mixing != nil && (room?.owner == true || room?.may == "control")) }
+    /// The DJ button.
+    func switchMixing() {
+        guard let m = room?.mixing else { Settings.shared.crossfade.toggle(); return }
+        room?.mixing = !m
+        if !m { refused = []; offerAfter = 0 }
+        _ = press("mixing", ["on": !m])
+        PlayerModel.shared.needPrep()
+    }
     /// this device is the one whose DJ button counts
     var mixes: Bool { host }
     private func pairKey(_ a: String, _ b: String) -> String { ([a, b] + (room?.devices ?? []).map(\.id).sorted()).joined(separator: "|") }
@@ -2029,11 +2045,11 @@ final class Together {
     func wantsMix(_ a: Item, _ b: Item) -> Bool {
         guard on, !away, let x = a.tk, let y = b.tk else { return false }
         if let m = line?.mix, m.from == x, m.to == y { return true }
-        return mixes && Settings.shared.crossfade && !refused.contains(pairKey(x, y))
+        return mixes && mixing && !refused.contains(pairKey(x, y))
     }
     func agreed(_ clip: String) -> Bool { on && line?.mix.map { $0.on && $0.clip == clip } == true }
     /// The DJ button was switched off: the mix that was offered is taken back.
-    func djChanged() { if mixes, !Settings.shared.crossfade, line?.mix != nil { offered = nil; Task { _ = try? await send("/Mix", "DELETE") } } }
+    func djChanged() { if mixes, !mixing, line?.mix != nil { offered = nil; Task { _ = try? await send("/Mix", "DELETE") } } }
 
     /// This device has the mix ready to play (or, `clip` nil, can't): said to the server, which waits for all of them.
     func ready(_ a: Item, _ b: Item, _ clip: String?) {
@@ -2051,9 +2067,10 @@ final class Together {
             }
             return
         }
-        guard let clip, mixes, Settings.shared.crossfade else { return }
+        guard let clip, mixes, mixing else { return }
         let pair = pairKey(x, y)
-        guard offered != pair, !refused.contains(pair) else { return }
+        // (while the mix before is still under way the song before counts: this one is offered once its own first song does, see step)
+        guard offered != pair, !refused.contains(pair), ServerClock.host() > offerAfter, let l = line, place(l).key == x else { return }
         offered = pair
         Task {
             do {
@@ -2063,7 +2080,12 @@ final class Together {
                 if let r = a.room { take(r) }
             } catch {
                 DebugLog.log("together", "mix not taken: \((error as? ApiError)?.message ?? "no connection")")
-                refused.insert(pair); PlayerModel.shared.forgetMix((error as? ApiError)?.message == "other_clip"); PlayerModel.shared.needPrep()
+                offered = nil; offerAfter = ServerClock.host() + 3000
+                // (changed meanwhile, or no answer: tried again, see step)
+                let why = (error as? ApiError)?.message, status = (error as? ApiError)?.status ?? 0
+                if why == "changed" || why == "late" || why == "off" || status == 0 || status >= 500 { return }
+                if why == "other_clip" { PlayerModel.shared.forgetMix(true) }
+                refused.insert(pair); PlayerModel.shared.needPrep()
             }
         }
     }
@@ -2129,6 +2151,7 @@ final class Together {
             }
             return
         }
+        if mixes, l.mix?.from != e.key { p.offerMix() } // (one that has been played stays in the timeline for a while)
         if p.adrift || spot(e) == nil {
             // (the change from one song to the next: the player makes it by itself, a moment before or after)
             if !p.adrift, p.isPlaying, e.playing, let c = p.current?.tk, let i = base.firstIndex(of: c) {
@@ -2150,6 +2173,8 @@ final class Together {
         }
         if starting != nil { return }
         let ahead = l.at - zero - now
+        // (it plays already, and is on its way to be there at that moment: only what is counted from is new, and nothing is set anew)
+        if ahead > 0, !holding, !p.adrift, let x = p.exact, let s = spot((l.key, l.position, true)), abs(x * 1000 - (s - ahead + delay)) < 20 { return }
         if ahead <= 0, !holding, let x = p.exact {
             // (looked at just now, against where it should be just now)
             let at = place(l, at: ServerClock.host() + zero), d = x * 1000 - ((spot(at) ?? at.pos) + delay)

@@ -842,8 +842,8 @@ private fun Controls(st: FullState, it: Item?, noLyrics: Boolean, full: Boolean,
         val lyrics = @Composable { Box(Modifier.graphicsLayer { alpha = if (noLyrics) 0.3f else 1f }.tap(!noLyrics && !full, label = "Lyrics") { if (queued) { st.setQueue(0f, false); if (!showLyrics) st.toggleLyrics() } else st.toggleLyrics() }.size(46.dp), Alignment.Center) { Glyph(24.dp, if (showLyrics && !noLyrics && !queued) bubbleOn else bubble, color = ink) } }
         // songs mixed into one another, or not (the Crossfade setting): filled while they are
         val dj = @Composable {
-            val along = Together.on && !Together.mixes; val on = if (along) Together.mixOn else Settings.crossfade // (listening together: the host's button counts)
-            Box(Modifier.graphicsLayer { alpha = if (along) 0.3f else 1f }.tap(!full && !along, label = if (on) "Mixing on" else "Mixing off") { if (!PlayerModel.inMix) { Settings.crossfade = !Settings.crossfade; Together.djChanged(); PlayerModel.needPrep() } }.size(46.dp), Alignment.Center) {
+            val along = Together.on && !Together.mayMix; val on = if (Together.on) Together.mixing else Settings.crossfade // (listening together: the host's button counts)
+            Box(Modifier.graphicsLayer { alpha = if (along) 0.3f else 1f }.tap(!full && !along, label = if (on) "Mixing on" else "Mixing off") { if (!PlayerModel.inMix) { if (Together.on) Together.switchMixing() else { Settings.crossfade = !Settings.crossfade; PlayerModel.needPrep() } } }.size(46.dp), Alignment.Center) {
                 if (on) DeckOn { st.look.ink.color() } else Glyph(24.dp, record) { st.look.ink.color() }
             }
         }
@@ -1002,7 +1002,8 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier) {
         if (playing && marked) while (true) { beam.value = (android.os.SystemClock.uptimeMillis() % 2200) / 2200f; delay(50) } else beam.value = -1f
     }
     // while two songs run into one another: its name over the bar
-    val mix = animateFloatAsState(if (PlayerModel.mixing) 1f else 0f, tween(if (PlayerModel.mixing) 200 else 500), label = "mix")
+    val mix = animateFloatAsState(if (PlayerModel.mixing) 1f else 0f, tween(400), label = "mix")
+    val share = animateFloatAsState(if (Together.sharing) 1f else 0f, tween(400), label = "share")
     val light = remember { mutableStateOf(0f) }
     LaunchedEffect(PlayerModel.mixing) { while (PlayerModel.mixing) androidx.compose.runtime.withFrameNanos { light.value = (it % 1_900_000_000L) / 1.9e9f * 1.8f - 0.4f } }
     // and the dot flashes softly: a little fainter and a little larger, and back
@@ -1012,10 +1013,12 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier) {
         if (PlayerModel.mixing && playing) { val t0 = androidx.compose.runtime.withFrameNanos { it }; while (true) androidx.compose.runtime.withFrameNanos { flash.value = 0.5f * (1 - kotlin.math.cos((it - t0) / 1e9 * 2 * Math.PI).toFloat()) } }
     }
     Column(modifier.fillMaxWidth()) {
-        if (mix.value > 0) Box(Modifier.fillMaxWidth().height(0.dp).wrapContentHeight(Alignment.Top, unbounded = true), Alignment.TopCenter) {
-            Row(Modifier.offset(y = (-25).dp).graphicsLayer { alpha = mix.value }.background(ink().color(0.16), CircleShape).padding(start = 11.dp, end = 11.dp, top = 5.dp, bottom = 5.dp).shimmer({ mix.value }, { light.value }), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-                Sym(Ic.mix, 16, ink().color())
-                Txt("Mixing", q(13, ink().color()).copy(letterSpacing = 1.6.sp), Modifier.heavy(0.9f))
+        // (alone each is in the middle; the second one fades in as the first moves aside for it)
+        if (mix.value > 0 || share.value > 0) Box(Modifier.fillMaxWidth().height(0.dp).wrapContentHeight(Alignment.Top, unbounded = true), Alignment.TopCenter) {
+            Row(Modifier.offset(y = (-25).dp)) {
+                BarLabel(Ic.people, "Sharing", ink, { share.value }, { 0f }, { 0f })
+                Spacer(Modifier.width((6 * minOf(mix.value, share.value)).dp))
+                BarLabel(Ic.mix, "Mixing", ink, { mix.value }, { mix.value }, { light.value })
             }
         }
         Box(Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 6.dp)
@@ -1071,6 +1074,18 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier) {
             })
         Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp).layout { m, c -> val p = m.measure(c); val up = 6.dp.roundToPx(); layout(p.width, p.height - up) { p.place(0, -up) } }) {
             BasicText(soFar, style = digits, maxLines = 1); Spacer(Modifier.weight(1f)); BasicText(timeText(duration), style = digits, maxLines = 1)
+        }
+    }
+}
+
+/** What goes on, over the bar: it takes room as it fades in, and gives it back as it fades out. */
+@Composable
+private fun BarLabel(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String, ink: () -> Ink, shown: () -> Float, lit: () -> Float, light: () -> Float) {
+    if (shown() <= 0) return
+    Box(Modifier.layout { m, c -> val p = m.measure(c); val w = (p.width * shown()).toInt(); layout(w, p.height) { p.place((w - p.width) / 2, 0) } }.graphicsLayer { alpha = shown(); scaleX = 0.85f + 0.15f * shown(); scaleY = scaleX }) {
+        Row(Modifier.background(ink().color(0.16), CircleShape).padding(start = 11.dp, end = 11.dp, top = 5.dp, bottom = 5.dp).shimmer(lit, light), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+            Sym(icon, 16, ink().color())
+            Txt(text, q(13, ink().color()).copy(letterSpacing = 1.6.sp), Modifier.heavy(0.9f))
         }
     }
 }

@@ -77,12 +77,14 @@ object Together {
     @Serializable data class Device(val id: String, val you: Boolean? = null, val owner: Boolean? = null, val fill: Boolean? = null, val lead: Boolean? = null)
     @Serializable data class Playing(val title: String? = null, val artist: String? = null)
     @Serializable data class Room(val id: String, val rev: Int, val queueRev: Int, val owner: Boolean, val name: String? = null, @SerialName("in") val inside: Boolean, val devices: List<Device>? = null,
-                                  val may: String? = null, val timeline: Line? = null, val queue: List<Song>? = null, val song: Playing? = null)
+                                  val mixing: Boolean? = null, val may: String? = null, val timeline: Line? = null, val queue: List<Song>? = null, val song: Playing? = null)
     @Serializable private data class Answer(val room: Room? = null, val state: String? = null, val name: String? = null, val own: Boolean? = null, val secret: String? = null, val rev: Int? = null, val queueRev: Int? = null)
 
     var room by mutableStateOf<Room?>(null); private set
     /** this device listens along */
     val on: Boolean get() = room?.inside == true
+    /** the queue is shared: others listen along, or have come in to add songs */
+    val sharing: Boolean get() = on || Invite.hosting && Invite.live?.guests?.isNotEmpty() == true
     /** a guest in somebody else's room */
     val guest: Boolean get() = on && room?.owner == false
     val may: Boolean get() = room?.may == "control"
@@ -189,7 +191,7 @@ object Together {
         val now = if (p.rides == null) p.exact ?: p.now else p.now; val playing = p.isPlaying; val at = ServerClock.now
         val from = maxOf(0, p.index - 20)
         try {
-            send("", "POST", mapOf("songs" to p.queue.drop(from).take(400).map(::tell), "index" to p.index - from, "position" to Math.round(now * 10_000) / 10.0, "at" to (at?.let { Math.round(it * 10) / 10.0 } ?: 0), "playing" to playing, "repeat" to if (p.repeatMode == "off") "none" else p.repeatMode)).room?.let { enter(it) }
+            send("", "POST", mapOf("songs" to p.queue.drop(from).take(400).map(::tell), "index" to p.index - from, "position" to Math.round(now * 10_000) / 10.0, "at" to (at?.let { Math.round(it * 10) / 10.0 } ?: 0), "playing" to playing, "mixing" to Settings.crossfade, "repeat" to if (p.repeatMode == "off") "none" else p.repeatMode)).room?.let { enter(it) }
         } catch (e: CancellationException) { throw e } catch (e: Exception) { if ((e as? ApiError)?.status == 409) attempt { send("/Join", "POST", emptyMap()) }?.room?.takeIf { it.inside }?.let { enter(it) } }
     }
 
@@ -199,7 +201,7 @@ object Together {
         away = false; line = null; base = emptyList()
         if (!r.owner) PlayerModel.more = null
         room = r
-        rode.clear(); refused.clear(); answered.clear(); offered = null; stoppedAll = null; plays = null
+        rode.clear(); refused.clear(); answered.clear(); offered = null; offerAfter = 0.0; stoppedAll = null; plays = null
         PlayerModel.needPrep() // (no join of its own from here on)
         take(r)
         ticking?.cancel()
@@ -241,7 +243,7 @@ object Together {
         } catch (e: CancellationException) { throw e } catch (e: Exception) { if ((e as? ApiError)?.status in listOf(404, 410)) look() }
     }
 
-    @Serializable private data class Told(val room: String? = null, val rev: Int? = null, val queueRev: Int? = null, val timeline: Line? = null, val want: Boolean? = null, val ended: Boolean? = null, val left: String? = null, val lead: String? = null)
+    @Serializable private data class Told(val room: String? = null, val rev: Int? = null, val queueRev: Int? = null, val timeline: Line? = null, val want: Boolean? = null, val ended: Boolean? = null, val left: String? = null, val lead: String? = null, val mixing: Boolean? = null)
     /** The server's live message. */
     fun told(text: String) {
         val m = runCatching { decode<Told>(text.toByteArray()) }.getOrNull() ?: return
@@ -256,6 +258,7 @@ object Together {
         }
         if (m.rev != null) { if (m.rev < r.rev) return; room = r.copy(rev = m.rev) }
         m.lead?.let { led(it) }
+        m.mixing?.let { if (it != room?.mixing) { room = room?.copy(mixing = it); if (it) { refused.clear(); offerAfter = 0.0 }; PlayerModel.needPrep() } }
         if (m.queueRev != null && m.queueRev != r.queueRev) App.main { look() } // (its queue first: the song may not be in this one)
         else if (m.left == null) set(m.timeline)
     }
@@ -526,21 +529,33 @@ object Together {
     private val refused = HashSet<String>()
     private val answered = HashSet<String>()
     private var offered: String? = null
+    private var offerAfter = 0.0
+    /** songs are mixed here: one switch for everybody, where the server has it, else the host's own */
+    val mixing: Boolean get() = room?.mixing ?: Settings.crossfade
+    /** this device's DJ button does something */
+    val mayMix: Boolean get() = on && (host || room?.mixing != null && (room?.owner == true || may))
+    /** The DJ button. */
+    fun switchMixing() {
+        val m = room?.mixing
+        if (m == null) { Settings.crossfade = !Settings.crossfade; djChanged(); return }
+        room = room?.copy(mixing = !m)
+        if (!m) { refused.clear(); offerAfter = 0.0 }
+        press("mixing", mapOf("on" to !m))
+        PlayerModel.needPrep()
+    }
     /** this device is the one whose DJ button counts */
     val mixes: Boolean get() = host
-    /** a mix is agreed on, as shown on a device whose button doesn't count */
-    val mixOn: Boolean get() = room?.timeline?.mix?.on == true
     private fun pairKey(a: String, b: String) = (listOf(a, b) + room?.devices.orEmpty().map { it.id }.sorted()).joinToString("|")
     /** a mix is wanted from `a` to `b`: this device may offer it, or one was offered */
     fun wantsMix(a: Item, b: Item): Boolean {
         val x = a.tk; val y = b.tk
         if (!on || away || x == null || y == null) return false
         line?.mix?.let { if (it.from == x && it.to == y) return true }
-        return mixes && Settings.crossfade && pairKey(x, y) !in refused
+        return mixes && mixing && pairKey(x, y) !in refused
     }
     fun agreed(clip: String) = on && line?.mix?.let { it.on && it.clip == clip } == true
     /** The DJ button was switched off: the mix that was offered is taken back. */
-    fun djChanged() { if (mixes && !Settings.crossfade && line?.mix != null) { offered = null; App.main { attempt { send("/Mix", "DELETE") } } } }
+    fun djChanged() { if (mixes && !mixing && line?.mix != null) { offered = null; App.main { attempt { send("/Mix", "DELETE") } } } }
 
     /** This device has the mix ready to play (or, `clip` null, can't): said to the server, which waits for all of them. */
     fun ready(a: Item, b: Item, clip: String?) {
@@ -559,9 +574,10 @@ object Together {
             }
             return
         }
-        if (clip == null || !mixes || !Settings.crossfade) return
+        if (clip == null || !mixes || !mixing) return
         val pair = pairKey(x, y)
-        if (offered == pair || pair in refused) return
+        // (while the mix before is still under way the song before counts: this one is offered once its own first song does)
+        if (offered == pair || pair in refused || ServerClock.host() < offerAfter || line?.let { place(it).key } != x) return
         offered = pair
         App.main {
             try {
@@ -572,6 +588,9 @@ object Together {
             } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 val why = (e as? ApiError)?.message
                 DebugLog.log("together", "mix not taken: ${why ?: "no connection"}")
+                offered = null; offerAfter = ServerClock.host() + 3000
+                val s = (e as? ApiError)?.status ?: 0
+                if (why in listOf("changed", "late", "off") || s == 0 || s >= 500) return@main // (changed meanwhile, or no answer: tried again)
                 refused += pair
                 if (why == "other_clip") p.forgetMixes()
                 p.needPrep()
@@ -641,7 +660,10 @@ object Together {
         if (l.loading == true && readied != "${l.key}${l.at}" && p.canStart) { readied = "${l.key}${l.at}"; App.main { attempt { send("/Ready", "POST", mapOf("key" to l.key)) } } }
         if (starting != null) return
         val x = p.exact
-        if (l.at - zero - now <= 0 && !holding && x != null) {
+        // (it plays already, and is on its way to be there at that moment: only what is counted from is new, and nothing is set anew)
+        val ahead = l.at - zero - now
+        if (ahead > 0 && !holding && !p.adrift && x != null) spot(Place(l.key, l.position, true))?.let { if (abs(x * 1000 - (it - ahead)) < 25) return }
+        if (ahead <= 0 && !holding && x != null) {
             // (looked at just now, against where it should be just now)
             val d = x * 1000 - place(l, ServerClock.host() + zero).let { spot(it) ?: it.pos }
             off = d
