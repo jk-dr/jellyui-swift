@@ -10,7 +10,7 @@ full 5 4 9 3
 key MEDIA_PAUSE; sleep 1
 tap $SHARE; sleep 2; shot menu
 tap_text "Invite to queue"; sleep 3; shot setup
-tap_text "Approve external songs"; sleep 1
+tap_text "Require approval"; sleep 2; shot choices; tap_text "External Only"; sleep 1
 tap_text "Start inviting"; sleep 3; shot going
 guest '{"name":"Sam"}'; guest '{"name":"Alex","song":8,"external":true}'; guest '{"name":"Alex","song":10,"external":true}'; sleep 4; shot asked
 [ -n "$(at_text "Late Words")" ] || fail "the request is not shown"
@@ -40,4 +40,11 @@ guest '{"name":"Alex","online":"Harbour Lights","free":true}'; sleep 4
 [ "$(said r5)" -ge 1 ] || fail "an online song was not queued"
 key MEDIA_NEXT; sleep 2; key MEDIA_NEXT; sleep 2; key MEDIA_NEXT
 wait_request "/YtSearch/Ensure/"; sleep 3; shot online
+# guests see what comes next, and what they press is done once
+puts() { curl -fsS -G --data-urlencode "path=/Invite/$1" "$SERVER/__log" | python3 -c 'import json, sys; print(len(json.load(sys.stdin)))'; }
+[ "$(puts Queue)" -ge 2 ] || fail "guests are not told what comes next"
+key MEDIA_PLAY; sleep 2
+guest '{"name":"Alex","do":"pause"}'; sleep 3
+[ "$(puts Commands/c1)" -ge 1 ] || fail "a guest's press was not confirmed"
+curl -fsS -G --data-urlencode "path=/Invite/Queue" "$SERVER/__log" | python3 -c 'import json, sys; sys.exit(json.load(sys.stdin)[-1]["body"]["playing"])' || fail "a guest's pause did not pause"
 assert_no_crash

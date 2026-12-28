@@ -1321,7 +1321,8 @@ def shown(h, l):
     if not l:
         return None
     here = l["device"] == device(h)
-    return dict({k: v for k, v in l.items() if k not in ("me", "ids", "device", "said")}, here=here, now=soon(0),
+    l["commands"] = [c for c in l["commands"] if time.time() - c["at"] < 20]
+    return dict({k: v for k, v in l.items() if k not in ("me", "ids", "device", "said")}, here=here, now=soon(0), commands=l["commands"] if here else [],
                 requests=[r if here else {k: v for k, v in r.items() if k != "itemId"} for r in l["requests"]])
 
 
@@ -1338,12 +1339,15 @@ def guest(o):
     if not g:
         g = {"id": "g%d" % (len(l["guests"]) + 1), "name": o["name"], "state": "waiting" if l["askGuests"] else "in", "added": 0, "account": bool(o.get("account"))}
         l["guests"].append(g)
+    if o.get("do"):
+        l["said"]["cid"] = l["said"].get("cid", 0) + 1
+        l["commands"].append({"cid": "c%d" % l["said"]["cid"], "do": o["do"], "by": o["name"], "at": time.time()})
     if o.get("song") or o.get("online"):
         it = S.found_online(o["online"], 0) if o.get("online") else S.lib.items[mk(KIND["song"], int(o["song"]))]
         rid, ext = "r%d" % (len(l["ids"]) + 1), bool(o.get("external") or o.get("online"))
         l["ids"][rid] = it["Id"]
         r = {"rid": rid, "guest": g["id"], "name": g["name"], "title": it["Name"], "artist": ", ".join(it["Artists"]), "cover": "/Items/%s/Images/Primary?fillWidth=120&fillHeight=120" % it["Id"], "seconds": it["RunTimeTicks"] // SEC, "external": ext, "state": "waiting"}
-        if o.get("free") or not l["askSongs"] and not ext:
+        if o.get("free") or l["approval"] == "none" or l["approval"] == "external" and not ext:
             r.update(itemId=it["Id"], state="accepted")
         l["requests"].append(r)
     S.push({"type": "invite"})
@@ -1364,12 +1368,12 @@ def _(h):
         if S.sw["invitehome"]:
             raise Bad(409, '{"error": "no_address"}')
         S.invite = l = {"me": h.me, "device": "another" if S.sw["inviteaway"] else device(h), "said": {}, "ids": {}, "url": h.base() + "/Monarth/Join#pretend-%08x" % random.getrandbits(32), "ends": soon(60 * o.get("hours", 4)), "rotate": o.get("rotate", 20),
-                        "askGuests": o.get("askGuests", True), "askSongs": o.get("askSongs", True), "paused": None, "guests": [], "requests": []}
+                        "askGuests": o.get("askGuests", True), "askSongs": o.get("askSongs", True), "approval": o.get("approval") or ("all" if o.get("askSongs", True) else "none"), "playback": o.get("playback", "none"), "commands": [], "paused": None, "guests": [], "requests": []}
         recode(l)
     elif not l:
         raise Bad(404)
     else:
-        l.update({k: v for k, v in o.items() if k in ("rotate", "askGuests", "askSongs")})
+        l.update({k: v for k, v in o.items() if k in ("rotate", "askGuests", "askSongs", "approval", "playback")})
         if "rotate" in o:
             recode(l)
     told(h, l)
@@ -1422,6 +1426,22 @@ def _(h, rid):
         S.sw["invitelost"] -= 1
         raise Bad(503)
     h.ok(dict({"state": "accepted"}, **({"itemId": l["ids"][rid]} if here else {})) if yes else {"state": "refused"})
+
+
+@on("/Monarth/Invite/Commands/{}", "POST")
+def _(h, cid):
+    l = invited(h)
+    if not l:
+        raise Bad(404)
+    l["commands"] = [c for c in l["commands"] if c["cid"] != cid]
+    h.send(204, b"")
+
+
+@on("/Monarth/Invite/Queue", "PUT")
+def _(h):
+    if not invited(h):
+        raise Bad(404)
+    h.send(204, b"")
 
 
 @on("/Monarth/Invite/Now", "PUT")
