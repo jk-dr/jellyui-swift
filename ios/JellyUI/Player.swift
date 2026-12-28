@@ -476,7 +476,7 @@ final class PlayerModel {
         // at the end of an endless queue: wait for the songs on their way (topUp carries on from here)
         if fetchingMore { pendingEnd = auto; return }
         if repeatMode == "all", let j = playableIndex(from: 0, step: 1) { jump(to: j, auto: auto) }
-        else if Invite.shared.live != nil { waitForSongs() }
+        else if Invite.shared.hosting { waitForSongs() }
         else if auto { report("Stopped"); load(autoplay: false); atEnd = true; seeks += 1 } // back at its start, stopped, though the bar stays at the end (not started and paused: that was heard, and told the server it was playing)
         else { stop() }
     }
