@@ -1804,6 +1804,7 @@ final class Together {
     /// The queue changed on this device: the server gets it, and with it the others.
     func changed() {
         guard on, !applying else { return }
+        if editing == nil, PlayerModel.shared.queue.map(\.tk) == base.map(Optional.some) { return } // (the same songs in the same order: only what is known about one is new)
         editRev += 1
         let mine = editRev
         editing?.cancel()

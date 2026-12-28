@@ -333,6 +333,7 @@ object Together {
     /** The queue changed on this device: the server gets it, and with it the others. */
     fun changed() {
         if (!on || applying) return
+        if (editing?.isActive != true && PlayerModel.queue.map { it.tk } == base) return // (the same songs in the same order: only what is known about one is new)
         val mine = ++editRev
         editing?.cancel()
         editing = App.main { delay(150); push(mine, null) }

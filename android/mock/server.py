@@ -1744,8 +1744,9 @@ def room(o):
         r = S.room = Room(bool(o.get("own")))  # own: a room on another device of the same person
         r.away = r.owner
         r.may, S.code = o.get("may", "control"), o.get("code", "0427" if S.sw["digits"] else "8HFVCG")
-        r.queue = [entry({"key": "p%d" % i, "itemId": "50%030d" % n}) for i, n in enumerate(o["start"])]
-        r.set("p0", o.get("position", 0), True, 600)
+        S.rooms = getattr(S, "rooms", 0) + 1 # (every song in every room has a key of its own)
+        r.queue = [entry({"key": "r%dp%d" % (S.rooms, i), "itemId": "50%030d" % n}) for i, n in enumerate(o["start"])]
+        r.set(r.queue[0]["key"], o.get("position", 0), True, 600)
     elif "lead" in o:  # the host role goes to d1 (whose invitation it is) or d2
         r.lead = o["lead"]
         r.tell()
