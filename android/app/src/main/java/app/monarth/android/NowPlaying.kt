@@ -168,15 +168,16 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
     val low = Animatable(0f)
     val high = Animatable(0f)
     /** how far the page rides up with the list. What stands above the controls keeps its place while they spring past the small queue, and is
-     *  pushed along only once they reach it: under the header with lyrics, under the name without */
+     *  pushed along only once they reach the header. Without lyrics the cover and the name go with the controls, spring and all */
     fun rides(): Float {
-        val g = geo; val free = g.H - g.foot - g.bottom - g.lift
-        val room = if (showsLyrics) free - (g.top + 76) else (free - (g.top + 64)).let { (it - nameH.value - Places.side(W, it)) / 2 }
+        val g = geo
+        if (!showsLyrics) return g.range * min(1f, high.value)
+        val room = g.H - g.foot - g.bottom - g.lift - (g.top + 76)
         return maxOf(0f, g.range * min(1f, high.value), g.lifted(qp) - g.lift - max(0f, room))
     }
     private fun page(level: Float, spec: AnimationSpec<Float>, holds: Boolean = false) {
         scope.launch { low.animateTo(level.coerceIn(0f, 1f), spec) }
-        scope.launch { high.animateTo(if (holds) 0f else (level - 1).coerceIn(0f, 1f), spec) }
+        scope.launch { high.animateTo(if (holds && showsLyrics) 0f else (level - 1).coerceIn(0f, 1f), spec) }
     }
     val drift = Animatable(Offset.Zero, Offset.VectorConverter)
     /** 1 while it is held: a touch larger */
@@ -258,7 +259,7 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
     override val canLyrics: Boolean get() = !Settings.lyricsHidden && (loading || lines.isNotEmpty())
     override val showsLyrics: Boolean get() = on && (loading || lines.isNotEmpty())
     override val atRest: Boolean get() = sheet.value == 0f && !leaving
-    override fun places() = if (plan.phone) Places.of(W, geo, low.value.coerceIn(0f, 1f), rides(), nameH.value) else plan.stand(nameH.value).art.let { Places(it, it) }
+    override fun places() = if (plan.phone) Places.of(W, geo, if (showsLyrics) low.value.coerceIn(0f, 1f) else max(0f, low.value), rides(), nameH.value) else plan.stand(nameH.value).art.let { Places(it, it) }
 
     private var lookFrom by mutableStateOf(CoverLook())
     private var lookTo by mutableStateOf(CoverLook())
@@ -316,8 +317,8 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
      *  overshoots a little and springs back into place, and so does the small queue reached from above */
     override fun setQueue(level: Float, elastic: Boolean) {
         val spec: AnimationSpec<Float> = if (elastic || (level == 1f && qp > 1.03f)) springy(0.42f, 0.6f, FINE) else springy(0.3f, 0.92f, FINE)
-        // (the lyrics and what is above them: there without the bounce)
-        page(level, springy(0.3f, if (level == 1f) 1f else 0.92f, FINE))
+        // (the lyrics and what is above them: there without the bounce. No lyrics: the cover and the name bounce with the rest)
+        page(level, if (showsLyrics && level == 1f) springy(0.3f, 1f, FINE) else spec)
         scope.launch { this@FullState.level.animateTo(level, spec) }
     }
 
