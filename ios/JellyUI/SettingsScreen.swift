@@ -1284,6 +1284,7 @@ private struct PasswordSheet: View {
         guard hosting else { return }
         if obeyed.insert(c.cid).inserted {
             let p = PlayerModel.shared
+            DebugLog.log("invite", "a guest: \(c.do)\(p.video == nil ? "" : ", not during a video")")
             if p.video == nil {
                 switch c.do {
                 case "next": p.nextSong()
@@ -1292,7 +1293,7 @@ private struct PasswordSheet: View {
                 case "pause": if p.isPlaying { p.pause() }
                 case "jump":
                     let k = c.key ?? c.index.flatMap { i in sent.flatMap { $0.keys.indices.contains(i) ? $0.keys[i] : nil } }
-                    if let s = upcoming().first(where: { $0.key == k }) { p.jump(to: s.at) }
+                    if let s = upcoming().first(where: { $0.key == k }) { p.jump(to: s.at) } else { DebugLog.log("invite", "not in the queue any more") }
                 default: break
                 }
             }
