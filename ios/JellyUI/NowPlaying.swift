@@ -1289,11 +1289,12 @@ private struct ShareButton: View {
             if Together.shared.guest {
                 Button(role: .destructive) { Together.shared.leave() } label: { Label("Leave \(Together.shared.room?.name ?? "Invitation")", sym: "rectangle.portrait.and.arrow.right") }
             } else if Invite.shared.can {
-                if Together.shared.on { Button { Together.shared.leave() } label: { Label("Stop Listening Together", sym: "rectangle.portrait.and.arrow.right") } }
+                if Together.shared.on { Button { Together.shared.leave() } label: { Label(Together.shared.leads ? "Stop Listening Together" : "Leave Invitation", sym: "rectangle.portrait.and.arrow.right") } }
                 // (also while the person's other device has an invitation: this one may join it)
                 else if !Invite.shared.hosting { Button { Together.shared.open = true } label: { Label("Join Invitation", sym: "person.2") } }
             }
-            if Invite.shared.can, !Together.shared.guest { Button { Invite.shared.show() } label: { Label(Invite.shared.live == nil ? "Create Invitation" : waiting == 0 ? "Invitation" : "Invitation (\(waiting) waiting)", systemImage: "person.2") } }
+            // (made on another of the person's devices: that one shows its code)
+            if Invite.shared.can, !Together.shared.guest, Invite.shared.live == nil || Invite.shared.hosting { Button { Invite.shared.show() } label: { Label(Invite.shared.live == nil ? "Create Invitation" : waiting == 0 ? "Invitation" : "Invitation (\(waiting) waiting)", systemImage: "person.2") } }
         } label: {
             SVGPath(d: SHARE_D).stroke(away ? Color.pink : ink.color(), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
                 .frame(width: 24, height: 24)

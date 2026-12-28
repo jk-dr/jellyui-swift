@@ -530,16 +530,19 @@ final class ServerClock {
     /// what to add to it for the server's time; nil: not known yet
     private(set) var offset: Double?
     private var got: [(at: Double, trip: Double, off: Double)] = []
+    private var told = 0.0
     private var task: Task<Void, Never>?
     var now: Double? { offset.map { Self.host() + $0 } }
 
-    /// Asks eight times, then again every minute, until `stop`.
+    /// Asks a dozen times, then a few times every ten seconds, until `stop`: over mobile data most answers are slow one way, and only
+    /// the odd quick one tells the time well.
     func start() {
         task?.cancel()
         task = Task {
             while !Task.isCancelled {
-                for _ in 0..<8 { LiveSocket.shared.askTime(); try? await Task.sleep(for: .milliseconds(130)) }
-                try? await Task.sleep(for: .seconds(got.isEmpty ? 1 : 60))
+                for _ in 0..<(got.count < 12 ? 12 : 4) { LiveSocket.shared.askTime(); try? await Task.sleep(for: .milliseconds(110)) }
+                try? await Task.sleep(for: .seconds(got.isEmpty ? 1 : 10))
+                if let g = got.min(by: { $0.trip < $1.trip }), Self.host() - told > 30_000 { told = Self.host(); DebugLog.log("together", String(format: "clock: quickest answer %.0f ms, usual %.0f", g.trip, got.map(\.trip).sorted()[got.count / 2])) }
             }
         }
     }
@@ -550,7 +553,7 @@ final class ServerClock {
     /// The answers that were quickest on their way say it best: the middle one of the three quickest of the last minutes.
     func take(_ sent: Double, _ came: Double, _ left: Double, _ back: Double) {
         guard task != nil, back >= sent else { return }
-        got = got.filter { back - $0.at < 150_000 }
+        got = got.filter { back - $0.at < 400_000 }
         got.append((back, (back - sent) - (left - came), ((came - sent) + (left - back)) / 2))
         let best = got.sorted { $0.trip < $1.trip }.prefix(3).map(\.off).sorted()
         offset = best[best.count / 2]

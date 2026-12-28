@@ -27,7 +27,7 @@ struct JellyUIApp: App {
             // places watched in downloads with no connection go to the server when the app comes back
             .onChange(of: scenePhase) { _, p in
                 if p == .active && session.isSignedIn { Invite.shared.nudge(); Task { await VideoDownloads.shared.sync() }; Task { await LyricsStore.shared.syncSaved() }; PlayerModel.shared.fixFileNames(); LiveSocket.shared.start() }
-                if p == .background, !Together.shared.on { LiveSocket.shared.stop() } // (listening together goes on in a pocket: what the others press is heard there too)
+                if p == .background, !Together.shared.on, !Invite.shared.hosting { LiveSocket.shared.stop() } // (listening together goes on in a pocket: what the others press is heard there too)
             }
             .task { if session.isSignedIn { LiveSocket.shared.start() } }
             .transaction { if Front.away { $0.animation = nil; $0.disablesAnimations = true } } // (out of sight nothing moves to its place)

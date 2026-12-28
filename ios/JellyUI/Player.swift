@@ -676,6 +676,12 @@ final class PlayerModel {
     /// the streaming song was skipped in: its saved copy takes over once it is in, so the lyrics line up
     @ObservationIgnored private var realign: String?
     private func songSaved(_ id: String) {
+        if Together.shared.on {
+            guard loose == id else { return }
+            loose = nil
+            if current?.id == id, !onFile { DebugLog.log("together", "on from its saved copy"); Together.shared.again() }
+            return
+        }
         guard realign == id else { return }
         realign = nil
         guard current?.id == id, !onFile, pendingStart == nil, let f = SongCache.shared.cached(id) else { return }
@@ -1044,12 +1050,18 @@ final class PlayerModel {
         return t.isFinite ? t : nil
     }
     @ObservationIgnored private var startToken = 0
+    var fromFile: Bool { onFile }
+    /// a stream was sent to a place: where it lands is up to a second off what it says, so its saved copy takes over as soon as it is in
+    @ObservationIgnored private var loose: String?
+    /// since when its place can't be reached in what has come in
+    @ObservationIgnored private var unreached: (id: String, since: Double)?
     /// Starts the song so that it is where `place` says at every moment (`place`: a moment of this phone's clock in ms to a place in s),
     /// at `from` at the earliest. False: it couldn't, or something else was asked of it meanwhile.
     func start(from: Double, _ place: @escaping (Double) -> Double) async -> Bool {
         startToken += 1
         let tok = startToken
-        guard let av = currentAV, player.currentItem === av else { return false }
+        guard let av = currentAV, player.currentItem === av, let song = current else { return false }
+        if !onFile, SongCache.shared.cached(song.id) != nil { go(to: index, at: max(0, place(max(from, ServerClock.host())))); return false }
         func same() -> Bool { startToken == tok && currentAV === av && !Task.isCancelled }
         for _ in 0..<400 where av.status == .unknown { try? await Task.sleep(for: .milliseconds(20)); if !same() { return false } }
         guard av.status == .readyToPlay else { return false }
@@ -1061,6 +1073,13 @@ final class PlayerModel {
         pendingStart = nil; seekToken += 1; seekTarget = s; position = s; seeks += 1
         _ = await player.seek(to: Mix.t(s), toleranceBefore: .zero, toleranceAfter: .zero)
         guard same() else { return false }
+        let there = player.currentTime().seconds
+        if s > 0.02, !onFile { if loose != song.id { DebugLog.log("together", "streams: fetched whole") }; loose = song.id; if !isOnline(song) { SongCache.shared.fetch(song) } }
+        if abs(there - s) > 0.05 || !there.isFinite {
+            // what has come in doesn't reach that far: silent until it does or the song is saved, but not for long
+            if unreached?.id != song.id { unreached = (song.id, ServerClock.host()); DebugLog.log("together", String(format: "asked for %.1f s, got %.1f", s, there)) }
+            if ServerClock.host() - (unreached?.since ?? 0) < 8000 { seekTarget = nil; return false }
+        } else { unreached = nil }
         _ = await player.preroll(atRate: 1)
         guard same() else { return false }
         t = max(t, ServerClock.host() + 40) // (the preparing took longer than thought: it comes in a little later, further on)

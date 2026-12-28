@@ -176,7 +176,8 @@ enum Tour {
                     DebugLog.log("lock", "at \(PlayerModel.shared.exact ?? -1) host \(ServerClock.host())")
                 }
                 case "join": Together.shared.open = true
-                case "code": Together.shared.join(code: Together.code(in: "https://example.com/i#k=abc&c=8hfvcg") ?? "")
+                case "code": Together.shared.join(code: Together.code(in: "https://example.com/i#k=abc&c=\(Together.shared.digits > 0 ? "0427" : "8hfvcg")") ?? "")
+                case "scan": if let c = Together.scanned("https://example.com/Monarth/Join#s3cret-s3cret-s3cret-s3cret-1234&c=0427") { DebugLog.log("together", "scanned \(c.keys.first ?? "")"); Together.shared.join(with: c) }
                 case "link": Together.shared.open = true; Together.shared.find(["secret": "s3cret"])
                 case "yes": Together.shared.join()
                 case "leave": Together.shared.leave()

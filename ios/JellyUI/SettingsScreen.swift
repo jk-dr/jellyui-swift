@@ -1536,24 +1536,28 @@ final class Together {
     }
     func typing() { joinTask?.cancel(); if stage != .typing { stage = .typing }; failed = nil }
 
-    /// who has an invitation running on this server, to choose from
-    struct Host: Decodable, Equatable, Identifiable { var id: String; var name: String; var own: Bool? }
-    private(set) var hosts: [Host] = []
-    func findHosts() async {
-        struct Got: Decodable { var hosts: [Host] }
+    /// how many digits a code has; 0: a server from before, with six letters and numbers (kept, for the page to open as it will be)
+    private(set) var digits = UserDefaults.standard.integer(forKey: "joinDigits")
+    func askDigits() async {
+        struct Got: Decodable { var digits: Int? }
         guard let d = try? await Api.request("/Monarth/Together/Active", quiet: true, live: true, keep: false), let g = try? JSONDecoder().decode(Got.self, from: d) else { return }
-        if g.hosts != hosts { hosts = g.hosts }
+        if (g.digits ?? 0) != digits { digits = g.digits ?? 0; UserDefaults.standard.set(digits, forKey: "joinDigits") }
     }
     /// The code in a scanned picture of an invitation. Only that: the address in it is never opened, the person's own server is asked.
     static func code(in text: String) -> String? {
-        text.firstMatch(of: /[?&#]c=([A-Za-z0-9]{6})(?![A-Za-z0-9])/).map { String($0.1).uppercased() }
+        text.firstMatch(of: /[?&#]c=([0-9]{4}|[A-Za-z0-9]{6})(?![A-Za-z0-9])/).map { String($0.1).uppercased() }
     }
-    /// Scanned, or typed for the chosen host: straight in.
-    func join(code c: String, host: String? = nil) {
-        code = ["code": c]
-        if let host { code["host"] = host }
+    /// What to join with from a scanned picture of an invitation: its secret (that stays the same while the code changes), or else the code.
+    static func scanned(_ text: String) -> [String: String]? {
+        if let m = text.firstMatch(of: /\/Join#([A-Za-z0-9_\-]{16,128})(?![A-Za-z0-9_\-])/) { return ["secret": String(m.1)] }
+        return code(in: text).map { ["code": $0] }
+    }
+    /// Scanned or typed: straight in.
+    func join(code c: String) { join(with: ["code": c]) }
+    func join(with c: [String: String]) {
+        code = c
         stage = .looking; failed = nil
-        enter(hosts.first { $0.id == host }?.name ?? "")
+        enter("")
     }
     /// (a link: whose it is was shown first)
     func join() {
@@ -1575,7 +1579,7 @@ final class Together {
                     let who = a.name ?? name
                     if stage != .waiting(who) { stage = .waiting(who) }
                 } catch {
-                    if !Task.isCancelled { stage = .typing; failed = with["host"] != nil && (error as? ApiError)?.message == "no_code" ? "Wrong code or wrong host." : Self.why(error) }
+                    if !Task.isCancelled { stage = .typing; failed = Self.why(error) }
                     return
                 }
                 try? await Task.sleep(for: .seconds(2))
@@ -1632,6 +1636,7 @@ final class Together {
     private func enter(_ r: Room) {
         DebugLog.log("together", "in, \(r.owner ? "as the host" : "as a guest"), \(r.queue?.count ?? 0) songs")
         ServerClock.shared.start()
+        SongCache.shared.together = true
         away = false; line = nil; base = []
         let p = PlayerModel.shared
         if !r.owner { p.more = nil }
@@ -1655,19 +1660,22 @@ final class Together {
     /// Over, or left: what is queued stays; a guest's music stops.
     private func left() {
         guard on else { return }
-        let was = guest
+        let was = !leads
         DebugLog.log("together", "out")
         ticking?.cancel(); ticking = nil; editing?.cancel(); editing = nil
         room = nil; line = nil; base = []
         ServerClock.shared.stop()
+        SongCache.shared.together = false
         let p = PlayerModel.shared
         p.cancelStart(); p.nudge(1)
-        if Front.away { LiveSocket.shared.stop() }
+        if Front.away, !Invite.shared.hosting { LiveSocket.shared.stop() }
         if was { p.pause() }
         p.needPrep()
     }
+    /// this phone is the one the others joined, not only one more with the same account: leaving ends it for everybody
+    var leads: Bool { on && room?.owner == true && (Invite.shared.hosting || Invite.shared.live == nil) }
     func leave() {
-        let all = room?.owner == true
+        let all = leads
         left()
         Task { _ = try? await send(all ? "?all=true" : "", "DELETE") }
     }
@@ -1887,8 +1895,19 @@ final class Together {
     @ObservationIgnored private(set) var away = false
     /// how far off this device was when last looked at, in ms
     @ObservationIgnored private(set) var off: Double?
+    @ObservationIgnored private var noted = 0.0
+    /// what was last started at its moment here (not come to by itself from the song before)
+    @ObservationIgnored private var begun = ""
     /// how much later the sound comes out than the phone knows (a speaker's own delay), in ms
     private var delay: Double { UserDefaults.standard.double(forKey: "togetherDelay") }
+
+    /// the song is to be opened anew (a better copy of it is there): at its place
+    func again() {
+        guard on, let l = line, let i = PlayerModel.shared.queue.firstIndex(where: { $0.tk == place(l).key }) else { return }
+        starting?.cancel(); starting = nil
+        applying = true; PlayerModel.shared.go(to: i, at: place(l).pos / 1000); applying = false
+        step()
+    }
 
     func stopHere() { guard on, !applying else { return }; away = true; starting?.cancel(); PlayerModel.shared.cancelStart() }
     /// True: it goes on along with the others.
@@ -1956,9 +1975,11 @@ final class Together {
             // (looked at just now, against where it should be just now)
             let d = x * 1000 - (place(l, at: ServerClock.host() + zero).pos + delay)
             off = d
+            if now - noted > 5000 || abs(d) >= 25 && now - noted > 900 { noted = now; DebugLog.log("together", String(format: "off %.0f ms, %@", d, p.fromFile ? "saved" : "stream")); DebugLog.flush() }
             if abs(d) < 25 { p.nudge(1); return }
             // (a little off, as after the change to the next song: a touch faster or slower until it fits, rather than a gap)
-            if abs(d) < 300 { let by: Float = abs(d) < 60 ? 0.03 : 0.06; p.nudge(d > 0 ? 1 - by : 1 + by); return }
+            // (just started, and that far off: again, at once. Heard next to another phone, seconds of catching up are worse)
+            if abs(d) < (begun == e.key ? 100 : 300) { let by: Float = abs(d) < 60 ? 0.03 : 0.06; p.nudge(d > 0 ? 1 - by : 1 + by); return }
             DebugLog.log("together", String(format: "off by %.0f ms: set again", d))
         }
         guard p.canStart, !holding else { return } // (still on its way: with the next look)
@@ -1968,7 +1989,7 @@ final class Together {
                 let x = self.place(l, at: h + zero)
                 return ((x.key == key ? x.pos : 0) + self.delay) / 1000
             }
-            if !Task.isCancelled { self.starting = nil; if ok { DebugLog.log("together", "started") } }
+            if !Task.isCancelled { self.starting = nil; if ok { self.begun = key; DebugLog.log("together", "started \(p.fromFile ? "saved" : "stream")") } }
         }
     }
 }
@@ -2207,16 +2228,17 @@ struct InviteSheet: View {
     }
 }
 
-/// Joining somebody's invitation: the camera for its QR code, or whose it is and the six characters. Either way straight in.
+/// Joining somebody's invitation: the camera for its QR code, or the code typed. Either way straight in.
 struct JoinSheet: View {
     @State private var tog = Together.shared
     @State private var code = ""
-    @State private var host = ""
     @FocusState private var typing: Bool
+    /// the boxes for the code, in place of the camera
+    @State private var manual = false
     @State private var tall: CGFloat = 560
     @State private var camera = AVCaptureDevice.authorizationStatus(for: .video)
     /// the code last read: a picture held before the camera is read many times a second
-    @State private var seen: (code: String, at: Date)?
+    @State private var seen: (code: [String: String], at: Date)?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -2238,12 +2260,13 @@ struct JoinSheet: View {
                     who(name.isEmpty ? "Your other device" : name, "Connecting")
                     big("Cancel", Color.danger, Color.surfaceHi) { tog.cancel(); code = "" }
                 default:
-                    // (the keyboard needs the room)
-                    if !typing { finder.transition(.opacity) }
-                    if !tog.hosts.isEmpty {
-                        SGroup { SelectRow(label: "Host", options: (tog.hosts.count > 1 ? [Option(value: "", label: "Choose")] : []) + tog.hosts.map { Option(value: $0.id, label: $0.own == true ? "Your other device" : $0.name) }, value: $host) }.padding(.bottom, -24)
+                    if manual {
+                        tiles.padding(.vertical, 8)
+                        big("Scan QR Code", .white, Color.surfaceHi) { typing = false; manual = false; code = ""; tog.typing() }
+                    } else {
+                        finder
+                        big("Manual Code", .white, Color.surfaceHi) { tog.typing(); manual = true; DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { typing = true } }
                     }
-                    tiles
                     if let o = tog.other { big("Join your other device" + (o.song?.title.map { ": \($0)" } ?? ""), .black, .white) { tog.joinOther() } }
                 }
                 if let f = tog.failed { Text(f).font(.q(14)).foregroundStyle(Color.danger).multilineTextAlignment(.center).frame(maxWidth: .infinity) }
@@ -2254,12 +2277,11 @@ struct JoinSheet: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall = $0 }
         .frame(maxHeight: .infinity, alignment: .top)
         .presentationDetents([.height(tall)]).presentationDragIndicator(.visible).presentationBackground(Color(hex: 0x121214))
-        .animation(.easeInOut(duration: 0.2), value: typing)
+        .animation(.easeInOut(duration: 0.2), value: manual)
         .task {
             if camera == .notDetermined, AVCaptureDevice.default(for: .video) != nil { _ = await AVCaptureDevice.requestAccess(for: .video); camera = AVCaptureDevice.authorizationStatus(for: .video) }
         }
-        .task { while !Task.isCancelled { await tog.findHosts(); try? await Task.sleep(for: .seconds(5)) } }
-        .onChange(of: tog.hosts, initial: true) { _, h in if !h.contains(where: { $0.id == host }) { host = h.count == 1 ? h[0].id : "" } }
+        .task { await tog.askDigits() }
         .onChange(of: tog.failed) { _, f in if f != nil, !code.isEmpty { code = ""; typing = true } }
     }
 
@@ -2282,29 +2304,30 @@ struct JoinSheet: View {
         }
     }
     private func read(_ text: String) {
-        guard tog.stage == .typing, let c = Together.code(in: text), seen.map({ $0.code != c || Date().timeIntervalSince($0.at) > 4 }) ?? true else { return }
+        guard tog.stage == .typing, let c = Together.scanned(text), seen.map({ $0.code != c || Date().timeIntervalSince($0.at) > 4 }) ?? true else { return }
         seen = (c, Date())
         UINotificationFeedbackGenerator().notificationOccurred(.success)
-        tog.join(code: c)
+        tog.join(with: c)
     }
 
     /// (seen as it is written, not with onChange: that one skips changes that come quickly after each other.
     /// Kept as typed too: a field rewritten under the keyboard loses the letters that follow)
     private func typed(_ c: String) {
         guard c != code else { return }
-        let t = Self.clean(c)
-        code = c.count > 6 ? t : c
-        if t.count == 6 { typing = false; tog.join(code: t, host: host.isEmpty ? nil : host) } else if !t.isEmpty { tog.typing() }
+        let t = clean(c)
+        code = c.count > size ? t : c
+        if t.count == size { typing = false; tog.join(code: t) } else if !t.isEmpty { tog.typing() }
     }
     /// what of the text typed is a code
-    private var letters: String { Self.clean(code) }
-    private static func clean(_ c: String) -> String { String(c.uppercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.prefix(6)) }
+    private var letters: String { clean(code) }
+    private var size: Int { tog.digits > 0 ? tog.digits : 6 }
+    private func clean(_ c: String) -> String { String(c.uppercased().filter { $0.isASCII && ($0.isNumber || tog.digits == 0 && $0.isLetter) }.prefix(size)) }
     private var tiles: some View {
         ZStack {
-            TextField("", text: Binding(get: { code }, set: { typed($0) })).focused($typing).textInputAutocapitalization(.characters).autocorrectionDisabled().keyboardType(.asciiCapable).textContentType(.oneTimeCode)
-                .foregroundStyle(.clear).tint(.clear).frame(height: 56).accessibilityLabel("Code")
+            TextField("", text: Binding(get: { code }, set: { typed($0) })).focused($typing).textInputAutocapitalization(.characters).autocorrectionDisabled().keyboardType(tog.digits > 0 ? .numberPad : .asciiCapable).textContentType(.oneTimeCode)
+                .foregroundStyle(.clear).tint(.clear).frame(height: 56).accessibilityLabel("Manual Code")
             HStack(spacing: 7) {
-                ForEach(0..<6, id: \.self) { i in
+                ForEach(0..<size, id: \.self) { i in
                     let c = i < letters.count ? String(Array(letters)[i]) : ""
                     Text(c).font(.q(28)).foregroundStyle(.white).frame(maxWidth: 46, minHeight: 56).background(Color.surfaceHi, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .overlay { if typing, i == letters.count { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.pink, lineWidth: 1.5) } }
