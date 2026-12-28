@@ -99,11 +99,14 @@ struct MixJoin {
         if let solo { for k in ones.indices where ts[k] >= solo { ones[k] = 0 } }
         let apart = !a.isEmpty && near.contains { $0 > 0 } && zip(ones, near).filter { min($0, $1) > 0 }.count < Int(0.6 / step)
         let twos = apart ? near : ts.map { glow(b, second: true, $0) }
-        let w = max(1, Int(min(swift || apart ? 0.6 : over, (to - from) / 2) / step))
+        // (instruments handed over: the second song is only its drums and tune until then, however loud they are)
+        let held = Self.handing.contains(effect ?? "") ? solo ?? 0 : 0
+        let w = max(1, Int(min(swift || apart || held > 0 ? 0.6 : over, (to - from) / 2) / step))
         var far = 0.0
         let raw = ts.indices.map { i -> Double in
             let k = Self.eased(slowShare(ts[i]))
             if i >= n - w { far = 1 }
+            else if ts[i] < held { }
             else if let c = chop, ts[i] >= c { if !caught || ts[i] >= starts { far = 1 } }
             else if a.isEmpty { far = max(far, k) }
             else if twos[i] == 0, share(ts[i]) < 0.5 { }
@@ -121,6 +124,19 @@ struct MixJoin {
     private var swift: Bool { caught || quick && (chop.map { starts <= $0 + 0.02 } ?? true) }
     /// until then both songs are on the screen
     var shownTo: Double { min(joinB, max(heard.to, starts) + (swift ? 0.7 : 0)) }
+    /// joins in which the songs hand over their instruments one after another: the second one's play long before its voice is heard
+    static let handing: Set<String> = ["relay", "modulate", "leads", "borrow", "newband", "trade"]
+    /// How the background's colours go over. As all the rest does (`way`); where the instruments are handed over they go ahead of it, by how much is
+    /// heard of each song. They never turn back, and are the second song's no later than the rest.
+    func tone(_ way: MixCourse) -> MixCourse {
+        guard Self.handing.contains(effect ?? "") else { return way }
+        let step = 0.05, from = min(heard.from, way.from), to = max(shownTo, way.from + way.step * Double(way.v.count - 1), from + step)
+        var far = 0.0
+        return MixCourse(from: from, step: step, v: (0...Int(((to - from) / step).rounded(.up))).map { i in
+            let t = from + Double(i) * step
+            far = max(far, way.at(t), Self.eased(slowShare(t))); return far
+        })
+    }
     /// The same, around the moment the second song becomes the current one.
     var atSwitch: MixCourse {
         let half = max(0.05, min(quick ? 0.3 : 1, switchAt - heard.from, heard.to - switchAt))

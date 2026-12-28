@@ -1422,7 +1422,7 @@ private struct MixEdges: View {
     let tint: EdgeTint, on: Bool
     var body: some View {
         Tinted(tint: tint) { EdgeFades(top: $0.top, bottom: $0.bottom) }
-            .followsMix(on) { MixSweep.shared.k = $0; MixSweep.shared.turn = $1 }
+            .followsMix(on) { MixSweep.shared.k = $0; MixSweep.shared.turn = $1; MixSweep.shared.tone = $2 }
     }
 }
 /// under the risen controls
@@ -1441,7 +1441,7 @@ private struct Tinted<Content: View>: View {
     let tint: EdgeTint
     @ViewBuilder let content: (EdgeTint.Edges) -> Content
     var body: some View {
-        let p = tint.pair, k = MixSweep.shared.k
+        let p = tint.pair, k = MixSweep.shared.tone
         TimelineView(.animation(minimumInterval: 1 / 30, paused: tint.from == nil || p != nil || Away.shared.on)) { c in
             let e = tint.at(max(c.date, Date()))
             Blended(k: p == nil ? 0 : k, a: p?.a ?? e, b: p?.b ?? e, content: content)
@@ -1459,12 +1459,12 @@ private struct Blended<Content: View>: View, Animatable {
 
 private extension View {
     /// five times a second while a join is under way: how much of the screen is the second song's, glided to
-    func followsMix(_ on: Bool, _ set: @escaping (Double, Double) -> Void) -> some View {
+    func followsMix(_ on: Bool, _ set: @escaping (Double, Double, Double) -> Void) -> some View {
         task(id: on) {
             guard on else { return }
-            set(PlayerModel.shared.blendShare(), PlayerModel.shared.blendTurn())
+            set(PlayerModel.shared.blendShare(), PlayerModel.shared.blendTurn(), PlayerModel.shared.blendTone())
             while !Task.isCancelled {
-                withAnimation(.linear(duration: 0.2)) { set(PlayerModel.shared.blendShare(0.2), PlayerModel.shared.blendTurn(0.2)) }
+                withAnimation(.linear(duration: 0.2)) { set(PlayerModel.shared.blendShare(0.2), PlayerModel.shared.blendTurn(0.2), PlayerModel.shared.blendTone(0.2)) }
                 try? await Task.sleep(nanoseconds: 200_000_000)
                 await Front.wait()
             }

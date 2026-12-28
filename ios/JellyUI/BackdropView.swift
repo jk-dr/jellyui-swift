@@ -42,13 +42,15 @@ struct CoverPair: Equatable { let a: URL, b: URL; var quick = false }
     var k = 0.0
     /// the same for the cover and the name, which change over quickly as the lyrics are half way
     var turn = 0.0
+    /// the same for the background's colours, which go ahead where the songs hand over their instruments (`MixJoin.tone`)
+    var tone = 0.0
     static func part(_ k: Double, new: Bool, text: Bool) -> Double {
         guard text else { return new ? k : 1 - k }
         return min(1, max(0, new ? (k - 0.35) / 0.65 : (0.65 - k) / 0.65)) // (starts and ends with the cover)
     }
 }
 /// the second song's background
-struct SweepMask: View { var body: some View { Color.black.opacity(MixSweep.shared.k) } }
+struct SweepMask: View { var body: some View { Color.black.opacity(MixSweep.shared.tone) } }
 
 /// The colours of the screen's top and bottom edge. The backdrop sets them as it changes its own, and they go over as it does.
 @MainActor @Observable final class EdgeTint {
@@ -77,7 +79,7 @@ struct SweepMask: View { var body: some View { Color.black.opacity(MixSweep.shar
     fileprivate func show(_ e: Edges, over: Double) { a = at(Date()); b = e; len = over; from = a == b ? nil : Date() }
     fileprivate func rest() { a = b; from = nil }
     fileprivate func land(_ e: Edges, over: Double?) {
-        if let p = pair { a = p.a.to(p.b, MixSweep.shared.k) }
+        if let p = pair { a = p.a.to(p.b, MixSweep.shared.tone) }
         pair = nil; b = e
         if let over, a != b { len = over; from = Date() } else { a = b; from = nil }
     }
@@ -178,7 +180,7 @@ struct BackdropView: View {
     }
     private func colours(_ now: Date) -> [Float] {
         guard pair != nil, let p = clock.both else { return Lava.mix(a, b, amount(now)) }
-        let c = Lava.mix(p.a, p.b, Float(MixSweep.shared.k))
+        let c = Lava.mix(p.a, p.b, Float(MixSweep.shared.tone))
         clock.drawn = c
         return c
     }
@@ -186,14 +188,14 @@ struct BackdropView: View {
         if let s = sweep {
             // the second song's lamp is the one shown from here on (cut short before it was half way: the first one's)
             let done = cover == s.cover
-            a = done || MixSweep.shared.k > 0.5 ? s.b : s.a; b = a; fadeFrom = nil
+            a = done || MixSweep.shared.tone > 0.5 ? s.b : s.a; b = a; fadeFrom = nil
             if done { shownCover = s.cover } else if shownCover == s.cover { shownCover = nil }
-            let second = done || MixSweep.shared.k > 0.5
+            let second = done || MixSweep.shared.tone > 0.5
             tint.land(second ? tint.pair?.b ?? .init(EdgeTint.look(s.cover)) : tint.pair?.a ?? .init(EdgeTint.look(s.first)), over: nil)
             sweep = nil
             return
         }
-        let e = MixSweep.shared.k > 0.5 ? tint.pair?.b : tint.pair?.a
+        let e = MixSweep.shared.tone > 0.5 ? tint.pair?.b : tint.pair?.a
         tint.land(e ?? tint.b, over: 0.35)
         guard let c = clock.drawn else { clock.both = nil; return }
         clock.both = nil; clock.drawn = nil
