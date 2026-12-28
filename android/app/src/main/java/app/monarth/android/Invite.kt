@@ -10,6 +10,7 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.geometry.Size
 import android.content.Intent
@@ -439,8 +440,9 @@ fun InviteSheet() {
                     Going(l)
                     val at = l.guests.filter { !it.inside }; val inside = l.guests.filter { it.inside }; val asks = Invite.asks
                     if (!l.here) Txt("Made on another device: songs go to the queue there. You can still answer here.", q(14, DimText), Modifier.padding(start = 16.dp, end = 16.dp, bottom = 20.dp))
-                    if (at.isNotEmpty()) SGroup("Wants to join", if (at.any { !it.account }) "Without an account, a guest can type any name." else null) { for (g in at) row { Person(g) } }
-                    if (asks.isNotEmpty()) SGroup("Requests") {
+                    if (at.isNotEmpty()) { Head("Wants to join"); SGroup { for (g in at) row { Person(g) } } }
+                    if (asks.isNotEmpty()) Head("Requests")
+                    if (asks.isNotEmpty()) SGroup {
                         for (r in asks) row {
                             Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                                 Pic_(r.picture, Modifier.size(44.dp), 6.dp)
@@ -452,7 +454,7 @@ fun InviteSheet() {
                             }
                         }
                     }
-                    if (inside.isNotEmpty()) SGroup(if (inside.size == 1) "1 guest" else "${inside.size} guests") { for (g in inside) row { Person(g) } }
+                    if (inside.isNotEmpty()) { Head("Guests"); SGroup { for (g in inside) row { Person(g) } } }
                     SGroup {
                         row { StepperRow("New code every", l.rotate.toDouble(), 5.0..30.0, 5.0, every) { Invite.change("rotate", it.toInt()) } }
                         row { ToggleRow("Approve guests", l.askGuests) { Invite.change("askGuests", it) } }
@@ -491,6 +493,9 @@ private fun Going(l: Invite.Live) = Column(Modifier.fillMaxWidth().padding(botto
     Box(Modifier.tap(label = "Send the link") { runCatching { ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, l.url), null)) } }
         .fillMaxWidth().height(48.dp).background(Color.White, CircleShape), Alignment.Center) { Txt("Send the link", q(16, Color.Black)) }
 }
+
+@Composable
+private fun Head(t: String) = Txt(t, q(20, Color.White), Modifier.padding(start = 16.dp, bottom = 12.dp).semantics { heading() })
 
 @Composable
 private fun Person(g: Invite.Guest) = Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 4.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
