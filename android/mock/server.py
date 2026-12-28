@@ -40,6 +40,7 @@ SWITCHES = {
     "mixslow": 0,          # the first pair: no answer once, then pending this many times
     "mixhigh": True,       # joins have the "high" clip too
     "levels": "",          # how the two songs of a join are heard: "", "scratch", "first", "second", "early"
+    "unlisted": False,     # an online song can't be looked up before it is filed
     "invitehome": False,   # no public address is known: an invitation can't be made
     "invitelost": 0,       # that many answers about a request are lost on their way: it is done, and the app hears of a failure
     "inviteaway": False,   # the invitation belongs to another device of the account
@@ -323,7 +324,7 @@ def query(q):
     L = S.lib
     ids = split(q.get("ids"))
     if ids:
-        got = [S.find(i) for i in ids]
+        got = [S.find(i) for i in ids if not (S.sw["unlisted"] and norm(i) in S.online and norm(i) not in L.items)]
         return [x for x in got if x]
     parent, types = norm(q.get("parentid")), {t.lower() for t in split(q.get("includeitemtypes"))}
     deep = yes(q.get("recursive")) or bool(q.get("searchterm"))
@@ -1337,9 +1338,9 @@ def guest(o):
     if not g:
         g = {"id": "g%d" % (len(l["guests"]) + 1), "name": o["name"], "state": "waiting" if l["askGuests"] else "in", "added": 0, "account": bool(o.get("account"))}
         l["guests"].append(g)
-    if o.get("song"):
-        it = S.lib.items[mk(KIND["song"], int(o["song"]))]
-        rid, ext = "r%d" % (len(l["ids"]) + 1), bool(o.get("external"))
+    if o.get("song") or o.get("online"):
+        it = S.found_online(o["online"], 0) if o.get("online") else S.lib.items[mk(KIND["song"], int(o["song"]))]
+        rid, ext = "r%d" % (len(l["ids"]) + 1), bool(o.get("external") or o.get("online"))
         l["ids"][rid] = it["Id"]
         r = {"rid": rid, "guest": g["id"], "name": g["name"], "title": it["Name"], "artist": ", ".join(it["Artists"]), "cover": "/Items/%s/Images/Primary?fillWidth=120&fillHeight=120" % it["Id"], "seconds": it["RunTimeTicks"] // SEC, "external": ext, "state": "waiting"}
         if o.get("free") or not l["askSongs"] and not ext:
@@ -1362,7 +1363,7 @@ def _(h):
     elif h.command == "POST":
         if S.sw["invitehome"]:
             raise Bad(409, '{"error": "no_address"}')
-        S.invite = l = {"me": h.me, "device": "another" if S.sw["inviteaway"] else device(h), "said": {}, "ids": {}, "url": h.base() + "/Monarth/Join#pretend-secret", "ends": soon(60 * o.get("hours", 4)), "rotate": o.get("rotate", 20),
+        S.invite = l = {"me": h.me, "device": "another" if S.sw["inviteaway"] else device(h), "said": {}, "ids": {}, "url": h.base() + "/Monarth/Join#pretend-%08x" % random.getrandbits(32), "ends": soon(60 * o.get("hours", 4)), "rotate": o.get("rotate", 20),
                         "askGuests": o.get("askGuests", True), "askSongs": o.get("askSongs", True), "paused": None, "guests": [], "requests": []}
         recode(l)
     elif not l:

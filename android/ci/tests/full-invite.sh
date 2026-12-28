@@ -33,4 +33,10 @@ key BACK; sleep 1
 server_set '{"invitelost":2}'
 guest '{"name":"Alex","song":6,"free":true}'; sleep 22; shot lost
 [ "$(said r4)" -ge 1 ] || fail "a song whose answer was lost was not confirmed later"
+# a song from outside the library, which can't be looked up there yet: it is queued all the same, plays, and is filed
+server_set '{"unlisted":true}'
+guest '{"name":"Alex","online":"Harbour Lights","free":true}'; sleep 4
+[ "$(said r5)" -ge 1 ] || fail "an online song was not queued"
+key MEDIA_NEXT; sleep 2; key MEDIA_NEXT; sleep 2; key MEDIA_NEXT
+wait_request "/YtSearch/Ensure/"; sleep 3; shot online
 assert_no_crash

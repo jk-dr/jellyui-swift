@@ -183,8 +183,13 @@ object Invite {
     private var polling: Job? = null
     private var told: String? = null
     /** songs that are to be added, by request, until they are: an answer must not be lost with the connection, nor a song added twice */
-    private var owed: Map<String, String> = runCatching { json.decodeFromString<Map<String, String>>(Prefs.string("inviteOwed") ?: "{}") }.getOrDefault(emptyMap())
-        set(v) { field = v; Prefs.set("inviteOwed", json.encodeToString(v)) }
+    private var owed: Map<String, Owed> = runCatching { json.decodeFromString<Map<String, Owed>>(Prefs.string("inviteOwes") ?: "{}") }.getOrDefault(emptyMap())
+        set(v) { field = v; Prefs.set("inviteOwes", json.encodeToString(v)) }
+    @Serializable private data class Owed(val id: String, val title: String, val artist: String? = null, val seconds: Double? = null, val external: Boolean = false) {
+        /** A song that isn't in the library yet can't be looked up there: it is made as an online search result is, whose picture tag says so.
+         *  The server fetches it when it is played, and the player takes its details over once it is filed. */
+        val online get() = Item(id = id, name = title, type = "Audio", mediaType = "Audio", runTimeTicks = seconds?.let { (it * 10_000_000).toLong() }, imageTags = mapOf("Primary" to "yt"), artists = artist?.let { listOf(it) })
+    }
     /** requests whose song is in the queue: from then on the server is only told so again, until it has heard it */
     private var added: Set<String> = Prefs.strings("inviteAdded").toSet()
         set(v) { field = v; Prefs.set("inviteAdded", json.encodeToString(v.toList())) }
@@ -287,7 +292,7 @@ object Invite {
             try {
                 // (no item: the link was made on another device, which adds it)
                 val id = decode<Got>(Api.request("/Monarth/Invite/Requests/${r.rid}", method = "POST", body = mapOf("accept" to yes), quiet = true, keep = false)).itemId
-                if (yes && id != null && r.rid !in added) owed = owed + (r.rid to id)
+                if (yes && id != null && r.rid !in added) owed = owed + (r.rid to Owed(id, r.title, r.artist, r.seconds, r.external))
             } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 if ((e as? ApiError)?.status == 410) failed = "${r.title} can't be found any more." else if (r.open) failed = why(e) // (asked again with the next look)
             } finally { busy -= r.rid; turn++ }
@@ -305,8 +310,8 @@ object Invite {
         adding = true
         App.main {
             try {
-                for ((rid, id) in owed) {
-                    val it = try { Api.item(id) } catch (e: CancellationException) { throw e } catch (e: Exception) { if ((e as? ApiError)?.status == 404) null else break } // (tried again with the next look)
+                for ((rid, o) in owed) {
+                    val it = try { Api.item(o.id) } catch (e: CancellationException) { throw e } catch (e: Exception) { if ((e as? ApiError)?.status == 404) o.online.takeIf { o.external } else break } // (tried again with the next look)
                     if (rid !in owed) continue // (another invitation meanwhile: it comes with the next look)
                     val old = rid.startsWith("old ")
                     if (!old) added = added + rid
