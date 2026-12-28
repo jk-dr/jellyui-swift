@@ -159,6 +159,22 @@ enum Tour {
                 case "invite": Invite.shared.show()
                 case "party": Task { await Invite.shared.start(hours: 4, rotate: 20, askGuests: true, approval: "none", playback: "control", empty: true) }
                 case "partyq": Task { await Invite.shared.start(hours: 4, rotate: 20, askGuests: true, approval: "none", playback: "control") }
+                case "lock": Task { // starts at a moment a second ahead, five times, and says how far off it is after
+                    ServerClock.shared.start(); try? await Task.sleep(for: .seconds(2))
+                    DebugLog.log("lock", String(format: "clock %.3f ms", ServerClock.shared.offset ?? -1))
+                    for i in 0..<5 {
+                        let t0 = ServerClock.host() + 1000, p0 = 5.0 + Double(i) * 7
+                        let ok = await PlayerModel.shared.start(from: t0) { p0 + ($0 - t0) / 1000 }
+                        for _ in 0..<3 {
+                            try? await Task.sleep(for: .milliseconds(700))
+                            let h = ServerClock.host()
+                            DebugLog.log("lock", ok ? PlayerModel.shared.exact.map { String(format: "off by %.2f ms", ($0 - (p0 + (h - t0) / 1000)) * 1000) } ?? "still" : "no")
+                        }
+                    }
+                    PlayerModel.shared.nudge(1.03); try? await Task.sleep(for: .seconds(2)); PlayerModel.shared.nudge(1); try? await Task.sleep(for: .milliseconds(300))
+                    let t0 = 0.0; _ = t0
+                    DebugLog.log("lock", "at \(PlayerModel.shared.exact ?? -1) host \(ServerClock.host())")
+                }
                 case "strict": Invite.shared.change(["approval": "all"]); Invite.shared.change(["askGuests": false])
                 case "noinvite": Invite.shared.open = false
                 case "noeq": SongEq.shared.song = nil

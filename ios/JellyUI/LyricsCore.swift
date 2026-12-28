@@ -1,4 +1,5 @@
 import Foundation
+import CoreMedia
 
 // Port of the app's lyrics-core.ts: lines, lead times, break rows (three dots), and the current-line search.
 
@@ -522,6 +523,42 @@ extension Lyr {
 /// change, or an online song is saved, so nothing waits on the next poll. Until the server has it (a 404), this stays off until
 /// the app is next opened, and the polling it would replace carries on as before.
 @MainActor
+final class ServerClock {
+    static let shared = ServerClock()
+    /// this phone's own clock, in ms: the one the sound goes by, which is never set
+    nonisolated static func host() -> Double { CMClockGetTime(CMClockGetHostTimeClock()).seconds * 1000 }
+    /// what to add to it for the server's time; nil: not known yet
+    private(set) var offset: Double?
+    private var got: [(at: Double, trip: Double, off: Double)] = []
+    private var task: Task<Void, Never>?
+    var now: Double? { offset.map { Self.host() + $0 } }
+
+    /// Asks eight times, then again every minute, until `stop`.
+    func start() {
+        task?.cancel()
+        task = Task {
+            while !Task.isCancelled {
+                for _ in 0..<8 { LiveSocket.shared.askTime(); try? await Task.sleep(for: .milliseconds(130)) }
+                try? await Task.sleep(for: .seconds(got.isEmpty ? 1 : 60))
+            }
+        }
+    }
+    func stop() { task?.cancel(); task = nil; got = []; offset = nil }
+    /// another network, or back from sleep: what was measured before no longer counts
+    func again() { guard task != nil else { return }; got = []; start() }
+
+    /// The answers that were quickest on their way say it best: the middle one of the three quickest of the last minutes.
+    func take(_ sent: Double, _ came: Double, _ left: Double, _ back: Double) {
+        guard task != nil, back >= sent else { return }
+        got = got.filter { back - $0.at < 150_000 }
+        got.append((back, (back - sent) - (left - came), ((came - sent) + (left - back)) / 2))
+        let best = got.sorted { $0.trip < $1.trip }.prefix(3).map(\.off).sorted()
+        offset = best[best.count / 2]
+    }
+}
+
+/// The server's live connection.
+@MainActor
 final class LiveSocket {
     static let shared = LiveSocket()
     private(set) var connected = false
@@ -574,11 +611,12 @@ final class LiveSocket {
 
     private func receive(_ t: URLSessionWebSocketTask) {
         t.receive { [weak self] result in
+            let got = ServerClock.host() // (the clock's answers are timed here, before anything else waits its turn)
             Task { @MainActor in
                 guard let self, self.task === t else { return }
                 switch result {
                 case .success(let m):
-                    if case .string(let s) = m { self.handle(s) } else if case .data(let d) = m, let s = String(data: d, encoding: .utf8) { self.handle(s) }
+                    if case .string(let s) = m { self.handle(s, got) } else if case .data(let d) = m, let s = String(data: d, encoding: .utf8) { self.handle(s, got) }
                     self.receive(t)
                 case .failure:
                     let code = (t.response as? HTTPURLResponse)?.statusCode
@@ -603,7 +641,12 @@ final class LiveSocket {
         }
     }
 
-    private func handle(_ text: String) {
+    /// asks the server's clock; the answer goes to ServerClock
+    func askTime() { task?.send(.string("{\"type\":\"time\",\"c\":\(ServerClock.host())}")) { _ in } }
+
+    private func handle(_ text: String, _ got: Double) {
+        struct Time: Decodable { var type: String, c: Double, `in`: Double, out: Double }
+        if text.contains("\"time\""), let t = try? JSONDecoder().decode(Time.self, from: Data(text.utf8)), t.type == "time" { ServerClock.shared.take(t.c, t.in, t.out, got); return }
         struct Msg: Decodable { var type: String?; var id: String?; var MessageType: String?; var hasLyrics: Bool?; var command: Invite.Command? }
         guard let m = try? JSONDecoder().decode(Msg.self, from: Data(text.utf8)) else { return }
         // Jellyfin answers a WebSocket on any path with its own socket (it starts with ForceKeepAlive): this server has no

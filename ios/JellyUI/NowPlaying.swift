@@ -1284,7 +1284,7 @@ private struct ShareButton: View {
     var body: some View {
         Menu {
             Button { RoutePicker.open(picker) } label: { Label("AirPlay", systemImage: "airplayaudio") }
-            if Invite.shared.can { Button { Invite.shared.show() } label: { Label(Invite.shared.live == nil ? "Invite to queue" : waiting == 0 ? "Invitation" : "Invitation (\(waiting) waiting)", systemImage: "person.2") } }
+            if Invite.shared.can { Button { Invite.shared.show() } label: { Label(Invite.shared.live == nil ? "Create Invitation" : waiting == 0 ? "Invitation" : "Invitation (\(waiting) waiting)", systemImage: "person.2") } }
         } label: {
             SVGPath(d: SHARE_D).stroke(away ? Color.pink : ink.color(), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
                 .frame(width: 24, height: 24)
