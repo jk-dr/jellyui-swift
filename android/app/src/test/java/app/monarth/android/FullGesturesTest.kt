@@ -54,9 +54,11 @@ class FullGesturesTest {
         assertEquals(0f to false, e(1f, 1f, 0.7f, 200f)); assertEquals(1f to false, e(2f, 2f, 1.4f, 100f))
         // one long swipe from no queue, slow or fast, reaches the full queue; brought back down it does not
         assertEquals(2f to false, e(0f, 1.7f, 1.7f, -300f)); assertEquals(2f to false, e(0f, 1.6f, 1.6f, 0f))
-        assertEquals(QueueEnd(2f, false).level, queueEnd(0f, 1.2f, 1.2f, -300f, high = true).level, 0f)
-        // a really quick swipe up opens it fully, from no queue only; a quick one the small queue
-        assertEquals(2f, queueEnd(0f, 0.6f, 0.6f, -700f).level, 0f)
+        assertEquals(QueueEnd(2f, false).level, queueEnd(0f, 1.4f, 1.4f, -300f, high = true).level, 0f)
+        // however quick, a swipe that isn't long stops at the small queue
+        assertEquals(1f, queueEnd(0f, 0.6f, 0.6f, -700f).level, 0f)
+        assertEquals(1f, queueEnd(0f, 1.2f, 1.2f, -2000f, high = true).level, 0f)
+        assertEquals(1f, queueEnd(0f, 1.45f, 1.45f, -2000f).level, 0f)
         assertEquals(1f, queueEnd(0f, 0.6f, 0.6f, -400f).level, 0f)
         assertEquals(0f, queueEnd(1f, 1f, 0.5f, 700f).level, 0f)
         assertEquals(1f to true, e(0f, 1.2f, 1.2f, -300f)); assertEquals(0f to false, e(0f, 1.7f, 1.6f, 200f))

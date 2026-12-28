@@ -98,10 +98,9 @@ fun queueEnd(base: Float, peak: Float, at: Float, speed: Float, high: Boolean = 
     val up = speed < 0
     var to = at.roundToInt().toFloat()
     if (flick) to = if (up) min(2f, min(base + 1, ceil(at))) else max(0f, max(base - 1, floor(at)))
-    // one long swipe, from no queue to near the top of the screen: the full queue, not only the next level
-    if (base == 0f && (at >= 1.5f || (high && at > 1.1f))) to = 2f
-    // a really quick swipe up from no queue goes all the way too, however short it was (about 2400 dp a second)
-    if (base == 0f && speed < -600) to = 2f
+    // one long swipe, from no queue to the top of the screen: the full queue, not only the next level. (By how far the finger went,
+    // never by how quick it was: a quick swipe is for the small queue)
+    if (base == 0f) to = if (at >= 1.5f || (high && at > 1.3f)) 2f else min(1f, to)
     // let go while moving back to where it came from: it goes there, at any speed
     if ((at > base + 0.02f && speed > 30) || (at < base - 0.02f && speed < -30)) to = base
     // on the way to the full queue and brought back: the small queue, however far down the finger ends
@@ -229,7 +228,7 @@ class FullSwipe(private val s: FullStage, private val start: Offset, private val
             Mode.cover -> { s.lift(false); grab?.let { s.settle(it.endsLarge(t, v)) } }
             // brought back up before letting go: it stays open, however far down it had been
             Mode.sheet -> s.endSheet(!turnedBack(t.y, pull, speed) && (t.y > 90 || (abs(speed) > 90 && t.y > 30)))
-            Mode.queue -> { val e = queueEnd(base, qPeak, s.geo.level(s.geo.lifted(base) - t.y), speed, start.y + t.y < s.geo.H * 0.25f); s.setQueue(e.level, e.elastic) }
+            Mode.queue -> { val e = queueEnd(base, qPeak, s.geo.level(s.geo.lifted(base) - t.y), speed, start.y + t.y < s.geo.H * 0.15f); s.setQueue(e.level, e.elastic) }
             else -> if (armed) s.lift(false)
         }
     }
