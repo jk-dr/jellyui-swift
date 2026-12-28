@@ -1269,6 +1269,7 @@ private struct PasswordSheet: View {
             owed = Dictionary(uniqueKeysWithValues: owed.map { ($0.key.hasPrefix("old ") ? $0.key : "old \(UUID().uuidString) \($0.key)", $0.value) })
         }
         if was?.here == true, !hosting { PlayerModel.shared.doneWaiting() }
+        _ = elsewhere()
         for r in l.requests { _ = order(r.rid) }
         // who or what is new since: said, unless the window shows it
         if let was {
@@ -1413,16 +1414,24 @@ private struct PasswordSheet: View {
         switch e?.message {
         case "no_address": return "Connect with the server's public address first. Guests can't reach the one you use at home."
         case "already_refused", "already_accepted": return "That was already answered on another device."
-        case "other_device": return "This invitation was made on another device."
+        case "other_device": return "Your other device already has an invitation."
         case "sign_in": return "Sign in again first."
         default: return e?.status == 429 ? "Too many tries. Wait a moment, then try again." : "That didn't work. Check the connection and try again."
         }
     }
     func start(hours: Int, rotate: Int, approval: String, playback: String, empty: Bool = false) async {
+        await look()
+        guard !elsewhere() else { return } // (one device of an account at a time)
         told = nil; sent = nil; rest = .distantPast
         guard await send("", "POST", ["hours": hours, "rotate": rotate, "askGuests": false, "approval": approval, "askSongs": approval != "none", "playback": playback]) else { return }
         if empty { PlayerModel.shared.emptyForGuests() }
         _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) // (for when the phone is in a pocket)
+    }
+    /// another of the person's devices has the invitation: this one can join it, not make its own
+    private func elsewhere() -> Bool {
+        guard live?.here == false else { return false }
+        if open { open = false; Toast.shared.say("Your other device already has an invitation", "person.2", "Already hosting") }
+        return true
     }
     func change(_ what: [String: Any]) { Task { _ = await send("", "PATCH", what) } }
     func stop() async { _ = await send("", "DELETE") }

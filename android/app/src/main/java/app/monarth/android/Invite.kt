@@ -279,6 +279,8 @@ object Invite {
             owed = owed.entries.associate { (k, v) -> (if (k.startsWith("old ")) k else "old ${java.util.UUID.randomUUID()} $k") to v }
         }
         if (was?.here == true && !l.here) PlayerModel.doneWaiting()
+        // another of the person's devices has the invitation: this one can join it, not make its own
+        if (open && !l.here) { open = false; Toast.say("Your other device already has an invitation", Ic.people, "Already hosting") }
         for (r in l.requests) order(r.rid)
         // who or what is new since: said, unless the window shows it
         if (was != null) {
@@ -398,12 +400,14 @@ object Invite {
     private fun why(e: Exception): String = when ((e as? ApiError)?.message) {
         "no_address" -> "Connect with the server's public address first. Guests can't reach the one you use at home."
         "already_refused", "already_accepted" -> "That was already answered on another device."
-        "other_device" -> "This invitation was made on another device."
+        "other_device" -> "Your other device already has an invitation."
         "sign_in" -> "Sign in again first."
         else -> if ((e as? ApiError)?.status == 429) "Too many tries. Wait a moment, then try again." else AGAIN
     }
     suspend fun start(hours: Int, rotate: Int, approval: String, playback: String, empty: Boolean = false) {
         told = null; sent = null; rest = 0
+        look()
+        if (live?.here == false) return // (one device of an account at a time)
         send("", "POST", mapOf("hours" to hours, "rotate" to rotate, "askGuests" to false, "approval" to approval, "askSongs" to (approval != "none"), "playback" to playback))
         if (empty && failed == null) PlayerModel.emptyForGuests()
     }

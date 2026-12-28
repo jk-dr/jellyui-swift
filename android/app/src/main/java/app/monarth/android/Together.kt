@@ -48,7 +48,8 @@ object ServerClock {
      *  the odd quick one tells the time well. */
     fun start() {
         task?.cancel()
-        task = App.main { while (true) { repeat(if (got.size < 12) 12 else 4) { LiveSocket.askTime(); delay(110) }; delay(if (got.isEmpty()) 1000 else 10_000) } }
+        task = App.main { while (true) { // (close together: the first one wakes a sleeping mobile radio, which holds it up on its way out only, and the rest go straight through)
+            repeat(if (got.size < 24) 24 else 8) { LiveSocket.askTime(); delay(if (it % 8 == 7) 150 else 12) }; delay(if (got.isEmpty()) 1000 else 10_000) } }
     }
     fun stop() { task?.cancel(); task = null; got = listOf(); offset = null }
     /** another network, or back from sleep: what was measured before no longer counts */
