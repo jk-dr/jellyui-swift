@@ -484,7 +484,10 @@ fun NowPlaying() = BoxWithConstraints(Modifier.fillMaxSize()) {
     var lyricsUp by remember { mutableStateOf(showLyrics) }
     LaunchedEffect(showLyrics) { if (!showLyrics) delay(600); lyricsUp = showLyrics }
     // the colours of the cover for the text and the edges (no cover: Monarth's own dark red, as the backdrop behind them)
-    val cover = it?.let { i -> Pic.square(i, 160) }
+    // (the queue ran out and guests are invited: no song is shown)
+    val waiting = PlayerModel.awaiting
+    val song = animateFloatAsState(if (waiting) 0f else 1f, tween(500, easing = EaseInOut), label = "song")
+    val cover = if (waiting) null else it?.let { i -> Pic.square(i, 160) }
     LaunchedEffect(cover) { val l = cover?.let { u -> CoverInk.load(u) } ?: CoverLook.monarth; st.turnTo(l, if (PlayerModel.joining) 1500 else if (PlayerModel.smoothChange) 500 else 300) }
     LaunchedEffect(PlayerModel.next?.id) { PlayerModel.next?.let { n -> Pic.square(n, 160) }?.let { u -> CoverInk.load(u); CoverColours.load(u) } }
     // nothing is drawn while the app is away, and lines that changed meanwhile would come back half way through their fades: the
@@ -539,7 +542,7 @@ fun NowPlaying() = BoxWithConstraints(Modifier.fillMaxSize()) {
                 BackdropView(cover, PlayerModel.lit, st.tint, Modifier.fillMaxSize(), smooth = PlayerModel.smoothChange, pair = blend?.let { x -> Pic.square(x.a, 160)?.let { a -> Pic.square(x.b, 160)?.let { a to it } } }, quick = blend?.join?.quick == true)
                 if (late) GrainView()
             }
-            if (showLyrics || lyricsUp || st.cross != null || (st.isCarried && st.canLyrics)) Box(col) { LyricsLayer(st, early, woke, showLyrics, queued) }
+            if (showLyrics || lyricsUp || st.cross != null || (st.isCarried && st.canLyrics)) Box(col.graphicsLayer { alpha = song.value }) { LyricsLayer(st, early, woke, showLyrics, queued) }
             EdgeFades(st)
             // the small cover closes the screen
             if (it != null && (plan.small || (plan.phone && showLyrics))) Box(col) {
@@ -547,7 +550,10 @@ fun NowPlaying() = BoxWithConstraints(Modifier.fillMaxSize()) {
                 Box(Modifier.graphicsLayer { if (a == null) translationY = -st.rides().dp.toPx() else translationX = st.moved().dp.toPx() }.offset((a?.left ?: 16f).dp, (a?.top ?: (g.top + 14)).dp).tap(press = false, label = "Close the player") { st.close() }.size(44.dp))
             }
             val named = if (st.cur == null || st.cur?.id == it?.id) it else st.cur
-            if (named != null) Box(col) { ArtStage(st, named, plan.pinned?.let { p -> p == 0f } ?: showLyrics) }
+            if (named != null) Box(col.graphicsLayer { alpha = song.value }) { ArtStage(st, named, plan.pinned?.let { p -> p == 0f } ?: showLyrics) }
+            AnimatedVisibility(waiting, col.padding(top = (g.top + 76).dp, bottom = (g.foot + g.bottom).dp).graphicsLayer { if (plan.phone) translationY = (-st.rides() - g.lift * st.low.value.coerceIn(0f, 1f) / 2).dp.toPx() }, enter = fadeIn(tween(500)), exit = fadeOut(tween(500))) {
+                Box(Modifier.fillMaxSize(), Alignment.Center) { ShimmerText("Waiting For Songs", lato(LYRIC_SIZE), st.look.ink.color()) }
+            }
             // the fade under the risen controls (the cover's bottom colour), half strength. Always there, at nothing while the queue is
             // closed: put in only once the queue opened, it snapped into view
             val fade = g.lift + g.foot + 72 + g.bottom
@@ -863,7 +869,7 @@ private fun Controls(st: FullState, it: Item?, noLyrics: Boolean, full: Boolean,
                 Row(horizontalArrangement = Arrangement.spacedBy(if (Mixes.supported) 6.dp else 20.dp)) { if (Mixes.supported) Cell { dj() }; Cell { lyrics() }; Cell { queue() }; Cell { ShareButton(ink, !full) } }
             }
         }
-        PlayBar(PlayerModel.duration, { st.look.ink }, Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp).padding(bottom = ((if (plan.row) 75 else 131) + foot).dp))
+        if (!PlayerModel.awaiting) PlayBar(PlayerModel.duration, { st.look.ink }, Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp).padding(bottom = ((if (plan.row) 75 else 131) + foot).dp))
     }
 }
 /** a turntable (its deck, a record and the arm), as lines and filled; and an arrow up out of a box. (What is left out of a filled one is

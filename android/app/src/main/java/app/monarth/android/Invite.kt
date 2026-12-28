@@ -2,6 +2,14 @@
 
 package app.monarth.android
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.geometry.Size
 import android.content.Intent
@@ -124,7 +132,43 @@ object Invite {
     var live by mutableStateOf<Live?>(null); private set
     /** false: this server has no such thing, or its owner doesn't want it. As last heard from it */
     var can by Pref("inviteCan", false); private set
-    var open by mutableStateOf(false)
+    private var shown by mutableStateOf(false)
+    var open: Boolean get() = shown; set(v) { shown = v; seen() }
+
+    // the notice at the top: who and what waits for the host, and the songs that came in by themselves since the host last looked. It stays until then
+
+    private class Note(val id: String, val text: String)
+    private var news by mutableStateOf(emptyList<Note>())
+    private var putAway by mutableStateOf(emptySet<String>())
+    private var newest by mutableStateOf<String?>(null)
+    private val notes: List<Note> get() = live?.let { l -> l.guests.filter { !it.inside }.map { Note(it.id, "${it.name} wants to join") } + l.requests.filter { it.open }.map { Note(it.rid, "${it.name} asks for ${it.title}") } + news } ?: emptyList()
+    /** the newest of them, and how many more there are */
+    val note: Pair<String, Int>? get() {
+        val n = notes
+        if (open || n.all { it.id in putAway }) return null
+        return (n.firstOrNull { it.id == newest } ?: n.last()).text to n.size - 1
+    }
+    /** looked at, or swiped away: it comes back with the next one */
+    fun seen() { news = emptyList(); putAway = notes.map { it.id }.toSet(); newest = null; outside() }
+
+    /** what the phone's notification opens the app with */
+    const val OPEN = "app.monarth.android.INVITE"
+    private const val CHANNEL = "invite"
+    private var posted: String? = null
+    /** With the app away: one notification of the phone's, replaced each time with the newest and the count. */
+    fun outside() {
+        val m = App.ctx.getSystemService(NotificationManager::class.java)
+        val n = note
+        if (!Front.away || n == null) { if (posted != null) { posted = null; m.cancel(71) }; return }
+        val body = if (n.second > 0) "+${n.second} more" else "Tap to answer"
+        if (posted == n.first + body) return
+        posted = n.first + body
+        // (over what is on screen, but without a sound: music is playing)
+        m.createNotificationChannel(NotificationChannel(CHANNEL, "Invitations", NotificationManager.IMPORTANCE_HIGH).apply { setSound(null, null) })
+        val go = PendingIntent.getActivity(App.ctx, 71, Intent(App.ctx, MainActivity::class.java).setAction(OPEN).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        runCatching { m.notify(71, Notification.Builder(App.ctx, CHANNEL).setSmallIcon(R.drawable.ic_playing).setContentTitle(n.first).setContentText(body).setNumber(n.second + 1).setColor(0xFFF8CCCC.toInt()).setContentIntent(go).setAutoCancel(true).build()) }
+    }
+
     var failed by mutableStateOf<String?>(null); private set
     /** guests and songs that wait for the host */
     val waiting: Int get() = live?.let { l -> l.guests.count { !it.inside } + l.requests.count { it.open } } ?: 0
@@ -157,19 +201,25 @@ object Invite {
     private fun take(l: Live?) {
         val was = live
         live = l
-        if (l == null) { polling?.cancel(); polling = null; told = null; if (was != null) done = emptySet(); return }
+        if (l == null) {
+            polling?.cancel(); polling = null; told = null
+            if (was != null) { done = emptySet(); news = emptyList(); putAway = emptySet(); PlayerModel.doneWaiting() }
+            outside(); return
+        }
         // who or what is new since: said, unless the window shows it
-        if (was != null && !open) {
+        if (was != null) {
             val g = l.guests.lastOrNull { g -> !g.inside && was.guests.none { it.id == g.id } }; val r = l.requests.lastOrNull { r -> r.open && was.requests.none { it.rid == r.rid } }
-            if (g != null) Toast.say("${g.name} wants to join") else if (r != null) Toast.say("${r.name} asks for ${r.title}")
+            (r?.rid ?: g?.id)?.let { newest = it }
         }
         // library songs that need no OK wait in the list until this phone has taken them
         for (r in l.requests) if (r.state == "accepted" || r.state == null && r.itemId != null) {
-            if (r.rid !in done) answer(r, true) else if (r.rid !in owed && r.rid !in busy) taken(r.rid) // (added, and the server hasn't heard)
+            if (r.rid !in done) { byThemselves[r.rid] = "${r.name} added ${r.title}"; answer(r, true) } else if (r.rid !in owed && r.rid !in busy) taken(r.rid) // (added, and the server hasn't heard)
         }
         if (polling == null) polling = App.main { while (true) { delay(if (open && !LiveSocket.connected) 5000 else 15000); App.main { look() }.join() } }
-        now(); pay()
+        PlayerModel.stayUp(); now(); pay(); outside()
     }
+    /** songs that needed no OK, and what is said of each once it is in the queue */
+    private val byThemselves = HashMap<String, String>()
 
     /** What guests see as playing: its name, artist and cover, nothing else. */
     fun now() {
@@ -188,7 +238,11 @@ object Invite {
         try { take(decode<Answer>(Api.request("/Monarth/Invite$path", method = method, body = body, quiet = true, keep = false)).live) }
         catch (e: CancellationException) { throw e } catch (_: Exception) { failed = AGAIN; look() }
     }
-    suspend fun start(hours: Int, rotate: Int, askGuests: Boolean, askSongs: Boolean) { told = null; done = emptySet(); send("", "POST", mapOf("hours" to hours, "rotate" to rotate, "askGuests" to askGuests, "askSongs" to askSongs)) }
+    suspend fun start(hours: Int, rotate: Int, askGuests: Boolean, askSongs: Boolean, empty: Boolean = false) {
+        told = null; done = emptySet()
+        send("", "POST", mapOf("hours" to hours, "rotate" to rotate, "askGuests" to askGuests, "askSongs" to askSongs))
+        if (empty && failed == null) PlayerModel.emptyForGuests()
+    }
     fun change(what: String, v: Any) { App.main { send("", "PATCH", mapOf(what to v)) } }
     suspend fun stop() = send("", "DELETE")
     fun guest(g: Guest, yes: Boolean) { App.main { if (g.inside) send("/Guests/${g.id}", "DELETE") else send("/Guests/${g.id}", "POST", mapOf("accept" to yes)) } }
@@ -221,10 +275,29 @@ object Invite {
                     try {
                         val it = Api.item(id)
                         owed = owed - rid; PlayerModel.addToQueue(listOf(it)); taken(rid)
-                        if (!open) Toast.say("Added ${it.title}")
+                        byThemselves.remove(rid)?.let { s -> if (!open) { news = news + Note(rid, s); newest = rid; outside() } }
                     } catch (e: ApiError) { if (e.status == 404) owed = owed - rid else break } catch (e: CancellationException) { throw e } catch (_: Exception) { break } // (tried again with the next look)
                 }
             } finally { adding = false }
+        }
+    }
+}
+
+/** Who asks for what, at the top over everything, until it is looked at (a tap) or put away (a swipe up). */
+@Composable
+fun InviteNote() {
+    val pull = remember { Animatable(0f) }; val scope = rememberCoroutineScope()
+    AnimatedContent(Invite.note, Modifier.fillMaxWidth().padding(top = Insets.top + 4.dp), contentKey = { it != null }, contentAlignment = Alignment.TopCenter, label = "note",
+        transitionSpec = { slideInVertically { -2 * it } + fadeIn() togetherWith slideOutVertically { -2 * it } + fadeOut() using SizeTransform(false) }) { n ->
+        if (n != null) Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp), Alignment.Center) {
+            Row(Modifier.offset { IntOffset(0, pull.value.toInt()) }
+                .pointerInput(Unit) { detectVerticalDragGestures(onDragEnd = { if (pull.value < -14.dp.toPx()) Invite.seen(); scope.launch { pull.animateTo(0f) } }) { _, y -> scope.launch { pull.snapTo((pull.value + y).coerceAtMost(0f)) } } }
+                .semantics { liveRegion = LiveRegionMode.Polite }.tap(label = "Open the invitation") { Invite.show() }
+                .height(46.dp).background(hex(0x26262A), CircleShape).border(0.5.dp, Color.White.copy(alpha = 0.1f), CircleShape).padding(horizontal = 18.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                Sym(Ic.people, 18, Pink)
+                Txt(n.first, q(15, hex(0xF2F2F2)), Modifier.weight(1f, false), lines = 1)
+                if (n.second > 0) Box(Modifier.height(22.dp).background(Pink, CircleShape).padding(horizontal = 8.dp), Alignment.Center) { Txt("+${n.second}", q(13, Bg)) }
+            }
         }
     }
 }
@@ -235,6 +308,7 @@ fun InviteSheet() {
     val l = Invite.live
     var hours by remember { mutableStateOf(4) }; var rotate by remember { mutableStateOf(20) }
     var guests by remember { mutableStateOf(true) }; var songs by remember { mutableStateOf(true) }
+    var empty by remember { mutableStateOf(Prefs.bool("inviteEmpty", true)) }
     var busy by remember { mutableStateOf(false) }; var removed by remember { mutableStateOf(false) }
     ModalBottomSheet({ Invite.open = false }, sheetState = state, containerColor = hex(0x121214), shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
         Column(Modifier.fillMaxHeight(0.92f)) {
@@ -258,7 +332,10 @@ fun InviteSheet() {
                         row { ToggleRow("Approve guests", guests) { guests = it } }
                         row { ToggleRow("Approve songs", songs) { songs = it } }
                     }
-                    Big("Start inviting", Pink) { if (!busy) scope.launch { busy = true; Invite.start(hours, rotate, guests, songs); busy = false } }
+                    SGroup(note = "Clears what is queued now. The song that is playing finishes, then the player waits for your guests' songs.") {
+                        row { ToggleRow("Start with an empty queue", empty) { empty = it; Prefs.set("inviteEmpty", it) } }
+                    }
+                    Big("Start inviting", Pink) { if (!busy) scope.launch { busy = true; Invite.start(hours, rotate, guests, songs, empty); busy = false } }
                 } else {
                     Going(l)
                     val at = l.guests.filter { !it.inside }; val inside = l.guests.filter { it.inside }; val asks = l.requests.filter { it.open }

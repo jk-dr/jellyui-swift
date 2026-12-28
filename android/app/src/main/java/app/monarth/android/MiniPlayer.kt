@@ -52,14 +52,15 @@ import kotlin.math.abs
 @Composable
 fun MiniPlayer() {
     val it = PlayerModel.current ?: return
+    val waiting = PlayerModel.awaiting
     val scope = rememberCoroutineScope()
     val h = LocalHapticFeedback.current
     val d = LocalDensity.current
     val column = with(d) { fullPlan().let { p -> if (p.phone) p.W.dp.roundToPx() - LYRIC_EDGE.roundToPx() else p.pane.width.dp.roundToPx() } } // the lyrics' own, on the full screen
     var menu by remember { mutableStateOf(false) }
     val tint = remember { Animatable(Pic.square(it, 160)?.let(CoverColours::cached)?.let(CoverColours::bar) ?: hex(0x1C1C1F)) }
-    LaunchedEffect(it.id) {
-        val u = Pic.square(it, 160)
+    LaunchedEffect(it.id, waiting) {
+        val u = if (waiting) null else Pic.square(it, 160)
         val c = u?.let { CoverColours.load(it) }
         if (c == null) { tint.animateTo(Color(0.19f, 0.05f, 0.07f), tween(300, easing = EaseInOut)); return@LaunchedEffect } // no cover: Monarth's own
         // a skip changes the bar's colour at once; a song that ended fades into the next one's
@@ -99,11 +100,11 @@ fun MiniPlayer() {
         .glass(shape, tint.value.copy(alpha = 0.6f)).padding(start = 13.dp, end = 10.dp).padding(vertical = 10.dp)) {
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             Row(Modifier.weight(1f).tap(label = "Open the player") { FullArt.open(scope) }, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                Pic_(Pic.square(it, 160), Modifier.size(52.dp), 8.dp)
+                Pic_(if (waiting) null else Pic.square(it, 160), Modifier.size(52.dp), 8.dp)
                 Column(Modifier.weight(1f), Arrangement.spacedBy(1.dp)) {
-                    MarqueeText(it.title, q(15, Pink))
+                    MarqueeText(if (waiting) "Waiting For Songs" else it.title, q(15, Pink))
                     // lighter than the usual dim grey, with a soft shadow: readable over any cover's colour
-                    MarqueeText(it.artistLine, q(12, Color.White.copy(alpha = 0.68f), shadow = with(d) { Shadow(Color.Black.copy(alpha = 0.45f), Offset(0f, 1.dp.toPx()), 3.dp.toPx()) }))
+                    MarqueeText(if (waiting) "Guests can add them" else it.artistLine, q(12, Color.White.copy(alpha = 0.68f), shadow = with(d) { Shadow(Color.Black.copy(alpha = 0.45f), Offset(0f, 1.dp.toPx()), 3.dp.toPx()) }))
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {

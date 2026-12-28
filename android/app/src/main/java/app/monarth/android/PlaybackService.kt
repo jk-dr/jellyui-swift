@@ -68,7 +68,8 @@ class PlayerFace : SimpleBasePlayer(Looper.getMainLooper()) {
     /** the songs around the playing one (a car or a watch lists them) */
     private fun songs(): List<MediaItemData> {
         val q = PlayerModel.queue; val i = PlayerModel.index; val c = PlayerModel.current; val fav = c?.let { Favs.isFav(it) }
-        val key = listOf(q, i, PlayerModel.duration, fav)
+        val waits = PlayerModel.awaiting
+        val key = listOf(q, i, PlayerModel.duration, fav, waits)
         if (key == made && list.isNotEmpty()) return list
         made = key
         first = maxOf(0, i - 5)
@@ -76,7 +77,7 @@ class PlayerFace : SimpleBasePlayer(Looper.getMainLooper()) {
         list = q.subList(first, minOf(q.size, i + 31)).mapIndexed { k, s ->
             val n = seen.merge(s.id, 1, Int::plus)
             val secs = if (first + k == i && PlayerModel.duration > 0) PlayerModel.duration else s.seconds
-            MediaItemData.Builder("${s.id}#$n").setMediaItem(mediaItem(s)).setIsSeekable(true)
+            MediaItemData.Builder("${s.id}#$n").setMediaItem(if (waits && first + k == i) WAITING else mediaItem(s)).setIsSeekable(true)
                 .setDurationUs(if (secs > 0) (secs * 1_000_000).toLong() else C.TIME_UNSET).build()
         }
         return list
@@ -148,6 +149,7 @@ class PlayerFace : SimpleBasePlayer(Looper.getMainLooper()) {
             COMMAND_GET_CURRENT_MEDIA_ITEM, COMMAND_GET_TIMELINE, COMMAND_GET_METADATA, COMMAND_GET_AUDIO_ATTRIBUTES, COMMAND_SET_MEDIA_ITEM, COMMAND_CHANGE_MEDIA_ITEMS).build()
 
         /** A song as other apps and the system see it. */
+        private val WAITING = MediaItem.Builder().setMediaId("waiting").setMediaMetadata(MediaMetadata.Builder().setTitle("Waiting For Songs").setArtist("Guests can add them").build()).build()
         fun mediaItem(s: Item): MediaItem = MediaItem.Builder().setMediaId(s.id).setMediaMetadata(
             MediaMetadata.Builder().setTitle(s.title).setArtist(s.artistLine).setAlbumTitle(s.album ?: "").setArtworkUri(CoverProvider.uri(Pic.square(s, 600)))
                 .setUserRating(HeartRating(Favs.isFav(s))).setIsPlayable(true).setIsBrowsable(false).setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC).build(),

@@ -410,11 +410,12 @@ object PlayerModel {
         jump(index + 1)
     }
 
-    fun addToQueue(songs: List<Item>) { if (queue.isEmpty()) play(songs) else if (songs.isNotEmpty()) queue = queue + songs }
+    fun addToQueue(songs: List<Item>) { if (queue.isEmpty()) play(songs) else if (songs.isNotEmpty()) { queue = queue + songs; if (awaiting) nextSong() } }
 
     fun playNext(song: Item) {
         if (queue.isEmpty()) { play(listOf(song)); return }
         queue = queue.take(index + 1) + song + queue.drop(index + 1)
+        if (awaiting) nextSong()
     }
 
     /** a song dragged to another place in the queue; the playing one plays on */
@@ -470,6 +471,27 @@ object PlayerModel {
     private var parked = false
     /** and until then the bar stays at the end */
     private var atEnd = false
+    /** the queue ran out while guests are invited: the screen says so, and the first song that is added plays at once */
+    var awaiting by mutableStateOf(false); private set
+
+    private fun waitForSongs() {
+        report("Stopped", ended = true); load(autoplay = false); parked = true; atEnd = true; seeks++; smoothChange = true
+        awaiting = true
+        PlaybackService.start(); stayUp(); tell()
+        DebugLog.log("player", "waiting for songs")
+    }
+    /** While it waits the phone must not fall asleep: the next guest's song is to start by itself. (Asked for again with every look.) */
+    fun stayUp() { if (awaiting) awake(5 * 60_000) }
+    /** nobody is invited any more */
+    fun doneWaiting() { if (awaiting) { awaiting = false; tell() } }
+
+    /** Only the playing song stays (in a join the one coming in too), and nothing is added by itself: the rest is the guests'. */
+    fun emptyForGuests() {
+        if (index !in queue.indices) return
+        resetQueueState(); more = null; repeatMode = "off"
+        val left = queue.drop(index).take(if (cur?.shown == false) 2 else 1)
+        index = 0; queue = left
+    }
 
     fun nextSong(auto: Boolean = false) {
         // (the finished song is loaded again)
@@ -480,6 +502,7 @@ object PlayerModel {
         if (fetchingMore) { pendingEnd = auto; awake(30_000); return }
         val first = if (repeatMode == "all") playableIndex(0, 1) else null
         if (first != null) jump(first, auto)
+        else if (Invite.live != null) waitForSongs()
         else if (auto) { report("Stopped", ended = true); load(autoplay = false); parked = true; atEnd = true; seeks++ } // back at its start, stopped
         else stop()
     }
@@ -500,6 +523,7 @@ object PlayerModel {
 
     fun play() {
         if (current == null) return
+        awaiting = false
         wantsPlay = true
         gaveUp = 0
         PlaybackService.start()
@@ -532,7 +556,7 @@ object PlayerModel {
     }
 
     fun seek(to: Double) {
-        atEnd = false
+        atEnd = false; awaiting = false
         val s = maxOf(0.0, to)
         sampleHeard()
         heardT = -1.0 // the next sample starts counting again from wherever the seek lands
@@ -653,6 +677,7 @@ object PlayerModel {
 
     fun stop() {
         report("Stopped")
+        awaiting = false; atEnd = false
         resetQueueState()
         warmJob?.cancel(); warming = false
         endHold()
@@ -897,7 +922,7 @@ object PlayerModel {
         waitJob?.cancel()
         stalled = false
         warming = false
-        parked = false; atEnd = false
+        parked = false; atEnd = false; awaiting = false
         gaveUp = 0
         if (autoplay) PlaybackService.start()
         // an online song not downloaded yet: the server says 503 "retry" until its first bytes are in. They are waited for here (about
@@ -1613,10 +1638,11 @@ object PlayerModel {
     /** what the outside sees: one of these, and whether it is meant to be playing */
     val outside: Int get() = when {
         current == null -> Player.STATE_IDLE
+        awaiting -> Player.STATE_BUFFERING // (as if about to play: its notification stays, and the app with it)
         made?.isPlaying == true || !wantsPlay || gaveUp > 0 || interrupted -> Player.STATE_READY
         else -> Player.STATE_BUFFERING
     }
-    val outsidePlays: Boolean get() = current != null && wantsPlay && gaveUp == 0L
+    val outsidePlays: Boolean get() = current != null && (awaiting || wantsPlay && gaveUp == 0L)
     val isInterrupted: Boolean get() = interrupted
     val really: Boolean get() = made?.isPlaying == true && seekTarget == null
 

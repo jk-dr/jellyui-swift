@@ -33,7 +33,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: android.content.Intent) { super.onNewIntent(intent); setIntent(intent); opened(intent) }
     /** from the downloads' notification: their page; from the icon's shortcuts, the widget, or a voice ("play …"): see Shortcuts.kt */
-    private fun opened(i: android.content.Intent) { if (i.action == DownloadNotes.OPEN) { PlayerModel.showFull = false; Nav.root(Lib.downloads) } else Shortcut.open(i) }
+    private fun opened(i: android.content.Intent) { if (i.action == DownloadNotes.OPEN) { PlayerModel.showFull = false; Nav.root(Lib.downloads) } else if (i.action == Invite.OPEN) Invite.show() else Shortcut.open(i) }
 }
 
 /** What starts and stops with the sign-in and with the app coming to the front. */

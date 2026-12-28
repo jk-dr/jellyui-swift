@@ -164,6 +164,11 @@ class LyricsTest {
         // one before it still sounds too, and all of it is too much: the sung one is whole
         val d = shift(3, 2, 1, 450f)
         assertTrue(at[2] - 450f + 25 + d >= 50f && at[3] - 450f - 25 + d <= 310f)
+        // that one sung out, the next is in view where the column stands: nothing moves a second time
+        val stood = shift(3, 2, -1, 450f)
+        assertEquals(stood, sungShift(at, 3, 3, -1, 450f, 25f, 50f, 400f, stood, true, 40f), 0.01f)
+        // but it does if it isn't
+        assertTrue(sungShift(at, 3, 3, -1, 450f, 25f, 50f, 310f, stood, true, 40f) != stood)
         // taller than there is room for: from its beginning
         val tall = intArrayOf(0, 400)
         assertEquals(50f, 0f - 60 + 25 + sungShift(tall, 0, 0, -1, 60f, 25f, 50f, 310f), 0.01f)

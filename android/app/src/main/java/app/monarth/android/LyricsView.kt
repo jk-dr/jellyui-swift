@@ -358,10 +358,19 @@ fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modif
     val clock = remember { LyricsClock({ time.ahead }, { time.isPlaying }, now, { if (time.mixing) 0.04 else 0.25 }, { time.loop }, { time.lead }) }
     // the sung line now, before the first frame: the screen opens at it
     remember(lines) { clock.set(lines) }
-    fun place(i: Int, a: Float = anchor): Int { val r = i.coerceIn(0, lines.size - 1); return (top + geo.at[r] + geo.rows[r].height * a - viewH * a).let { y ->
+    /** The line the column rests at: the clock's, a moment ahead of the singing. Over the small queue, if what is still sung and that line
+     *  don't both fit, it waits until the old one is sung out, and then goes there in one movement (it went, was held back, and settled). */
+    fun goal(): Int {
+        val s = clock.sidx; val i = clock.idx
+        if (shown == null || i < 0 || s <= i || s >= lines.size) return s
+        val a = if (clock.fill >= 0) min(clock.fill, i) else i
+        return with(d) { if (geo.at[s + 1] - geo.at[a] - 50.dp.toPx() <= shown.toPx() - viewH * 0.09f) s else i }
+    }
+    val stands = remember(geo) { floatArrayOf(0f) } // how much lower the column stands now
+    fun place(i: Int, a: Float = anchor, keep: Boolean = false, same: Boolean = false): Int { val r = i.coerceIn(0, lines.size - 1); return (top + geo.at[r] + geo.rows[r].height * a - viewH * a).let { y ->
         // over the small queue everything that is being sung stays in view
-        if (shown == null || r != clock.sidx || clock.idx < 0) y
-        else y - with(d) { sungShift(geo.at, r, clock.idx, clock.fill, y.coerceAtLeast(0f) - top, 25.dp.toPx(), viewH * 0.09f, shown.toPx()) }
+        if (shown == null || r != goal() || clock.idx < 0) y
+        else y - with(d) { sungShift(geo.at, r, clock.idx, clock.fill, y.coerceAtLeast(0f) - top, 25.dp.toPx(), viewH * 0.09f, shown.toPx(), if (keep) stands[0] else null, same, 40.dp.toPx()).also { stands[0] = it } }
     }.roundToInt().coerceIn(0, total - viewH) }
     var browsing by remember { mutableStateOf(false) } // the person is scrolling the lyrics
     // the window changed size (unfolded, turned): scrolled by hand, the same words stay where they were
@@ -369,12 +378,12 @@ fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modif
     val scroll = remember(geo) {
         val o = was.geo; val s = was.scroll
         ScrollState(if (o != null && s != null && o.lines === lines && (browsing || !synced)) Snapshot.withoutReadObservation { samePlace(o.at, geo.at, s.value + was.viewH * 0.4f - was.top) + top - viewH * 0.4f }.roundToInt().coerceIn(0, total - viewH)
-        else if (synced && clock.sidx >= 0) place(clock.sidx) else 0)
+        else if (synced && goal() >= 0) place(goal()) else 0)
     }
     SideEffect { was.geo = geo; was.scroll = scroll; was.viewH = viewH; was.top = top }
-    LaunchedEffect(viewH) { if (was.up && synced && !browsing && clock.sidx >= 0) scroll.scrollTo(place(clock.sidx)); was.up = true }
+    LaunchedEffect(viewH) { if (was.up && synced && !browsing && goal() >= 0) scroll.scrollTo(place(goal())); was.up = true }
 
-    class Hand { var hold = 0.0; var seekedAt = -10.0; val openedAt = now(); var sidx = clock.sidx; /** where the column was last sent */ var aim = -1 }
+    class Hand { var hold = 0.0; var seekedAt = -10.0; val openedAt = now(); var sidx = goal(); /** where the column was last sent */ var aim = -1 }
     val hand = remember { Hand() }
     val slide = remember { Slide() }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -390,10 +399,10 @@ fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modif
     if (seen[0] != seeks || seen[1] != starts) { seen[0] = seeks; seen[1] = starts; hand.seekedAt = now(); hand.hold = 0.0 }
     LaunchedEffect(seeks, starts) { clock.step(); restart.intValue++ }
 
-    fun go(i: Int): Int = place(i).also { hand.aim = it }
+    fun go(i: Int, keep: Boolean = false): Int = place(i, keep = keep).also { hand.aim = it }
     // the lines move to the next one
-    LaunchedEffect(clock.sidx, geo) {
-        val old = hand.sidx; val new = clock.sidx
+    LaunchedEffect(goal(), geo) {
+        val old = hand.sidx; val new = goal()
         if (!synced || old == new) return@LaunchedEffect
         hand.sidx = new
         if (now() < hand.hold) return@LaunchedEffect
@@ -402,15 +411,15 @@ fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modif
         // just opened, back, or further on than the next lines (a seek, back from the background): straight there (no
         // glide). Opened: only while the lines are being put at their place; the song then moving on to its next line glides as always
         val opening = now() - hand.openedAt < 0.8 && (old < 0 || new > old + 1)
-        // a bar that repeats in a join: a line or two back, by a short glide
-        if (new < old && old - new <= 4 && time.mixing && now() - hand.seekedAt > 1.0) { scroll.animateScrollTo(go(new), tween(400, easing = GLIDE)); return@LaunchedEffect }
+        // a bar that repeats in a join, or the small queue opened (the line still sung is back in its place): a line or two back, by a short glide
+        if (new < old && old - new <= 4 && (time.mixing || clock.sidx >= old) && now() - hand.seekedAt > 1.0) { scroll.animateScrollTo(go(new), tween(400, easing = GLIDE)); return@LaunchedEffect }
         if (new < old || opening || new > old + 3) scroll.scrollTo(go(new))
-        else scroll.animateScrollTo(go(new), tween(800, easing = GLIDE))
+        else scroll.animateScrollTo(go(new, keep = true), tween(800, easing = GLIDE))
     }
-    // over the small queue: the line that kept the column lower is sung out
+    // over the small queue: the line now sung is not in view where the column stands (otherwise it stays: one movement for each line)
     LaunchedEffect(clock.idx, clock.fill) {
-        if (shown == null || !synced || browsing || now() < hand.hold || clock.sidx < 0 || clock.sidx != hand.sidx) return@LaunchedEffect
-        val to = place(clock.sidx)
+        if (shown == null || !synced || browsing || now() < hand.hold || goal() < 0 || goal() != hand.sidx) return@LaunchedEffect
+        val to = place(goal(), keep = true, same = true)
         if (abs(to - hand.aim) > 2) { hand.aim = to; scroll.animateScrollTo(to, tween(800, easing = GLIDE)) }
     }
     // the small queue opened or closed: the sung line glides to its new resting place, with the queue's own curve
@@ -418,7 +427,7 @@ fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modif
     LaunchedEffect(anchor) {
         if (firstAnchor[0] == anchor) return@LaunchedEffect
         firstAnchor[0] = anchor
-        if (synced && clock.sidx >= 0) scroll.animateScrollTo(place(clock.sidx, anchor).also { hand.aim = it }, tween(270, easing = CubicBezierEasing(0.5f, 0f, 0.2f, 1f)))
+        if (synced && goal() >= 0) scroll.animateScrollTo(place(goal(), anchor).also { hand.aim = it }, tween(270, easing = CubicBezierEasing(0.5f, 0f, 0.2f, 1f)))
     }
     LaunchedEffect(scroll) { snapshotFlow { scroll.value }.collect { slide.at(it.toFloat(), browsing, now()) } }
 
@@ -508,7 +517,7 @@ fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modif
 /** How far down the column stands over the small queue so that what is being sung is in view. `at`: where each row begins. `s`: the line the
  *  column rests at; `sung`: the one being sung; `fill`: one before it whose last words are still sung (or -1); `scroll`: where the rows'
  *  own top is; `pad`: the empty space above and below a row's words; `top`, `bottom`: the part of the column that is clear to see. */
-fun sungShift(at: IntArray, s: Int, sung: Int, fill: Int, scroll: Float, pad: Float, top: Float, bottom: Float): Float {
+fun sungShift(at: IntArray, s: Int, sung: Int, fill: Int, scroll: Float, pad: Float, top: Float, bottom: Float, now: Float? = null, same: Boolean = false, slack: Float = 0f): Float {
     fun from(i: Int) = at[i] - scroll + pad
     fun to(i: Int) = at[i + 1] - scroll - pad
     val a = if (fill >= 0) min(fill, sung) else sung; val b = max(s, sung)
@@ -518,6 +527,9 @@ fun sungShift(at: IntArray, s: Int, sung: Int, fill: Int, scroll: Float, pad: Fl
     if (from(a) + d < top) d = top - from(a)
     if (to(sung) + d > bottom) d = bottom - to(sung)
     if (from(sung) + d < top) d = top - from(sung)
+    // One movement for each line: while the column rests at a line (`same`) it stays where it stands (`now`), as long as the line being sung
+    // is in view (it settled a little each time an earlier line ended); and a new line needs a good reason to stand elsewhere.
+    if (now != null && (same || abs(d - now) < slack) && from(if (same) sung else a) + now >= top - 1 && to(if (same) sung else b) + now <= bottom + 1) return now
     return d
 }
 

@@ -175,6 +175,7 @@ fun RootView() {
         Editor.target?.let { EditScreen(it) }
         PlaylistEditor.target?.let { key(it) { PlaylistSheet(it) } }
         ToastLayer()
+        InviteNote()
         ConfirmHost()
     }
 }
