@@ -7,7 +7,7 @@
 room() { curl -fsS -X POST -d "$1" "$SERVER/__room" >/dev/null; }
 notes() { adb logcat -d | grep -E "\[(together|player)\]" || true; }
 fresh
-server_set '{"invite":true,"digits":4}'
+server_set '{"invite":true,"digits":4,"saveSec":22}' # (filed only once the phone is in the room)
 full 5 7 8
 key MEDIA_PAUSE; sleep 1
 adb logcat -c
