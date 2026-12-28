@@ -1266,6 +1266,8 @@ def kept(h):
 
 @on("/Monarth/Mix/Keep")
 def _(h):
+    if not S.sw["mix"]:
+        raise Bad(404)
     kept(h)
 
 

@@ -240,9 +240,14 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
 
 /** Asks for joins and keeps their clips. */
 object Mixes {
-    /** false: this server doesn't join songs (it has no such address) */
-    var supported = true
+    /** false: this server doesn't join songs (it has no such address: no plugin, or its owner doesn't want it). As last heard from it */
+    var supported by Pref("mixSupported", true)
         private set
+    /** Asks the server whether it does: each time the app comes to the front, and when the connection is back. */
+    suspend fun look() {
+        val now = try { Api.request("/Monarth/Mix/Keep", quiet = true, keep = false); true } catch (e: CancellationException) { throw e } catch (e: ApiError) { if (e.status == 404) false else return } catch (e: Exception) { return }
+        if (now != supported) { supported = now; PlayerModel.needPrep() }
+    }
     private val dir get() = File(App.ctx.cacheDir, "mixes")
 
     suspend fun ask(a: String, b: String): Pair<MixJoin?, Double> = try {

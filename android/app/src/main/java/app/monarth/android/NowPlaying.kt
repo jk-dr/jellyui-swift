@@ -1,5 +1,13 @@
 package app.monarth.android
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.clipPath
 import kotlinx.coroutines.ensureActive
 import androidx.compose.foundation.systemGestureExclusion
 import android.app.Activity
@@ -825,7 +833,14 @@ private fun Controls(st: FullState, it: Item?, noLyrics: Boolean, full: Boolean,
             ModeButton(if (r == "one") LOOP_ONE_D else LOOP_D, r != "off", when (r) { "off" -> "Repeat off"; "all" -> "Repeat all"; else -> "Repeat one" }, st, !full) { PlayerModel.cycleRepeat() }
         }
         // shows or hides the lyrics (with the queue in their place: puts them back there)
-        val lyrics = @Composable { Box(Modifier.graphicsLayer { alpha = if (noLyrics) 0.3f else 1f }.tap(!noLyrics && !full, label = "Lyrics") { if (queued) { st.setQueue(0f, false); if (!showLyrics) st.toggleLyrics() } else st.toggleLyrics() }.size(46.dp), Alignment.Center) { Glyph(24.dp, bubble, color = ink) } }
+        val lyrics = @Composable { Box(Modifier.graphicsLayer { alpha = if (noLyrics) 0.3f else 1f }.tap(!noLyrics && !full, label = "Lyrics") { if (queued) { st.setQueue(0f, false); if (!showLyrics) st.toggleLyrics() } else st.toggleLyrics() }.size(46.dp), Alignment.Center) { Glyph(24.dp, if (showLyrics && !noLyrics && !queued) bubbleOn else bubble, color = ink) } }
+        // songs mixed into one another, or not (the Crossfade setting): filled while they are
+        val dj = @Composable {
+            val on = Settings.crossfade
+            Box(Modifier.tap(!full, label = if (on) "Mixing on" else "Mixing off") { Settings.crossfade = !Settings.crossfade; PlayerModel.needPrep() }.size(46.dp), Alignment.Center) {
+                if (on) DeckOn { st.look.ink.color() } else Glyph(24.dp, record) { st.look.ink.color() }
+            }
+        }
         // opens the small queue (a swipe up from there opens the full one); closes the queue when it is open
         val queue = @Composable {
             val open by remember { derivedStateOf { st.qp > 0.5f } }
@@ -836,7 +851,7 @@ private fun Controls(st: FullState, it: Item?, noLyrics: Boolean, full: Boolean,
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = (18 + foot).dp), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
             // a window with little height: all of them in one row
             if (plan.row) Row(Modifier.widthIn(max = 520.dp).fillMaxWidth().height(54.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                for (b in listOf(shuffle, prev, { play(44.dp) }, next, repeat, lyrics, queue, { PlayOn(ink, !full) })) Box(Modifier.weight(1f), Alignment.Center) { b() }
+                for (b in listOfNotNull(shuffle, prev, { play(44.dp) }, next, repeat, dj.takeIf { Mixes.supported }, lyrics, queue, { ShareButton(ink, !full) })) Box(Modifier.weight(1f), Alignment.Center) { b() }
             } else {
                 Box(Modifier.fillMaxWidth(), Alignment.Center) {
                     // the three below stand a little further apart
@@ -844,13 +859,43 @@ private fun Controls(st: FullState, it: Item?, noLyrics: Boolean, full: Boolean,
                     // shuffle at the screen's left edge, repeat (off / all / one) at its right
                     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) { shuffle(); Spacer(Modifier.weight(1f)); repeat() }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) { Cell { lyrics() }; Cell { queue() }; Cell { PlayOn(ink, !full) } }
+                // (the first not on a server that doesn't mix)
+                Row(horizontalArrangement = Arrangement.spacedBy(if (Mixes.supported) 6.dp else 20.dp)) { if (Mixes.supported) Cell { dj() }; Cell { lyrics() }; Cell { queue() }; Cell { ShareButton(ink, !full) } }
             }
         }
         PlayBar(PlayerModel.duration, { st.look.ink }, Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp).padding(bottom = ((if (plan.row) 75 else 131) + foot).dp))
     }
 }
+/** a turntable (its deck, a record and the arm), as lines and filled; and an arrow up out of a box. (What is left out of a filled one is
+ *  drawn the other way round) */
+private const val DECK_D = "M6 3.5h12a3 3 0 0 1 3 3v11a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3v-11a3 3 0 0 1 3-3z"
+private val record = listOf(Bit(DECK_D, 2f), Bit("M6.4 12a3.6 3.6 0 1 0 7.2 0a3.6 3.6 0 1 0 -7.2 0zM17.3 7.2v5.6l-1 2.6", 2f))
+private const val ARM_D = "M17.3 7.2v5.6l-1 2.6"
+/** The turntable, filled. While two songs are being mixed its needle goes down on the record, and the record turns. */
+@Composable
+private fun DeckOn(ink: () -> Color) {
+    val mixing = PlayerModel.mixing; val spins = mixing && PlayerModel.isPlaying
+    val down = animateFloatAsState(if (mixing) 1f else 0f, springy(0.5f, 0.8f, FINE), label = "needle")
+    val turn = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    LaunchedEffect(spins) { if (spins) while (true) androidx.compose.runtime.withFrameNanos { turn.floatValue = (it % 1_800_000_000L) / 1.8e9f * 360 } }
+    Canvas(Modifier.size(24.dp).graphicsLayer { alpha = ink().alpha; compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }) {
+        val c = ink().copy(alpha = 1f); val mid = Offset(10f, 12f); val pivot = Offset(17.3f, 7.2f); val arm = 25 * down.value; val k = down.value.coerceIn(0f, 1f)
+        fun line(w: Float) = Stroke(w, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        scale(size.minDimension / 24f, Offset.Zero) {
+            drawPath(svg(DECK_D), c); drawPath(svg(DECK_D), c, style = line(2f))
+            drawCircle(Color.Black, 4.6f, mid, blendMode = BlendMode.DstOut)
+            rotate(arm, pivot) { drawPath(svg(ARM_D), Color.Black, style = line(2f), blendMode = BlendMode.DstOut) }
+            drawCircle(c, 1.7f, mid)
+            // the light on its grooves: what shows that it turns
+            if (k > 0) rotate(turn.floatValue, mid) { for (a in listOf(0f, 180f)) drawArc(c, a, 72f, false, Offset(mid.x - 3.15f, mid.y - 3.15f), Size(6.3f, 6.3f), k, line(1.1f)) }
+            // where the needle lies over the record it is drawn, not left out
+            clipPath(Path().apply { addOval(androidx.compose.ui.geometry.Rect(mid, 4.6f)) }) { rotate(arm, pivot) { drawPath(svg(ARM_D), c, style = line(1.8f)) } }
+        }
+    }
+}
+private val shareBox = listOf(Bit("M12 14.6V3.4M8.2 7l3.8-3.8L15.8 7M8 10.4H6.8a2 2 0 0 0-2 2v6.2a2 2 0 0 0 2 2h10.4a2 2 0 0 0 2-2v-6.2a2 2 0 0 0-2-2H16", 2f))
 private val bubble = listOf(Bit(BUBBLE_D, 2f), Bit(WORDS_D, 2f))
+private val bubbleOn = listOf(Bit(BUBBLE_D + "M7.4 7.7a1.1 1.1 0 0 0 0 2.2h9.2a1.1 1.1 0 0 0 0-2.2zM7.4 11.2a1.1 1.1 0 0 0 0 2.2h5a1.1 1.1 0 0 0 0-2.2z"), Bit(BUBBLE_D, 2f))
 
 @Composable private fun Cell(c: @Composable () -> Unit) = Box(Modifier.width(76.dp).heightIn(min = 46.dp), Alignment.Center) { c() }
 @Composable
@@ -868,12 +913,21 @@ private fun ModeButton(d: String, on: Boolean, label: String, st: FullState, ena
     }
 }
 
-/** Where it plays: a Chromecast once one is found, and until then Android's own list of speakers and headphones. */
+/** Where the song can be sent: the Chromecasts found (looked for while this is on screen), and Android's own list of speakers and
+ *  headphones. Pink while it plays on a television. */
 @Composable
-private fun PlayOn(ink: () -> Color, on: Boolean) {
-    val view = LocalView.current
-    CastButton() // (it does the looking, and shows only once one is found)
-    if (!Television.near) Box(Modifier.tap(on, label = "Play on another device") { runCatching { SystemOutputSwitcherDialogController.showDialog(view.context) } }.size(46.dp), Alignment.Center) { Sym(Ic.speakers, 22, ink()) }
+private fun ShareButton(ink: () -> Color, on: Boolean) {
+    LookForTelevisions()
+    var open by remember { mutableStateOf(false) }
+    val view = LocalView.current; val away = Television.name != null
+    Box {
+        Box(Modifier.tap(on, label = "Share") { open = true }.size(46.dp), Alignment.Center) { Glyph(24.dp, shareBox) { if (away) Pink else ink() } }
+        Menu(open, { open = false }) {
+            if (Television.near) for (l in tvLines()) MenuItem(l.label, if (l.phone) Ic.phone else Ic.tv, l.on) { open = false; l.press() }
+            else MenuItem("Looking for Chromecast…", Ic.tv, enabled = false) {}
+            MenuItem("Speakers and headphones", Ic.speakers) { open = false; runCatching { SystemOutputSwitcherDialogController.showDialog(view.context) } }
+        }
+    }
 }
 
 /** The song's menu, with where the sound goes. */
