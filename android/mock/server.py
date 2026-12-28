@@ -1740,6 +1740,12 @@ def room(o):
     """the pretended device: {"start": [songs], "may"}: the host of a room, which the app can join; {"do": …} presses something; {"add": song},
     {"remove": n}, {"end": true}; {"want": true}: a guest wants to listen along with the app"""
     r = S.room
+    for n in o.get("away", []):  # these songs aren't in the library (until somebody has them filed)
+        i = "50%030d" % n
+        if i in S.lib.items:
+            S.online[i] = S.lib.items.pop(i)
+            S.online[i]["ImageTags"] = {"Primary": "yt-1"}
+            S.filed.pop(i, None)
     if "start" in o:
         r = S.room = Room(bool(o.get("own")))  # own: a room on another device of the same person
         r.away = r.owner

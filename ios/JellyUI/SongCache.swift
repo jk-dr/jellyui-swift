@@ -313,7 +313,7 @@ final class SongCache {
         lock.lock(); let wifi = onWifi || !s.songCacheWifi, exact = exact; lock.unlock()
         guard s.songCache, wifi || exact, queue.indices.contains(i) else { return }
         let count = exact ? (wifi ? max(1, s.songAhead) : 1) : max(0, s.songAhead)
-        func local(_ it: Item) -> Bool { !it.isVirtual && !notOnServer.contains(it.id) }
+        func local(_ it: Item) -> Bool { isFile(it) && !notOnServer.contains(it.id) }
         let next = queue[(i + 1)..<min(queue.count, i + 1 + count)].filter(local)
         var ahead = next.map(\.id)
         if wifi, i > 0, local(queue[i - 1]) { ahead.append(queue[i - 1].id) } // the one before too: Previous plays at once
@@ -340,8 +340,13 @@ final class SongCache {
     }
 
     /// the song that plays, at once: it streams, and can't be put at an exact place (listening together)
+    /// online songs the server has filed since: files like any other now, whatever the details kept here still say
+    private var filed: Set<String> = []
+    func nowFiled(_ id: String) { lock.lock(); filed.insert(id); bad.remove(id); lock.unlock() }
+    private func isFile(_ it: Item) -> Bool { lock.lock(); defer { lock.unlock() }; return !it.isVirtual || filed.contains(it.id) }
+
     func fetch(_ it: Item) {
-        guard Settings.shared.songCache, !it.isVirtual else { return }
+        guard Settings.shared.songCache, isFile(it) else { return }
         remember([it])
         lock.lock()
         guard exact, manifest[it.id] == nil, !busy.contains(it.id), !bad.contains(it.id) else { lock.unlock(); return }

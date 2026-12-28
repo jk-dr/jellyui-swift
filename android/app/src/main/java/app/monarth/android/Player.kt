@@ -752,7 +752,7 @@ object PlayerModel {
     /** A song for the player. A server stream of a song that is a file on the server goes through the app, so its bytes become the
      *  saved copy once all are in; a saved copy, an online song not saved yet, or saving turned off plays as it is. */
     private fun track(it: Item, url: String, file: File? = null, tee: Boolean = true, gate: Boolean = false): Track {
-        val t = if (file == null && tee && !onTv && SongCache.enabled && !it.isVirtual && !isOnline(it))
+        val t = if (file == null && tee && !onTv && SongCache.enabled && !isOnline(it))
             StreamTee(url, StreamTee.file(), songClient, { SongCache.teeStarted(it.id) }, { f, mime -> SongCache.adopt(it, f, mime) }, { unsure -> SongCache.teeEnded(it.id, unsure) }) else null
         return Track(it, url, file, t, if (gate) Gate() else null).also { x -> tracks += x }
     }
@@ -1086,7 +1086,7 @@ object PlayerModel {
         triedUniversal = universal
         val file = if (universal || onTv) null else SongCache.cached(it.id)
         val url = source(it, original = universal) ?: return
-        SongCache.precache(queue, index, discoverIds)
+        SongCache.precache(queue, index, discoverIds - savedOnline)
         val t = track(it, url, file, tee = !universal)
         cur = t; prepared = null; opened = false; broke = false
         startHeard(t)
@@ -1197,6 +1197,7 @@ object PlayerModel {
 
     /** The join between this song and the next is asked for, or one asked for before is dropped, whenever either changes. */
     private fun mixSoon() {
+        fileNext()
         val c = cur
         if (c != null && !c.shown) return // one is under way: it plays on
         val a = current; val b = next
@@ -1404,7 +1405,7 @@ object PlayerModel {
         duration = exo.duration.takeIf { it != C.TIME_UNSET && it > 0 }?.let { length(p.place(it / 1000.0), n) } ?: n.seconds
         position = if (mixed) now else 0.0
         if (mixed) heard = position // what sounded before it was shown isn't a part skipped
-        SongCache.precache(queue, index, discoverIds)
+        SongCache.precache(queue, index, discoverIds - savedOnline)
         if (more != null && queue.size - index <= 5) topUp()
         report("Playing")
         lastReport = clockMs()
@@ -1498,14 +1499,36 @@ object PlayerModel {
         if (onlineNow == null) return
         val id = it.id
         LyricsKnown.filing(id)
-        watchJob = App.main {
-            val until = clockMs() + 240_000
-            while (clockMs() < until) {
-                val r = parseJson(attempt { Api.request("/YtSearch/Ensure/$id", method = "POST", quiet = true) } ?: return@main) // 404: not an online song
-                if ((r["saved"] ?: r["Saved"]).bool == true) { onSaved(id); return@main }
-                if ((r["error"] ?: r["Error"]).str != null) return@main
-                delay(2000)
-            }
+        watchJob = App.main { if (untilSaved(id)) onSaved(id) }
+    }
+
+    /** Asks the server for the song until it is filed. False: it isn't an online song, or it can't be had. */
+    private suspend fun untilSaved(id: String): Boolean {
+        val until = clockMs() + 240_000
+        while (clockMs() < until) {
+            val r = parseJson(attempt { Api.request("/YtSearch/Ensure/$id", method = "POST", quiet = true) } ?: return false) // 404: not an online song
+            if ((r["saved"] ?: r["Saved"]).bool == true) return true
+            if ((r["error"] ?: r["Error"]).str != null) return false
+            delay(2000)
+        }
+        return false
+    }
+
+    private var filingId: String? = null
+    private var filingJob: Job? = null
+    /** The next song isn't in the library yet: filed while this one plays, as only a file can be mixed, or be at an exact place on
+     *  several phones. Only that one song, and only where it matters: nothing is filed that isn't about to be heard. */
+    private fun fileNext() {
+        val n = next?.takeIf { isOnline(it) && Net.playable(it) && (Together.on || Settings.crossfade && Mixes.supported) && repeatMode != "one" }?.id
+        if (filingId == n) return
+        filingJob?.cancel(); filingId = n
+        if (n == null) return
+        filingJob = App.main {
+            while (!isPlaying) delay(2000)
+            DebugLog.log("player", "the next song isn't in the library: filed now")
+            val ok = untilSaved(n)
+            DebugLog.log("player", if (ok) "the next song is filed" else "the next song could not be filed")
+            if (ok) onSaved(n)
         }
     }
 
@@ -1544,11 +1567,15 @@ object PlayerModel {
 
     private fun onSaved(id: String) {
         savedOnline += id
+        SongCache.nowFiled(id)
         LyricsKnown.filing(id)
         LyricsChanged.post(id) // the lyrics screen asks again at once
         val t = seekWhenSaved
         if (current?.id == id && onlineNow == id && t != null) { seekWhenSaved = null; reopen(t) }
         else if (current?.id == id && onlineNow == id && stalled && pendingStart == null && !holding) reopen(now) // it had run dry waiting for more
+        // what streams doesn't know its exact place: on from the file, once it is on the phone (songSaved)
+        current?.let { if (Together.on && it.id == id && !onFile && cur?.join == null) { realign = id; SongCache.fetch(it) } }
+        if (current?.id == id || next?.id == id) { SongCache.precache(queue, index, discoverIds - savedOnline); prepareNext() } // (and its mix)
         App.main { Api.freshSong(id)?.let { applyFresh(listOf(it)) } }
     }
 

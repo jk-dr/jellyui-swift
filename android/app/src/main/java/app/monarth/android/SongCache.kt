@@ -271,8 +271,13 @@ object SongCache {
     @Volatile var together = false
 
     /** the song that plays, at once: it streams, and can't be put at an exact place (listening together) */
+    /** online songs the server has filed since: files like any other now, whatever the details kept here still say */
+    private val filed = mutableSetOf<String>()
+    fun nowFiled(id: String) { synchronized(lock) { filed += id; bad -= id } }
+    private fun isFile(i: Item) = !i.isVirtual || synchronized(lock) { i.id in filed }
+
     fun fetch(i: Item) {
-        if (!enabled || !together || i.isVirtual) return
+        if (!enabled || !together || !isFile(i)) return
         remember(listOf(i))
         synchronized(lock) { if (i.id in manifest || i.id in busy || i.id in bad) return; running++ }
         download(i.id)
@@ -281,7 +286,7 @@ object SongCache {
     fun precache(queue: List<Item>, from: Int, notOnServer: Set<String> = emptySet()) {
         val exact = together; val wifi = synchronized(lock) { onWifi } || !Settings.songCacheWifi
         if (!enabled || !wifi && !exact || from !in queue.indices) return
-        fun local(i: Item) = !i.isVirtual && i.id !in notOnServer
+        fun local(i: Item) = isFile(i) && i.id !in notOnServer
         val n = if (exact && !wifi) 1 else maxOf(if (exact) 1 else 0, Settings.songAhead)
         val next = queue.subList(from + 1, minOf(queue.size, from + 1 + n)).filter(::local)
         val ahead = next.map { it.id }.toMutableList()
