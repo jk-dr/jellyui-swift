@@ -46,5 +46,7 @@ puts() { curl -fsS -G --data-urlencode "path=/Invite/$1" "$SERVER/__log" | pytho
 key MEDIA_PLAY; sleep 2
 guest '{"name":"Alex","do":"pause"}'; sleep 3
 [ "$(puts Commands/c1)" -ge 1 ] || fail "a guest's press was not confirmed"
-curl -fsS -G --data-urlencode "path=/Invite/Queue" "$SERVER/__log" | python3 -c 'import json, sys; sys.exit(json.load(sys.stdin)[-1]["body"]["playing"])' || fail "a guest's pause did not pause"
+paused() { curl -fsS -G --data-urlencode "path=/Invite/Queue" "$SERVER/__log" | python3 -c 'import json, sys; sys.exit(json.load(sys.stdin)[-1]["body"]["playing"])'; }
+for _ in $(seq 8); do ! paused || break; sleep 1; done     # (told once it has stayed so for a second)
+paused || fail "a guest's pause did not pause, or was not told"
 assert_no_crash
