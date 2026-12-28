@@ -50,7 +50,7 @@ final class Settings {
     var subBackground: Bool { didSet { d.set(subBackground, forKey: "s.subBackground") } }
     var subOffset: Double { didSet { d.set(subOffset, forKey: "s.subOffset") } }
     var lyricsHidden: Bool { didSet { d.set(lyricsHidden, forKey: "s.lyricsHidden") } }
-    var crossfade: Bool { didSet { d.set(crossfade, forKey: "s.crossfade"); if crossfade != oldValue { Task { @MainActor in PlayerModel.shared.needPrep() } } } }
+    var crossfade: Bool { didSet { d.set(crossfade, forKey: "s.crossfade"); if crossfade != oldValue { Task { @MainActor in Together.shared.djChanged(); PlayerModel.shared.needPrep() } } } }
     /// the equaliser for every song that has none of its own
     var eqOn: Bool { didSet { d.set(eqOn, forKey: "s.eqOn"); if eqOn != oldValue { equalise() } } }
     var eqBands: [Double] { didSet { d.set(eqBands, forKey: "s.eqBands"); if eqBands != oldValue { equalise() } } }

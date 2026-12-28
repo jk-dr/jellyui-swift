@@ -533,6 +533,12 @@ final class ServerClock {
     private var told = 0.0
     private var task: Task<Void, Never>?
     var now: Double? { offset.map { Self.host() + $0 } }
+    /// answers take so long that this phone can't tell the server's time well
+    var slow: Bool {
+        guard got.count >= 12 else { return false }
+        let t = got.suffix(24).map(\.trip).sorted()
+        return t[0] > 160 || t[t.count / 2] > 500
+    }
 
     /// Asks a dozen times, then a few times every ten seconds, until `stop`: over mobile data most answers are slow one way, and only
     /// the odd quick one tells the time well.
@@ -557,7 +563,8 @@ final class ServerClock {
         got = got.filter { back - $0.at < 400_000 }
         got.append((back, (back - sent) - (left - came), ((came - sent) + (left - back)) / 2))
         let best = got.sorted { $0.trip < $1.trip }.prefix(3).map(\.off).sorted()
-        offset = best[best.count / 2]
+        // (not by the first answers alone: over mobile data they are the slowest, and everything started from them was off)
+        if offset != nil || got.count >= 12 || back - got[0].at > 2500 { offset = best[best.count / 2] }
     }
 }
 

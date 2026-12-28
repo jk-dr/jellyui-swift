@@ -625,6 +625,9 @@ final class Seam: @unchecked Sendable {
         for k in max(0, best - 3)...min(2 * reach, best + 3) { let u = unlike(k, 1).0; if u <= least { least = u; best = k } }
         let v = unlike(best, 1)
         DebugLog.log("mix", String(format: "the \(name) song meets it within %.2f ms, %.1f dB, %.1f %% unlike", Double(best - reach) / rate * 1000, v.1, v.0 * 100))
+        #if DEBUG
+        if v.0 >= 0.05 { for (i, n) in ["clip", "song"].enumerated() { try? x[i].withUnsafeBytes { Data($0) }.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("seam-\(name)-\(n).f32")) }; DebugLog.log("mix", "seam at \(from), \(rate)") }
+        #endif
         if v.0 < 0.05, best > 0, best < 2 * reach { found(Double(best - reach) / rate) }
     }
 }
