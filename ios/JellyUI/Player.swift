@@ -79,6 +79,8 @@ final class PlayerModel {
     /// two songs are running into one another right now (the full screen says so)
     /// (the screen can begin to go over a little before anything is heard)
     var joining: Bool { mixing || blend != nil }
+    /// a mix is under way, or still heard
+    var inMix: Bool { mixing || riding.map { !$0.shown } ?? false }
     private(set) var mixing = false { didSet { if !mixing, blend != nil { blend = nil } } }
     /// the two songs of the join under way, for the screen: both songs' lyrics and colours are shown, by how much is heard of each
     struct Blend: Equatable {

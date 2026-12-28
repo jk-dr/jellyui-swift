@@ -1141,7 +1141,11 @@ struct NowPlaying: View {
     /// a turntable: filled while songs are mixed into one another (the Crossfade setting)
     private var djButton: some View {
         let ink = look.ink, on = settings.crossfade
-        return Button { press { settings.crossfade.toggle() } } label: {
+        return Button {
+            // (a mix that is heard plays on: it can be switched once it is over)
+            if pm.inMix { UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.6); return }
+            press { settings.crossfade.toggle() }
+        } label: {
             DeckIcon(on: on, mixing: pm.mixing, spins: pm.isPlaying, color: ink.color()).frame(width: 46, height: 46)
         }.buttonStyle(PressStyle()).accessibilityLabel("Mixing").accessibilityValue(on ? "On" : "Off")
     }
@@ -1268,16 +1272,20 @@ private struct ShareButton: View {
     let ink: Ink
     @State private var away = ShareButton.elsewhere
     @State private var picker = AVRoutePickerView()
+    private var waiting: Int { Invite.shared.waiting }
     private static var elsewhere: Bool { AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .airPlay } }
     var body: some View {
         Menu {
             Button { RoutePicker.open(picker) } label: { Label("AirPlay", systemImage: "airplayaudio") }
+            if Invite.shared.can { Button { Invite.shared.show() } label: { Label(Invite.shared.live == nil ? "Invite to queue" : waiting == 0 ? "Invitation" : "Invitation (\(waiting) waiting)", systemImage: "person.2") } }
         } label: {
             SVGPath(d: SHARE_D).stroke(away ? Color.pink : ink.color(), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                .frame(width: 24, height: 24).frame(width: 46, height: 46).contentShape(Rectangle())
+                .frame(width: 24, height: 24)
+                .overlay(alignment: .topTrailing) { if waiting > 0 { Circle().fill(Color.pink).frame(width: 9, height: 9).offset(x: 3, y: -1) } } // somebody waits for an answer
+                .frame(width: 46, height: 46).contentShape(Rectangle())
         }
         .background { RoutePicker(view: picker).frame(width: 46, height: 46).opacity(0.02).allowsHitTesting(false).accessibilityHidden(true) }
-        .accessibilityLabel("Share")
+        .accessibilityLabel("Share").accessibilityValue(waiting > 0 ? "\(waiting) waiting" : "")
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification).receive(on: DispatchQueue.main)) { _ in away = Self.elsewhere }
     }
 }
@@ -1541,6 +1549,10 @@ struct PlayBar: View {
     }
 
     /// where on a bar this wide the songs run into one another: at least wide enough to be seen, and a mix that is ending ends where it does
+    /// the light at the bar's end, and how bright it is: it fades out where it was when the mix is called off (the DJ button, a changed queue)
+    @State private var lit: MixMark?
+    @State private var glow = 0.0
+
     private func span(_ m: MixMark, _ w: CGFloat) -> (x: CGFloat, w: CGFloat) {
         let a = w * max(0, min(1, m.from / duration)), b = w * max(0, min(1, m.to / duration)), l = min(w, max(12, b - a))
         return (max(0, min(w - l, m.tail ? b - l : (a + b - l) / 2)), l)
@@ -1570,7 +1582,7 @@ struct PlayBar: View {
                 // ten times a second: on a three-minute song the bar moves two points a second, so a step is a fifth of a point
                 TimelineView(.animation(minimumInterval: 0.1, paused: Away.shared.on || !pm.isPlaying && drag == nil)) { _ in
                     let _ = pm.position // read here too: a seek while paused moves the bar, not only the time under it
-                    let marks = [pm.mixTail, pm.mixMark].compactMap { $0 }.filter { $0.id == pm.current?.id && duration > 0 }
+                    let marks = [pm.mixTail, lit].compactMap { $0 }.filter { $0.id == pm.current?.id && duration > 0 }
                     let f: CGFloat = CGFloat(drag ?? (duration > 0 ? max(0, min(1, pm.now / duration)) : 0))
                     ZStack(alignment: .leading) {
                         Capsule().fill(ink.color(0.3)).frame(height: 6)
@@ -1582,14 +1594,14 @@ struct PlayBar: View {
                                     Color.white
                                     ForEach(marks, id: \.self) { m in
                                         let s = span(m, g.size.width)
-                                        soft(s, g.size.width).opacity(0.45).frame(width: s.w).offset(x: s.x).blendMode(.destinationOut)
+                                        soft(s, g.size.width).opacity(0.45 * (m.tail ? 1 : glow)).frame(width: s.w).offset(x: s.x).blendMode(.destinationOut)
                                     }
                                 }.compositingGroup()
                             }
                         ZStack(alignment: .leading) {
                             ForEach(marks, id: \.self) { m in
                                 let s = span(m, g.size.width)
-                                MixGlow(ink: ink, width: s.w, playing: pm.isPlaying, edges: soft(s, g.size.width)).offset(x: s.x)
+                                MixGlow(ink: ink, width: s.w, playing: pm.isPlaying, edges: soft(s, g.size.width)).opacity(m.tail ? 1 : glow).offset(x: s.x)
                             }
                         }.frame(width: g.size.width, height: 6, alignment: .leading).clipShape(Capsule())
                         BarDot(ink: ink, flashing: pm.mixing && pm.isPlaying && drag == nil).scaleEffect(drag != nil ? 1.25 : 1)
@@ -1606,6 +1618,10 @@ struct PlayBar: View {
                         pm.seek(to: f * duration)
                     })
             }.frame(height: compact ? 20 : 40).padding(.horizontal, 6)
+            .onChange(of: pm.mixMark, initial: true) { _, m in
+                if let m { lit = m; withAnimation(.easeOut(duration: 0.6)) { glow = 1 } }
+                else { withAnimation(.easeOut(duration: 0.6)) { glow = 0 } completion: { if pm.mixMark == nil { lit = nil } } }
+            }
     }
 }
 

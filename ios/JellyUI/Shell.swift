@@ -225,9 +225,10 @@ struct RootView: View {
         .overlay { ToastLayer() }
         .sheet(item: Binding(get: { PlaylistEditor.shared.target }, set: { PlaylistEditor.shared.target = $0 })) { PlaylistSheet(target: $0) }
         .sheet(item: Binding(get: { SongEq.shared.song }, set: { SongEq.shared.song = $0 })) { SongEqSheet(it: $0).environment(player).environment(nav) }
+        .sheet(isPresented: Binding(get: { Invite.shared.open }, set: { Invite.shared.open = $0 })) { InviteSheet() }
         .sheet(item: Binding(get: { Editor.shared.target }, set: { Editor.shared.target = $0 })) { EditScreen(id: $0.id) }
         .task { PlayerModel.shared.restore() } // the player bar as it was left
-        .task(id: net.online) { if net.online { EqSync.shared.sync(); await Mixes.look(); await SongCache.shared.repairMissing() } }
+        .task(id: net.online) { if net.online { EqSync.shared.sync(); await Mixes.look(); await Invite.shared.look(); await SongCache.shared.repairMissing() } }
         #if DEBUG
         .task { await Tour.apply(nav: nav, player: player) }
         #endif

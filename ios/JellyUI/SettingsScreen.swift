@@ -1,4 +1,5 @@
 import SwiftUI
+import CoreImage.CIFilterBuiltins
 
 struct Option<T: Hashable>: Hashable { var value: T; var label: String }
 
@@ -1075,5 +1076,287 @@ private struct PasswordSheet: View {
         do { _ = try await Api.request("/Users/\(Api.uid)/Password", method: "POST", body: ["CurrentPw": cur, "NewPw": next], quiet: true); done() }
         catch let e as ApiError { err = [400, 401, 403].contains(e.status) ? "The current password is wrong" : e.message }
         catch { err = error.localizedDescription }
+    }
+}
+
+// MARK: - Invite to queue
+
+/// Guests without an account can ask for songs through a page on the server: a link, and a code that changes. This is the host's half.
+/// Nothing a guest asks for is played or fetched before the server has answered with an item of its own.
+@MainActor @Observable final class Invite {
+    static let shared = Invite()
+    struct Guest: Decodable, Identifiable, Equatable { var id: String; var name: String; var state: String; var added: Int?; var account: Bool?; var inside: Bool { state == "in" } }
+    struct Ask: Decodable, Identifiable, Equatable {
+        var rid: String; var name: String; var title: String; var artist: String?; var cover: String?; var seconds: Double?; var external: Bool?; var state: String?; var itemId: String?
+        /// it waits for the host (an accepted one waits for this phone to take it)
+        var open: Bool { state.map { $0 == "waiting" } ?? (itemId == nil) }
+        var id: String { rid }
+        /// (only a picture from the person's own server is loaded)
+        var picture: URL? { cover.flatMap { $0.hasPrefix("/") && !$0.hasPrefix("//") ? Api.url($0) : nil } }
+    }
+    struct Live: Decodable, Equatable {
+        var url: String; var code: String; var codeEnds: String; var ends: String; var rotate: Int; var askGuests: Bool; var askSongs: Bool
+        var guests: [Guest]; var requests: [Ask]
+        /// new guests are kept out until then: too many wrong codes
+        var paused: String?
+    }
+    private struct Answer: Decodable { var live: Live? }
+
+    private(set) var live: Live?
+    /// false: this server has no such thing, or its owner doesn't want it. As last heard from it
+    private(set) var can = UserDefaults.standard.bool(forKey: "inviteCan") { didSet { UserDefaults.standard.set(can, forKey: "inviteCan") } }
+    var open = false
+    private(set) var failed: String?
+    /// guests and songs that wait for the host
+    var waiting: Int { (live?.guests.filter { !$0.inside }.count ?? 0) + (live?.requests.filter(\.open).count ?? 0) }
+
+    @ObservationIgnored private var polling: Task<Void, Never>?
+    @ObservationIgnored private var told: String?
+    /// songs that are to be added, by request, until they are: an answer must not be lost with the connection, nor a song added twice
+    @ObservationIgnored private var owed = UserDefaults.standard.dictionary(forKey: "inviteOwed") as? [String: String] ?? [:] { didSet { UserDefaults.standard.set(owed, forKey: "inviteOwed") } }
+    @ObservationIgnored private var done = Set(UserDefaults.standard.stringArray(forKey: "inviteDone") ?? []) { didSet { UserDefaults.standard.set(Array(done), forKey: "inviteDone") } }
+    @ObservationIgnored private var adding = false
+    @ObservationIgnored private var busy: Set<String> = []
+    @ObservationIgnored private var whose: String?
+
+    static func date(_ s: String) -> Date? {
+        let f = ISO8601DateFormatter()
+        if let d = f.date(from: s) { return d }
+        f.formatOptions.insert(.withFractionalSeconds); return f.date(from: s)
+    }
+
+    /// (a moment later: a sheet asked for while the menu it was chosen from is still closing is dropped)
+    func show() { failed = nil; DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.open = true }; nudge() }
+    func nudge() { Task { await look() } }
+
+    func look() async {
+        if whose != Session.shared.userId { live = nil; whose = Session.shared.userId }
+        guard let me = whose else { polling?.cancel(); polling = nil; return }
+        do {
+            let d = try await Api.request("/Monarth/Invite", quiet: true, live: true, keep: false)
+            guard me == Session.shared.userId else { return }
+            take(try JSONDecoder().decode(Answer.self, from: d).live); can = true
+        } catch let e as ApiError { if e.status == 404 { can = false; take(nil) } } catch {}
+    }
+
+    private func take(_ l: Live?) {
+        let was = live
+        if l != live { live = l }
+        guard let l else { polling?.cancel(); polling = nil; told = nil; if was != nil { done = [] }; return }
+        // who or what is new since: said, unless the window shows it
+        if let was, !open {
+            if let g = l.guests.last(where: { g in !g.inside && !was.guests.contains { $0.id == g.id } }) { Toast.shared.say("\(g.name) wants to join") }
+            else if let r = l.requests.last(where: { r in r.open && !was.requests.contains { $0.rid == r.rid } }) { Toast.shared.say("\(r.name) asks for \(r.title)") }
+        }
+        // library songs that need no OK wait in the list until this phone has taken them
+        for r in l.requests where r.state == "accepted" || r.state == nil && r.itemId != nil {
+            if !done.contains(r.rid) { answer(r, true) } else if owed[r.rid] == nil, !busy.contains(r.rid) { taken(r.rid) } // (added, and the server hasn't heard)
+        }
+        if polling == nil { polling = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(self?.open == true && !LiveSocket.shared.connected ? 5 : 15))
+                guard !Task.isCancelled, let self else { return }
+                await self.look()
+            }
+        } }
+        now(); pay()
+    }
+
+    /// What guests see as playing: its name, artist and cover, nothing else.
+    func now() {
+        guard live != nil else { return }
+        let c = PlayerModel.shared.current, id = c?.id ?? ""
+        guard told != id else { return }
+        told = id
+        Task {
+            var b: [String: Any] = [:]
+            if let c { b = ["title": c.title, "artist": c.artistLine, "cover": c.id] }
+            do { _ = try await Api.request("/Monarth/Invite/Now", method: "PUT", body: b, quiet: true) } catch { if told == id { told = nil } }
+        }
+    }
+
+    private func send(_ path: String, _ method: String, _ body: [String: Any]? = nil) async -> Bool {
+        failed = nil
+        do { take(try JSONDecoder().decode(Answer.self, from: try await Api.request("/Monarth/Invite" + path, method: method, body: body, quiet: true)).live); return true }
+        catch { failed = "That didn't work. Check the connection and try again."; await look(); return false }
+    }
+    func start(hours: Int, rotate: Int, askGuests: Bool, askSongs: Bool) async { told = nil; done = []; _ = await send("", "POST", ["hours": hours, "rotate": rotate, "askGuests": askGuests, "askSongs": askSongs]) }
+    func change(_ what: [String: Any]) { Task { _ = await send("", "PATCH", what) } }
+    func stop() async { _ = await send("", "DELETE") }
+    func guest(_ g: Guest, _ yes: Bool) { Task { _ = g.inside ? await send("/Guests/\(g.id)", "DELETE") : await send("/Guests/\(g.id)", "POST", ["accept": yes]) } }
+
+    func answer(_ r: Ask, _ yes: Bool) {
+        guard !done.contains(r.rid) else { return }
+        done.insert(r.rid)
+        busy.insert(r.rid)
+        live?.requests.removeAll { $0.rid == r.rid }
+        Task {
+            defer { busy.remove(r.rid) }
+            do {
+                struct Got: Decodable { var itemId: String? }
+                let d = try await Api.request("/Monarth/Invite/Requests/\(r.rid)", method: "POST", body: ["accept": yes], quiet: true)
+                if yes, let id = try JSONDecoder().decode(Got.self, from: d).itemId { owed[r.rid] = id; pay() }
+            } catch let e as ApiError where e.status == 410 { failed = "\(r.title) can't be found any more."; await look() }
+            catch { done.remove(r.rid); failed = "That didn't work. Check the connection and try again."; await look() }
+        }
+    }
+
+    /// Tells the server that a song is in the queue, so it leaves its list.
+    private func taken(_ rid: String) { Task { _ = try? await Api.request("/Monarth/Invite/Requests/\(rid)", method: "POST", body: ["accept": true], quiet: true) } }
+
+    /// Adds what is owed to the end of the queue, in the order it was asked for.
+    private func pay() {
+        guard !adding, !owed.isEmpty else { return }
+        adding = true
+        Task {
+            for (rid, id) in owed.sorted(by: { $0.key.localizedStandardCompare($1.key) == .orderedAscending }) {
+                do {
+                    let it = try await Api.item(id, live: true)
+                    owed[rid] = nil
+                    PlayerModel.shared.addToQueue([it]); taken(rid)
+                    if !open { Toast.shared.say("Added \(it.title)") }
+                } catch let e as ApiError where e.status == 404 { owed[rid] = nil } catch { break } // (tried again with the next look)
+            }
+            adding = false
+        }
+    }
+}
+
+/// A picture a phone's camera reads: the link with the code of the moment in it.
+private struct QR: View {
+    let text: String
+    var body: some View {
+        let f = CIFilter.qrCodeGenerator()
+        let _ = f.message = Data(text.utf8), _ = f.correctionLevel = "M"
+        if let o = f.outputImage, let c = CIContext().createCGImage(o, from: o.extent) {
+            Image(decorative: c, scale: 1).interpolation(.none).resizable().scaledToFit()
+        }
+    }
+}
+
+struct InviteSheet: View {
+    @State private var inv = Invite.shared
+    @State private var hours = 4
+    @State private var rotate = 20.0
+    @State private var askGuests = true
+    @State private var askSongs = true
+    @State private var busy = false
+    @State private var stopping = false
+    @State private var removed = false
+    @State private var renewing = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(inv.live == nil ? "Invite to queue" : "Invitation").font(.q(22)).foregroundStyle(Color.pink).accessibilityAddTraits(.isHeader)
+                        Text(inv.live == nil ? "Friends can ask for songs without an account" : until).font(.q(14)).foregroundStyle(Color.dimText)
+                    }
+                    Spacer()
+                    Button { dismiss() } label: {
+                        Sym("xmark", 15).foregroundStyle(Color.midText).frame(width: 34, height: 34).background(Color.surfaceHi, in: Circle()).contentShape(Rectangle().inset(by: -8))
+                    }.buttonStyle(PressStyle()).accessibilityLabel("Close")
+                }
+                .padding(.horizontal, 36).padding(.top, 24).padding(.bottom, 14)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if let f = inv.failed { Text(f).font(.q(14)).foregroundStyle(Color.danger).padding(.horizontal, 16).padding(.bottom, 16) }
+                if let l = inv.live { going(l) } else { setup }
+            }
+            .padding(.horizontal, 20).padding(.top, 6).padding(.bottom, 12)
+        }
+        .scrollIndicators(.hidden)
+        }
+        .presentationDetents([.large]).presentationDragIndicator(.visible).presentationBackground(Color(hex: 0x121214))
+        .task { await inv.look() }
+    }
+
+    private var until: String { inv.live.flatMap { Invite.date($0.ends) }.map { "Ends at \($0.formatted(date: .omitted, time: .shortened))" } ?? "" }
+
+    @ViewBuilder private var setup: some View {
+        SGroup(note: "The link works anywhere. Guests can search, ask for songs and see what's playing. They can't play, download or browse your library.") {
+            SelectRow(label: "Ends after", options: [1, 2, 4, 8, 12].map { .init(value: $0, label: $0 == 1 ? "1 hour" : "\($0) hours") }, value: $hours)
+            StepperRow(label: "New code every", value: $rotate, min: 5, max: 30, step: 5) { "\(Int($0)) min" }
+        }
+        SGroup(note: "Songs from outside your library always need your OK. They are downloaded only after that.") {
+            ToggleRow(label: "Approve guests", value: $askGuests)
+            ToggleRow(label: "Approve songs", value: $askSongs)
+        }
+        big("Start inviting", Color.pink) { busy = true; await inv.start(hours: hours, rotate: Int(rotate), askGuests: askGuests, askSongs: askSongs); busy = false }.opacity(busy ? 0.5 : 1).disabled(busy)
+    }
+
+    @ViewBuilder private func going(_ l: Invite.Live) -> some View {
+        VStack(spacing: 14) {
+            QR(text: l.url + "&c=" + l.code).padding(12).frame(width: 190, height: 190).background(.white, in: RoundedRectangle(cornerRadius: 20, style: .continuous)).accessibilityLabel("QR code of the invitation")
+            Text(l.code).font(.q(34)).tracking(7).padding(.trailing, -7).foregroundStyle(.white).accessibilityLabel("Code " + l.code.map(String.init).joined(separator: " "))
+            TimelineView(.periodic(from: .now, by: 1)) { t in
+                let s = max(0, Int((Invite.date(l.codeEnds) ?? t.date).timeIntervalSince(t.date)))
+                Text(String(format: "New code in %d:%02d", s / 60, s % 60)).font(.q(14)).monospacedDigit().foregroundStyle(Color.dimText)
+                    .onChange(of: s) { _, s in if s == 0 { inv.nudge() } }
+            }
+            if l.paused.flatMap(Invite.date).map({ $0 > .now }) == true { Text("Too many wrong codes: nobody new can join for a minute").font(.q(14)).foregroundStyle(Color.pink).multilineTextAlignment(.center) }
+            if let u = URL(string: l.url) {
+                ShareLink(item: u) { Text("Send the link").font(.q(16)).foregroundStyle(.black).frame(maxWidth: .infinity, minHeight: 48).background(Color.white, in: Capsule()) }.buttonStyle(PressStyle())
+            }
+        }
+        .frame(maxWidth: .infinity).padding(.bottom, 28)
+        let asks = l.requests.filter(\.open), at = l.guests.filter { !$0.inside }, inside = l.guests.filter(\.inside)
+        if !at.isEmpty { SGroup(title: "Wants to join") { ForEach(at) { g in person(g) } } }
+        if !asks.isEmpty {
+            SGroup(title: "Requests") {
+                ForEach(asks) { r in
+                    HStack(spacing: 12) {
+                        Pic_(r.picture, radius: 6).frame(width: 44, height: 44)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(r.title).font(.q(16)).foregroundStyle(Color(hex: 0xececec)).lineLimit(1)
+                            Text([r.artist, r.name].compactMap { $0 }.joined(separator: " · ")).font(.q(13)).foregroundStyle(Color.dimText).lineLimit(1)
+                            if r.external == true { Text("Not in your library: adding it downloads it").font(.q(12)).foregroundStyle(Color.pink) }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        yesNo("Add \(r.title)") { inv.answer(r, $0) }
+                    }.padding(.horizontal, 14).padding(.vertical, 8)
+                }
+            }
+        }
+        if !inside.isEmpty { SGroup(title: inside.count == 1 ? "1 guest" : "\(inside.count) guests") { ForEach(inside) { g in person(g) } } }
+        SGroup(note: "Changing the time makes a new code. Guests who are in stay in.") {
+            StepperRow(label: "New code every", value: Binding(get: { Double(l.rotate) }, set: { inv.change(["rotate": Int($0)]) }), min: 5, max: 30, step: 5) { "\(Int($0)) min" }
+            ToggleRow(label: "Approve guests", value: Binding(get: { l.askGuests }, set: { inv.change(["askGuests": $0]) }))
+            ToggleRow(label: "Approve songs", value: Binding(get: { l.askSongs }, set: { inv.change(["askSongs": $0]) }))
+        }
+        if removed {
+            SGroup(note: "Someone you removed can still ask to come back with the old link. A new one keeps them out; every guest needs it again.") {
+                ActRow(label: "Make a new link", disabled: renewing) { renewing = true; Task { await inv.start(hours: hours, rotate: l.rotate, askGuests: l.askGuests, askSongs: l.askSongs); renewing = false; removed = false } }
+            }
+        }
+        big("Stop inviting", Color.danger) { stopping = true }
+            .confirmationDialog("Stop inviting?", isPresented: $stopping, titleVisibility: .visible) { Button("Stop inviting", role: .destructive) { Task { await inv.stop() } } } message: { Text("The link stops working and every guest is out. Songs already in the queue stay.") }
+    }
+
+    private func person(_ g: Invite.Guest) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(g.name).font(.q(16)).foregroundStyle(Color(hex: 0xececec)).lineLimit(1)
+                if g.account == true { Text("Signed in").font(.q(13)).foregroundStyle(Color.dimText) }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            if g.inside {
+                if let n = g.added, n > 0 { Text(n == 1 ? "1 song" : "\(n) songs").font(.q(14)).foregroundStyle(Color.dimText) }
+                Button { inv.guest(g, false); removed = true } label: { Text("Remove").font(.q(15)).foregroundStyle(Color.danger).frame(minHeight: 44).contentShape(Rectangle()) }.buttonStyle(PressStyle()).accessibilityLabel("Remove \(g.name)")
+            } else { yesNo("Let \(g.name) in") { inv.guest(g, $0) } }
+        }.padding(.horizontal, 16).padding(.vertical, 4).frame(minHeight: 52)
+    }
+
+    private func yesNo(_ what: String, _ f: @escaping (Bool) -> Void) -> some View {
+        HStack(spacing: 6) {
+            ForEach([false, true], id: \.self) { yes in
+                Button { f(yes) } label: {
+                    Sym(yes ? "checkmark" : "xmark", 15).foregroundStyle(yes ? Color.black : Color.midText).frame(width: 40, height: 36).background(yes ? Color.white : Color.white.opacity(0.09), in: Capsule()).frame(minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(PressStyle()).accessibilityLabel(yes ? what : "No")
+            }
+        }
+    }
+
+    private func big(_ t: String, _ c: Color, _ f: @escaping () async -> Void) -> some View {
+        Button { Task { await f() } } label: { Text(t).font(.q(16)).foregroundStyle(c).frame(maxWidth: .infinity, minHeight: 48).background(Color.surfaceHi, in: Capsule()) }.buttonStyle(PressStyle())
     }
 }
