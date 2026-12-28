@@ -1991,9 +1991,13 @@ final class Together {
         let was = line
         line = l
         if let l, !away { if plays != l.playing { plays = l.playing } } else if plays != nil { plays = nil }
-        if was?.mix != l?.mix { mixChanged(was?.mix, l?.mix) }
+        // everybody is somewhere else now: a mix that went with it, or that nobody had time for, is offered anew from there
+        var moved = false
+        if var x = was, let l { x.mix = l.mix; moved = x != l }
+        if moved { refused = []; offered = nil }
+        if was?.mix != l?.mix { mixChanged(was?.mix, l?.mix, moved) } else if moved, l?.mix == nil { PlayerModel.shared.needPrep() }
         // (only the mix is new, not where everybody is: nothing is set anew)
-        if var x = was, let l { x.mix = l.mix; if x == l { return } }
+        if was != nil, l != nil, !moved { return }
         hold = 0
         starting?.cancel(); starting = nil
         PlayerModel.shared.cancelStart()
@@ -2052,7 +2056,7 @@ final class Together {
     func djChanged() { if mixes, !mixing, line?.mix != nil { offered = nil; Task { _ = try? await send("/Mix", "DELETE") } } }
 
     /// This device has the mix ready to play (or, `clip` nil, can't): said to the server, which waits for all of them.
-    func ready(_ a: Item, _ b: Item, _ clip: String?) {
+    func ready(_ a: Item, _ b: Item, _ clip: String?, out: Double = .infinity) {
         // (their keys in the queue as it is now: the mix may have been begun before anybody listened along)
         let q = PlayerModel.shared.queue, i = PlayerModel.shared.index
         guard on, q.indices.contains(i + 1), q[i].id == a.id, q[i + 1].id == b.id, let x = q[i].tk, let y = q[i + 1].tk else { return }
@@ -2070,7 +2074,7 @@ final class Together {
         guard let clip, mixes, mixing else { return }
         let pair = pairKey(x, y)
         // (while the mix before is still under way the song before counts: this one is offered once its own first song does, see step)
-        guard offered != pair, !refused.contains(pair), ServerClock.host() > offerAfter, let l = line, place(l).key == x else { return }
+        guard offered != pair, !refused.contains(pair), ServerClock.host() > offerAfter, let l = line, case let e = place(l), e.key == x, out * 1000 - e.pos > 8000 else { return } // (sooner than that the others can't have it in time)
         offered = pair
         Task {
             do {
@@ -2089,10 +2093,10 @@ final class Together {
             }
         }
     }
-    private func mixChanged(_ was: Mixed?, _ m: Mixed?) {
+    private func mixChanged(_ was: Mixed?, _ m: Mixed?, _ moved: Bool) {
         if let m, m.on { rode[m.clip] = m }
         if let m, was?.on != m.on || was?.id != m.id { DebugLog.log("together", m.on ? "mix: everybody has it" : "mix: waiting for everybody") }
-        if let was, m == nil, let l = line, l.key == was.from { DebugLog.log("together", "mix: dropped"); refused.insert(pairKey(was.from, was.to)); offered = nil }
+        if let was, m == nil, let l = line, l.key == was.from { DebugLog.log("together", "mix: dropped\(moved ? ", moved" : "")"); offered = nil; if !moved { refused.insert(pairKey(was.from, was.to)) } }
         PlayerModel.shared.needPrep()
     }
 

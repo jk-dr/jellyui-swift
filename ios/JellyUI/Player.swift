@@ -1058,7 +1058,7 @@ final class PlayerModel {
     func mixBegins(_ clip: String) -> Bool { mix.map { $0.armed && $0.join.key == clip } ?? false }
     func within(_ s: Double) -> Double { spot(s) }
     /// the mix that waits here is offered to the others, as soon as it can be
-    func offerMix() { if let m = mix, let a = current, a.id == m.a, next?.id == m.b.id { Together.shared.ready(a, m.b, m.join.key) } }
+    func offerMix() { if let m = mix, let a = current, a.id == m.a, next?.id == m.b.id { Together.shared.ready(a, m.b, m.join.key, out: m.join.outA) } }
     /// (the server has another clip for these songs by now)
     func forgetMix(_ all: Bool) { if all { found = [] } }
     /// a stream was sent to a place: where it lands is up to a second off what it says, so its saved copy takes over as soon as it is in
@@ -1186,7 +1186,7 @@ final class PlayerModel {
         var pair: String?
         if let x = current, let y = next, Together.shared.on ? Together.shared.wantsMix(x, y) : Settings.shared.crossfade, Mixes.supported, repeatMode != "one", let a = current, let b = next, a.id != b.id, !isOnline(a), !isOnline(b), currentAV != nil, !Self.albumOrder(a, b) { pair = a.id + "|" + b.id }
         if pair == nil, mixMark != nil { mixMark = nil }
-        if pair == mixPair { if let m = mix, let a = current { Together.shared.ready(a, m.b, m.join.key) }; return }
+        if pair == mixPair { if let m = mix, let a = current { Together.shared.ready(a, m.b, m.join.key, out: m.join.outA) }; return }
         let mark = mixMark
         dropMix()
         mixPair = pair
@@ -1239,7 +1239,7 @@ final class PlayerModel {
         m.readying = true; m.prerolled = await m.player.preroll(atRate: 1); m.readying = false
         DebugLog.log("mix", "ready: joins at \(Int(j.outA)) s\(clip.pathExtension == "flac" ? "" : clip.lastPathComponent.hasSuffix("-high.m4a") ? ", high clip" : ", small clip")")
         // (listening together: only once every device has it, see mixTick)
-        if Together.shared.on { Together.shared.ready(a, b, j.key) } else { mixMark = Self.mark(a, j) }
+        if Together.shared.on { Together.shared.ready(a, b, j.key, out: j.outA) } else { mixMark = Self.mark(a, j) }
     }
     private static func mark(_ a: Item, _ j: MixJoin) -> MixMark { MixMark(id: a.id, from: min(j.first(j.span.from), j.lastA), to: .infinity, tail: false) } // (to the end of the bar)
 
