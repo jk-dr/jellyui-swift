@@ -1662,6 +1662,7 @@ final class Together {
         ServerClock.shared.stop()
         let p = PlayerModel.shared
         p.cancelStart(); p.nudge(1)
+        if Front.away { LiveSocket.shared.stop() }
         if was { p.pause() }
         p.needPrep()
     }
@@ -2240,7 +2241,7 @@ struct JoinSheet: View {
                     // (the keyboard needs the room)
                     if !typing { finder.transition(.opacity) }
                     if !tog.hosts.isEmpty {
-                        SGroup { SelectRow(label: "Host", options: (tog.hosts.count > 1 ? [Option(value: "", label: "Choose")] : []) + tog.hosts.map { Option(value: $0.id, label: $0.own == true ? "You" : $0.name) }, value: $host) }.padding(.bottom, -24)
+                        SGroup { SelectRow(label: "Host", options: (tog.hosts.count > 1 ? [Option(value: "", label: "Choose")] : []) + tog.hosts.map { Option(value: $0.id, label: $0.own == true ? "Your other device" : $0.name) }, value: $host) }.padding(.bottom, -24)
                     }
                     tiles
                     if let o = tog.other { big("Join your other device" + (o.song?.title.map { ": \($0)" } ?? ""), .black, .white) { tog.joinOther() } }

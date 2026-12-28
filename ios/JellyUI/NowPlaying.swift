@@ -1290,7 +1290,8 @@ private struct ShareButton: View {
                 Button(role: .destructive) { Together.shared.leave() } label: { Label("Leave \(Together.shared.room?.name ?? "Invitation")", sym: "rectangle.portrait.and.arrow.right") }
             } else if Invite.shared.can {
                 if Together.shared.on { Button { Together.shared.leave() } label: { Label("Stop Listening Together", sym: "rectangle.portrait.and.arrow.right") } }
-                else if Invite.shared.live == nil { Button { Together.shared.open = true } label: { Label("Join Invitation", sym: "person.2") } }
+                // (also while the person's other device has an invitation: this one may join it)
+                else if !Invite.shared.hosting { Button { Together.shared.open = true } label: { Label("Join Invitation", sym: "person.2") } }
             }
             if Invite.shared.can, !Together.shared.guest { Button { Invite.shared.show() } label: { Label(Invite.shared.live == nil ? "Create Invitation" : waiting == 0 ? "Invitation" : "Invitation (\(waiting) waiting)", systemImage: "person.2") } }
         } label: {
