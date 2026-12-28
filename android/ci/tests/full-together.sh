@@ -11,11 +11,12 @@ title() { for _ in $(seq 15); do adb shell dumpsys media_session | grep -q "desc
 fresh
 server_set '{"invite":true,"digits":4}'
 full 5 4 9 3
+key MEDIA_PAUSE; sleep 1 # (the screen can only be read while the words stand still)
 room '{"start":[8,3,10],"may":"control"}'
 tap $SHARE; sleep 2; shot menu
 tap_text "Join Invitation"; sleep 3; shot join
 see "Manual Code"; sleep 2; adb shell input text 1111; sleep 3; shot wrong
-[ -n "$(at_text "That code doesn’t work. It may have changed.")" ] || fail "a wrong code is not said"
+see "That code doesn" 15
 adb shell input text 0427; sleep 6; shot joined
 notes | grep -q "in, as a guest, 3 songs" || fail "the code does not join"
 title "Late Words" || fail "the host's song does not play"
@@ -33,7 +34,7 @@ key MEDIA_NEXT; title "Quiet Ending" || fail "a skip here does nothing"
 asked Do do | grep -q next || fail "the server was not asked to skip"
 # a mix: only once this phone has said that it has it, and then at the same moment as everybody
 mixed() {
-  room '{"end":true}'; sleep 3; adb logcat -c
+  room '{"end":true}'; sleep 3; key MEDIA_PAUSE; sleep 1; adb logcat -c
   room '{"start":[4,9,3],"may":"control"}'
   adb shell am start -a android.intent.action.VIEW -d "'monarth://join?secret=s3cret'" >/dev/null; sleep 4
   tap_text "Join"; sleep 2; room '{"offer":true}'
@@ -47,6 +48,7 @@ mixed || mixed || fail "the shared mix is not played, or not at its moment"
 # nothing allowed: the buttons are dim, and nothing happens
 room '{"end":true}'; sleep 3; shot ended
 notes | grep -q "out" || fail "the end was not noticed"
+key MEDIA_PAUSE; sleep 1
 room '{"start":[8,3,10],"may":"none"}'
 adb shell am start -a android.intent.action.VIEW -d "'monarth://join?secret=s3cret'" >/dev/null; sleep 5; shot link
 tap_text "Join"; sleep 6
