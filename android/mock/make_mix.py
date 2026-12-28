@@ -9,7 +9,7 @@ import array, json, math, os, subprocess, sys
 
 OUT = sys.argv[1]
 RATE = 44100
-PAIRS = [(4, 9), (9, 3), (3, 1), (1, 7), (7, 8)]
+PAIRS = [(4, 9), (9, 3), (3, 1), (1, 7), (7, 8), (4, 4)]
 LEAD, OVER, TAIL = 1.2, 8.0, 2.0
 SPEED = 0.98
 

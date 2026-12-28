@@ -1019,7 +1019,7 @@ final class PlayerModel {
     private func takeOn(_ n: Item, _ item: AVPlayerItem, mixed: Bool = false) {
         report("Stopped", ended: mixed)
         smoothChange = true
-        if mixed { riding?.shown = true }
+        if mixed { riding?.shown = true; if mixMark != nil { mixMark = nil } } // (the same song may come twice: its mark is not the second one's)
         index += 1
         prepared = nil
         movedOn = 0; movedAt = -1
@@ -1184,7 +1184,7 @@ final class PlayerModel {
     private func mixSoon() {
         if let r = riding, !r.shown { return } // one is under way: it plays on
         var pair: String?
-        if let x = current, let y = next, Together.shared.on ? Together.shared.wantsMix(x, y) : Settings.shared.crossfade, Mixes.supported, repeatMode != "one", let a = current, let b = next, a.id != b.id, !isOnline(a), !isOnline(b), currentAV != nil, !Self.albumOrder(a, b) { pair = a.id + "|" + b.id }
+        if let x = current, let y = next, Together.shared.on ? Together.shared.wantsMix(x, y) : Settings.shared.crossfade, Mixes.supported, repeatMode != "one", let a = current, let b = next, !isOnline(a), !isOnline(b), currentAV != nil, !Self.albumOrder(a, b) { pair = a.id + "|" + b.id }
         if pair == nil, mixMark != nil { mixMark = nil }
         if pair == mixPair { if let m = mix, let a = current { Together.shared.ready(a, m.b, m.join.key, out: m.join.outA) }; return }
         let mark = mixMark
@@ -1251,7 +1251,7 @@ final class PlayerModel {
         while now < 3.5 || !isPlaying { guard await wait(1) else { return } }
         guard queue.indices.contains(index + 2) else { return }
         let c = queue[index + 2]
-        guard !isOnline(c), c.id != b.id, !Self.albumOrder(b, c) else { return }
+        guard !isOnline(c), !Self.albumOrder(b, c) else { return }
         for _ in 0..<60 {
             let p = await Mixes.ask(b.id, c.id)
             guard !Task.isCancelled, mixPair == pair, Mixes.supported else { return }

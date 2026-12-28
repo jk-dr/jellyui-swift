@@ -260,7 +260,7 @@ enum Mixes {
 
     static func ask(_ a: String, _ b: String) async -> MixPlan? {
         do { return try JSONDecoder().decode(MixPlan.self, from: try await Api.request("/Monarth/Mix/\(a)/\(b)", quiet: true, live: true, keep: false)) }
-        catch let e as ApiError { if e.status == 404 { await MainActor.run { supported = false } }; return nil }
+        catch let e as ApiError { if e.status == 404, a != b { await MainActor.run { supported = false } }; return nil }
         catch { if !(error is CancellationError) { DebugLog.log("mix", "no answer: \(error)") }; return nil }
     }
 

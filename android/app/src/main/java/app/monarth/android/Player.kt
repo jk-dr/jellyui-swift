@@ -1200,7 +1200,7 @@ object PlayerModel {
         val c = cur
         if (c != null && !c.shown) return // one is under way: it plays on
         val a = current; val b = next
-        val pair = if (a != null && b != null && (if (Together.on) Together.wantsMix(a, b) else Settings.crossfade) && Mixes.supported && repeatMode != "one" && a.id != b.id && c != null && !broke && !onTv && !isOnline(a) && !isOnline(b) && !albumOrder(a, b)) "${a.id}|${b.id}" else null
+        val pair = if (a != null && b != null && (if (Together.on) Together.wantsMix(a, b) else Settings.crossfade) && Mixes.supported && repeatMode != "one" && c != null && !broke && !onTv && !isOnline(a) && !isOnline(b) && !albumOrder(a, b)) "${a.id}|${b.id}" else null
         if (pair == null) mixMark = null
         if (pair == mixPair) { if (pair != null && mixJob?.isActive != true && prepared?.join == null) Together.ready(a!!, b!!, null); return }
         val mark = mixMark
@@ -1262,7 +1262,7 @@ object PlayerModel {
         // (just before this pair is: the server takes the newest question first)
         while (now < 3.5 || !isPlaying) if (!wait(1.0)) return
         val c = queue.getOrNull(index + 2)
-        if (c == null || isOnline(c) || c.id == b.id || albumOrder(b, c)) return
+        if (c == null || isOnline(c) || albumOrder(b, c)) return
         repeat(60) {
             val (j, again) = Mixes.ask(b.id, c.id)
             if (mixPair != pair) return
@@ -1369,6 +1369,7 @@ object PlayerModel {
         heard = minOf(heardDur, heard + restHeard); restHeard = 0.0 // left through a join: its end counts as heard
         if (next?.id != p.it.id) queue = queue.take(index + 1) + p.it + queue.drop(index + 1) // (the queue was changed during the join: it plays on)
         takeOn(p, p.it)
+        if (mixMark != null && prepared?.join == null) mixMark = null // (the same song may come twice: its mark is not the second one's)
         p.join?.let { if (exo.currentPosition / 1000.0 + JoinedSound.START < it.spanTo) mixTail = MixMark(p.it.id, it.second(it.spanFrom), it.second(it.spanTo), true) }
     }
 
