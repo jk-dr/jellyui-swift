@@ -145,7 +145,7 @@ private class Columns { var last = emptyList<LyricColumn>(); val leaving = andro
 @Composable
 private fun mixShare(on: Boolean): androidx.compose.runtime.State<Float> {
     val k = remember { androidx.compose.runtime.mutableFloatStateOf(PlayerModel.blendShare().toFloat()) }
-    LaunchedEffect(on) { if (on) while (true) { k.floatValue = PlayerModel.blendShare().toFloat(); MixSweep.k = k.floatValue; MixSweep.turn = PlayerModel.blendTurn().toFloat(); delay(32); Front.wait() } }
+    LaunchedEffect(on) { if (on) while (true) { k.floatValue = PlayerModel.blendShare().toFloat(); MixSweep.k = k.floatValue; MixSweep.turn = PlayerModel.blendTurn().toFloat(); MixSweep.tone = PlayerModel.blendTone().toFloat(); delay(32); Front.wait() } }
     return k
 }
 /** Everything that moves on the full screen, in dp. Read while drawing, not while composing. */
@@ -476,7 +476,7 @@ fun NowPlaying() = BoxWithConstraints(Modifier.fillMaxSize()) {
     LaunchedEffect(it?.id, Net.online) { if (it != null && it.id != st.cur?.id) st.change(it); st.loadSong(it); if (it != null) st.cur = it }
     LaunchedEffect(it == null) { if (it == null) st.close() }
     val blend = PlayerModel.blend
-    remember(blend) { st.pairUp(blend); if (blend != null) { MixSweep.k = PlayerModel.blendShare().toFloat(); MixSweep.turn = PlayerModel.blendTurn().toFloat() } }
+    remember(blend) { st.pairUp(blend); if (blend != null) { MixSweep.k = PlayerModel.blendShare().toFloat(); MixSweep.turn = PlayerModel.blendTurn().toFloat(); MixSweep.tone = PlayerModel.blendTone().toFloat() } }
     LaunchedEffect(Unit) { LyricsChanged.flow.collect { id -> launch { st.renew(id) } } }
     // the lyrics on or off, by the button or because the next song has none: the cover glides between its places, the rest fades
     LaunchedEffect(showLyrics) { st.follow(showLyrics) }

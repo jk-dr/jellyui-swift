@@ -113,6 +113,19 @@ class CrossfadeTest {
         val h = hit.course(on, listOf(9.0..60.0))
         assertEquals(4.0, hit.chop!!, 1e-9); assertEquals(0.0, h.at(4.9), 1e-9); assertEquals(1.0, h.at(5.7), 1e-6); assertEquals(5.3, h.middle, 0.1)
     }
+    /** the second song's drums and tune play for seconds before it is sung: the colours go ahead of the lyrics, and no other mix's do */
+    @Test fun `colours follow instruments handed over`() {
+        val levels = listOf(listOf(0.0, 1.0, 0.0, 1.0, 0.0), listOf(3.0, 1.0, 0.02, 1.0, 0.0), listOf(5.0, 0.9, 0.35, 0.9, 0.0), listOf(10.9, 0.7, 0.6, 0.8, 0.0), listOf(11.3, 0.3, 0.8, 0.0, 0.8), listOf(12.5, 0.0, 1.0, 0.0, 1.0), listOf(16.5, 0.0, 1.0, 0.0, 1.0))
+        fun join(e: String) = MixJoin("k", "/c", 44100, 17.5, 100.0, 16.5, 20.0, 11.0, listOf(9.0 to 12.5), 1, 1, listOf(0.0 to 100.0, 11.0 to 111.0), levels = levels, effect = e, solo = 11.0)
+        val a = listOf(95.0..98.0, 101.0..104.0, 105.0..108.5); val b = listOf(14.8..17.0, 17.5..19.5, 21.0..24.0)
+        val j = join("leads"); val way = j.course(a, b); val tone = j.tone(way); val t = List(330) { it * 0.05 }
+        assertEquals(0.0, way.at(9.0), 0.01); assertTrue(tone.at(7.0) > 0.15); assertTrue(tone.at(10.0) in 0.4..0.7)
+        assertTrue(t.zipWithNext().all { (x, y) -> tone.at(y) >= tone.at(x) && tone.at(y) - tone.at(x) < 0.12 }); assertTrue(t.all { tone.at(it) >= way.at(it) - 0.03 })
+        assertEquals(1.0, tone.at(j.shownTo), 0.001)
+        // (the first song sings no more, and the second one's drums are the louder: the lyrics, the name and the cover still wait for its voice)
+        for (sung in listOf(listOf(95.0..98.0, 99.0..103.0), emptyList())) assertEquals(11.3, j.course(sung, b).middle, 0.35)
+        val blend = join("layers"); blend.course(a, b).let { assertTrue(blend.tone(it) === it) }
+    }
     @Test fun `chopped up songs`() {
         // the first song's time stops at 2 s, the second comes in as cuts and plays through from 6 s on
         val j = MixJoin("k", "/c", 44100, 11.0, 50.0, 10.0, 24.0, 5.0, listOf(2.0 to 20.0, 2.8 to 20.8, 2.801 to 20.0, 5.999 to 23.198, 6.0 to 20.0), 1, 1, listOf(0.0 to 50.0, 2.0 to 52.0))

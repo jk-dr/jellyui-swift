@@ -1157,7 +1157,9 @@ object PlayerModel {
         return j to clock.read(p.currentPosition / 1000.0, System.nanoTime(), p.isPlaying) + JoinedSound.START + d
     }
     /** how the screen goes over in the join under way (null: when its songs are sung isn't known) */
-    var course: Pair<Blend, MixCourse>? = null; private set
+    var course: Pair<Blend, MixCourse>? = null; private set(v) { field = v; tone = v?.let { (x, way) -> x.join.tone(way) } }
+    /** the same for the background's colours */
+    private var tone: MixCourse? = null
     /** The full screen says how it goes over. The second song becomes the current one half way: the bar, the times and the notification
      *  change with the cover, the name and the lyrics. */
     fun goOver(x: Blend, way: MixCourse) {
@@ -1173,6 +1175,8 @@ object PlayerModel {
         val (j, t) = clipAt(d) ?: return if (cur?.shown == true) 1.0 else 0.0
         return course?.takeIf { it.first === x }?.second?.at(t) ?: MixJoin.eased(j.slowShare(t))
     }
+    /** the same for the background's colours */
+    fun blendTone(): Double { val x = blend; val w = tone; if (x == null || w == null || cur?.join == null || course?.first !== x) return blendShare(); val (_, t) = clipAt(0.0) ?: return blendShare(); return w.at(t) }
     /** the same for the cover and the name */
     fun blendTurn(): Double { val x = blend; val c = course; if (x == null || cur?.join == null || c == null || c.first !== x) return blendShare(); val (_, t) = clipAt(0.0) ?: return blendShare(); return c.second.turn(t) }
     /** the place in either song of the join under way, `d` seconds from now */

@@ -1830,6 +1830,8 @@ def _(h, a, b):
         return h.ok({"v": 1, "status": "pending", "retryIn": 2})
     with open(path) as f:
         plan = json.load(f)
+    if "levels" in plan:  # (written by hand for one kind of join: as it is)
+        return h.ok(plan)
     # how much of each song is heard, and of its voice (here the voices change over a little later). "levels": "scratch": at once;
     # "first" or "second": only that song's voice is heard until the end or from the start; "chops": cuts of the second song before it plays; "round": a bar of three lines goes round, then at once
     kind = S.sw["levels"]

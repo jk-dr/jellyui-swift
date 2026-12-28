@@ -93,7 +93,9 @@ final class PlayerModel {
     private(set) var loopFade: LoopFade?
     @ObservationIgnored private var blends: Blend?
     /// how the screen goes over in the join under way (nil: when its songs are sung isn't known)
-    @ObservationIgnored private(set) var course: (key: String, way: MixCourse)?
+    @ObservationIgnored private(set) var course: (key: String, way: MixCourse)? { didSet { tone = course.flatMap { c in blend.flatMap { $0.key == c.key ? $0.join.tone(c.way) : nil } } } }
+    /// the same for the background's colours
+    @ObservationIgnored private var tone: MixCourse?
     /// The full screen says how it goes over. The second song becomes the current one half way: the bar, the times and the lock screen
     /// change with the cover, the name and the lyrics.
     func goOver(_ x: Blend, _ way: MixCourse) {
@@ -114,6 +116,12 @@ final class PlayerModel {
         guard t.isFinite else { return 0 }
         if let c = course, c.key == x.key { return c.way.at(t + d) }
         return MixJoin.eased(r.join.slowShare(t + d))
+    }
+    /// the same for the background's colours
+    func blendTone(_ d: Double = 0) -> Double {
+        guard let x = blend, let r = riding, let c = course, c.key == x.key, let tone else { return blendShare(d) }
+        let t = r.item.currentTime().seconds
+        return t.isFinite ? tone.at(t + d) : 0
     }
     /// the same for the cover and the name
     func blendTurn(_ d: Double = 0) -> Double {
@@ -1454,7 +1462,7 @@ final class PlayerModel {
             if loopFade == nil, !r.shown, let a = current { loopFade = LoopFade(song: a.id, over: min(1.5, max(0.4, r.turnAt - t - 0.2))) }
         } else if loopFade != nil { loopFade = nil }
         if on, !mixing { mixing = true } else if !on, mixing { mixing = false }
-        if both, blend == nil { MixSweep.shared.turn = 0; MixSweep.shared.k = MixJoin.eased(blends == nil ? 0 : riding?.join.slowShare(t) ?? 0); blend = blends } else if !both, blend != nil { blend = nil }
+        if both, blend == nil { MixSweep.shared.turn = 0; MixSweep.shared.k = MixJoin.eased(blends == nil ? 0 : riding?.join.slowShare(t) ?? 0); MixSweep.shared.tone = MixSweep.shared.k; blend = blends } else if !both, blend != nil { blend = nil }
         if !on, mixTail != nil { mixTail = nil }
     }
 

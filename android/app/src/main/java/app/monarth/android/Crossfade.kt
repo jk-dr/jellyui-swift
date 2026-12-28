@@ -159,11 +159,14 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
         val ones = DoubleArray(n + 1) { if (solo != null && t(it) >= solo) 0.0 else glow(a, false, t(it)) }
         val apart = a.isNotEmpty() && near.any { it > 0 } && (0..n).count { ones[it] > 0 && near[it] > 0 } < (0.6 / step).toInt()
         val twos = if (apart) near else DoubleArray(n + 1) { glow(b, true, t(it)) }
-        val w = max(1, (min(if (swift || apart) 0.6 else over, (to - from) / 2) / step).toInt())
+        // (instruments handed over: the second song is only its drums and tune until then, however loud they are)
+        val held = if (effect in handing) solo ?: 0.0 else 0.0
+        val w = max(1, (min(if (swift || apart || held > 0) 0.6 else over, (to - from) / 2) / step).toInt())
         var far = 0.0
         val raw = DoubleArray(n + 1) { i ->
             val k = eased(slowShare(t(i)))
             if (i >= n - w) far = 1.0
+            else if (t(i) < held) Unit
             else if (chop != null && t(i) >= chop) { if (!caught || t(i) >= starts) far = 1.0 }
             else if (a.isEmpty()) far = max(far, k)
             else if (twos[i] == 0.0 && share(t(i)) < 0.5) Unit
@@ -181,6 +184,15 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
     private val swift: Boolean get() = caught || quick && (chop == null || starts <= chop + 0.02)
     /** until then both songs are on the screen */
     val shownTo: Double get() = min(joinB, max(heardTo, starts) + (if (swift) 0.7 else 0.0))
+    /** How the background's colours go over. As all the rest does (`way`); where the songs hand over their instruments (the second one's play
+     *  long before its voice is heard) they go ahead of it, by how much is heard of each. They never turn back, and are the second song's no
+     *  later than the rest. */
+    fun tone(way: MixCourse): MixCourse {
+        if (effect !in handing) return way
+        val step = 0.05; val from = min(heardFrom, way.from); val to = maxOf(shownTo, way.from + way.step * (way.v.size - 1), from + step)
+        var far = 0.0
+        return MixCourse(from, step, DoubleArray(kotlin.math.ceil((to - from) / step).toInt() + 1) { i -> val t = from + i * step; far = maxOf(far, way.at(t), eased(slowShare(t))); far })
+    }
     /** The same, around the moment the second song becomes the current one. */
     val atSwitch: MixCourse get() { val half = max(0.05, min(if (quick) 0.3 else 1.0, min(switchAt - heardFrom, heardTo - switchAt))); return MixCourse(switchAt - half, half, doubleArrayOf(0.0, 0.5, 1.0)) }
     /** how bright a song's words are at `t`: by how loud its voice is, and not at all while it is too quiet or nobody sings in it */
@@ -198,6 +210,7 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
     fun wordsSecond(t: Double) = if (t < starts) max(0.0, second(starts) - (starts - t)) else second(t)
 
     companion object {
+        private val handing = setOf("relay", "modulate", "leads", "borrow", "newband", "trade")
         /** the course of the fade: slowly at first and at the end */
         fun eased(k: Double) = k * k * (3 - 2 * k)
         /** when each line of a song is sung, first word to last */
@@ -617,7 +630,7 @@ class JoinerChain(private val joiner: Joiner, eq: EqSound) : androidx.media3.exo
 }
 
 /** How much of the screen is the second song's as the clip plays, 0 to 1. */
-class MixCourse(private val from: Double, private val step: Double, private val v: DoubleArray) {
+class MixCourse(val from: Double, val step: Double, val v: DoubleArray) {
     /** the moment the lyrics are half way over */
     val middle = from + step * max(0, v.indexOfFirst { it >= 0.5 })
     /** the cover and the name: they change over in half a second, around that moment */

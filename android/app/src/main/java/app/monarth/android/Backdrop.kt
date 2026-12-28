@@ -70,7 +70,7 @@ class EdgeTint(cover: String?) {
     /** (counted on with the frames while they change) */
     val tick = mutableIntStateOf(0)
     val now: CoverLook get() {
-        pair?.let { return it.first.to(it.second, MixSweep.k.toDouble()) }
+        pair?.let { return it.first.to(it.second, MixSweep.tone.toDouble()) }
         val f = from ?: return b
         tick.intValue
         val m = ((System.nanoTime() - f) / 1e9 / len).coerceIn(0.0, 1.0)
@@ -82,7 +82,7 @@ class EdgeTint(cover: String?) {
     /** the join is over, or cut short: `over`: the time to the colours of the song nearer by (null: at once) */
     fun land(over: Double?) {
         val p = pair ?: return; val c = now
-        pair = null; b = if (MixSweep.k > 0.5f) p.second else p.first
+        pair = null; b = if (MixSweep.tone > 0.5f) p.second else p.first
         if (over != null && c != b) { a = c; len = over; from = System.nanoTime() } else { a = b; from = null }
     }
     companion object { fun look(cover: String?) = cover?.let { CoverInk.cached(it) ?: CoverLook.monarth } ?: CoverLook.monarth }
@@ -105,13 +105,13 @@ private class Lamp(cover: String?, val tint: EdgeTint) {
     var both: Pair<FloatArray, FloatArray>? = null
     private var drawn: FloatArray? = null
     var sweep by mutableStateOf<LampSweep?>(null)
-    fun colours(now: Long): FloatArray { sweep?.let { return it.b }; val p = both ?: return Lava.mix(a, b, amount(now)); return Lava.mix(p.first, p.second, PlayerModel.blendShare().toFloat()).also { drawn = it } }
+    fun colours(now: Long): FloatArray { sweep?.let { return it.b }; val p = both ?: return Lava.mix(a, b, amount(now)); return Lava.mix(p.first, p.second, PlayerModel.blendTone().toFloat()).also { drawn = it } }
     /** the join is over, or cut short by a skip: on from the colours it had come to */
     suspend fun land(cover: String?) {
         sweep?.let { s ->
             // the second song's lamp is the one shown from here on (cut short before it was half way: the first one's)
             val done = cover == s.cover
-            a = if (done || MixSweep.k > 0.5f) s.b else s.a; b = a; fadeFrom = null
+            a = if (done || MixSweep.tone > 0.5f) s.b else s.a; b = a; fadeFrom = null
             if (done) shown = cover else if (shown == s.cover) shown = null
             tint.land(null)
             sweep = null
@@ -190,7 +190,7 @@ fun BackdropView(cover: String?, playing: Boolean, tint: EdgeTint, modifier: Mod
     }
     Box(modifier) {
         if (sweep != null) draw(sweep, Modifier)
-        draw(null, Modifier.graphicsLayer { alpha = if (sweep != null) MixSweep.k else 1f })
+        draw(null, Modifier.graphicsLayer { alpha = if (sweep != null) MixSweep.tone else 1f })
     }
 }
 
@@ -199,6 +199,8 @@ object MixSweep {
     var k by androidx.compose.runtime.mutableFloatStateOf(0f)
     /** the same for the cover and the name, which change over quickly as the lyrics are half way */
     var turn by androidx.compose.runtime.mutableFloatStateOf(0f)
+    /** the same for the background's colours, which go ahead where the songs hand over their instruments (MixJoin.tone) */
+    var tone by androidx.compose.runtime.mutableFloatStateOf(0f)
     /** how bright a song's name is: it fades over the same time as the cover, the old one a little ahead of the new one, so they can be read */
     fun text(new: Boolean) = (if (new) (turn - 0.35f) / 0.65f else (0.65f - turn) / 0.65f).coerceIn(0f, 1f)
 }
