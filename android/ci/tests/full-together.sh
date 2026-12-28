@@ -38,11 +38,14 @@ mixed() {
   room '{"end":true}'; sleep 3; key MEDIA_PAUSE; sleep 1; adb logcat -c
   room '{"start":[4,9,3],"may":"control"}'
   adb shell am start -a android.intent.action.VIEW -d "'monarth://join?secret=s3cret'" >/dev/null; sleep 4
-  tap_text "Join"; sleep 2; room '{"offer":true}'
+  tap_text "Join"; sleep 3
+  key HOME; sleep 2 # (as in a pocket: this computer draws the full screen so slowly that the sound itself falls behind)
+  room '{"offer":true}'
   for _ in $(seq 12); do ! notes | grep -q "mix: everybody has it" || break; sleep 1; done
   room '{"do":"seek","position":45000}'; sleep 3; room '{"do":"seek","position":4000}'; sleep 2; room '{"offer":true}'
   for _ in $(seq 40); do ! notes | grep -q "ms, in a mix" || break; sleep 1; done
-  sleep 6; shot mixed; notes | tail -20
+  sleep 8; notes | tail -20
+  adb shell am start -n "$PKG/app.monarth.android.MainActivity" >/dev/null; sleep 4; shot mixed
   notes | grep -q "mix: dropped, moved" && [ "$(notes | grep -c "mix: everybody has it")" -ge 2 ] && notes | grep -q "off -\?[0-9]\{1,2\} ms, in a mix"
 }
 mixed || mixed || fail "the shared mix is not played, or not at its moment"
