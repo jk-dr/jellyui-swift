@@ -15,6 +15,7 @@ final class PlayerModel {
     var index = 0
     var isPlaying = false {
         didSet {
+            if isPlaying != oldValue { tellPlace() }
             litTask?.cancel()
             if isPlaying || !wantsPlay { if lit != isPlaying { lit = isPlaying }; return }
             // not paused by the person: a skip within the song stops the sound for a moment, and the screen went dark for it
@@ -42,7 +43,7 @@ final class PlayerModel {
     var repeatMode = "off" { didSet { needPrep() } } // off, all, one
     var shuffleOn = false
     /// bumped by every seek: the lyrics re-sync to it at once
-    var seeks = 0
+    var seeks = 0 { didSet { tellPlace() } }
     /// counts seeks as they BEGIN (seeks counts them as they land): the lyrics move to the new place at once
     var seekStarts = 0
     /// the last song change was the song ending (the backdrop and colours cross-fade); a skip, a jump or a tap changes at once
@@ -1190,7 +1191,7 @@ final class PlayerModel {
 
     /// The join between this song and the next is asked for, or one asked for before is dropped, whenever either changes.
     private func mixSoon() {
-        fileNext()
+        fileNext(); tellMixes()
         if let r = riding, !r.shown { return } // one is under way: it plays on
         var pair: String?
         if let x = current, let y = next, Together.shared.on ? Together.shared.wantsMix(x, y) : Settings.shared.crossfade, Mixes.supported, repeatMode != "one", let a = current, let b = next, !isOnline(a), !isOnline(b), currentAV != nil, !Self.albumOrder(a, b) { pair = a.id + "|" + b.id }
@@ -1208,6 +1209,64 @@ final class PlayerModel {
             Together.shared.ready(a, b, nil)
         }
         aheadTask = Task { @MainActor [weak self] in await self?.mixAhead(a, b, pair) }
+    }
+
+    /// The songs whose joins are wanted, the playing one first: up to five, as far as the server has them. Empty: none are.
+    private func mixIds() -> [String] {
+        guard Mixes.supported, repeatMode != "one", currentAV != nil, !atEnd, queue.indices.contains(index),
+              Together.shared.on ? Together.shared.host && Together.shared.mixing : Settings.shared.crossfade else { return [] }
+        var l = Array(queue[index...].prefix(5).prefix { !isOnline($0) })
+        while l.count > 1, Self.albumOrder(l[l.count - 2], l[l.count - 1]) { l.removeLast() } // (never joined)
+        return l.count > 1 ? l.map(\.id) : []
+    }
+    @ObservationIgnored private var tellTask: Task<Void, Never>?
+    @ObservationIgnored private var toldMixes: (ids: [String], paused: Bool, place: Double, when: Date)?
+    /// what the server last said about the songs to come
+    @ObservationIgnored private var aheadPlans: Mixes.Ahead?
+    /// Tells the server which songs come next, so their joins are made in time: once the person has stayed on a song for a moment,
+    /// and again when the queue, the place or pause changes.
+    private func tellMixes() {
+        guard Mixes.queues else { return }
+        tellTask?.cancel()
+        tellTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, !Task.isCancelled else { return }
+            let ids = self.mixIds(), paused = !self.isPlaying && !self.wantsPlay
+            if let t = self.toldMixes {
+                let there = t.place + (t.paused ? 0 : Date().timeIntervalSince(t.when))
+                if t.ids == ids, ids.isEmpty || t.paused == paused && abs(there - self.now) < 3 { return }
+            } else if ids.isEmpty || paused { return } // (nothing has played yet)
+            await self.sendMixes(ids, paused)
+        }
+    }
+    @discardableResult private func sendMixes(_ ids: [String], _ paused: Bool) async -> Mixes.Ahead? {
+        let at = now, before = toldMixes
+        toldMixes = (ids, paused, at, Date())
+        let a = await Mixes.queue(ids, at: at, paused: paused)
+        if let a { aheadPlans = a } else if Mixes.queues, toldMixes?.ids == ids { toldMixes = before } // (no answer: said again at the next change)
+        return a
+    }
+    /// The join of the playing song and the next, from the answer about the whole queue, or asked for by itself: an older server, or
+    /// somebody listening along (only the host says what comes next).
+    private func plan(_ a: Item, _ b: Item) async -> MixPlan? {
+        let ids = mixIds()
+        if Mixes.queues, ids.count > 1, ids[0] == a.id, ids[1] == b.id, let p = await sendMixes(ids, !isPlaying && !wantsPlay)?.plan(a.id, b.id) { return p }
+        return Task.isCancelled ? nil : await Mixes.ask(a.id, b.id)
+    }
+
+    @ObservationIgnored private var placeTask: Task<Void, Never>?
+    /// the song the server was last told is playing; nil once told it stopped
+    @ObservationIgnored private var reported: String?
+    /// A skip within the song, pause and play are reported at once, not with the next regular report: the server works out from it
+    /// how soon a join is needed.
+    private func tellPlace() {
+        tellMixes()
+        placeTask?.cancel()
+        placeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard let self, !Task.isCancelled, let r = self.reported, r == self.current?.id, Date().timeIntervalSince(self.lastReport) > 1 else { return }
+            self.report("Progress"); self.lastReport = Date()
+        }
     }
 
     /// neighbouring tracks of an album, in its order: they stay as they were made
@@ -1261,6 +1320,22 @@ final class PlayerModel {
         guard queue.indices.contains(index + 2) else { return }
         let c = queue[index + 2]
         guard !isOnline(c), !Self.albumOrder(b, c) else { return }
+        // (the server makes it from the queue it was told; asked about once more when this pair is settled)
+        if Mixes.queues, mixIds().starts(with: [a.id, b.id, c.id]) {
+            func here() async -> Bool {
+                guard let p = aheadPlans?.plan(b.id, c.id), p.status != "pending" else { return false }
+                if let k = MixJoin(p) { _ = await Mixes.file(k, wifiOnly: Settings.shared.songCacheWifi && !Together.shared.on) }
+                return true
+            }
+            while Mixes.queues, aheadPlans?.plan(a.id, b.id).map({ $0.status == "pending" }) ?? true { guard await wait(2) else { return } }
+            if Mixes.queues {
+                if await here() { return }
+                guard await wait(20) else { return }
+                await sendMixes(mixIds(), !isPlaying && !wantsPlay)
+                guard !Task.isCancelled, mixPair == pair else { return }
+                if Mixes.queues { _ = await here(); return }
+            }
+        }
         for _ in 0..<60 {
             let p = await Mixes.ask(b.id, c.id)
             guard !Task.isCancelled, mixPair == pair, Mixes.supported else { return }
@@ -1274,7 +1349,7 @@ final class PlayerModel {
         while now < 5 || !isPlaying { guard await wait(1) else { return nil } }
         var join: MixJoin?
         while join == nil {
-            let p = await Mixes.ask(a.id, b.id)
+            let p = await plan(a, b)
             guard alive(), Mixes.supported else { return nil }
             DebugLog.log("mix", "server: \(p?.status ?? "no answer")")
             guard let p, p.status != "pending" else { // (no answer: asked again too, it used to be given up for this song)
@@ -1958,9 +2033,12 @@ final class PlayerModel {
 
     // MARK: server reports
 
+    @ObservationIgnored private var sent = 0
+    @ObservationIgnored private var answeredTo = 0
     private func report(_ kind: String, ended: Bool = false) {
         if kind == "Stopped" { finishHeard() }
         guard let it = current, Session.shared.isSignedIn else { return }
+        reported = kind == "Stopped" ? nil : it.id
         let path = kind == "Playing" ? "/Sessions/Playing" : kind == "Stopped" ? "/Sessions/Playing/Stopped" : "/Sessions/Playing/Progress"
         // a song that has just started is playing, whatever isPlaying still says from the song before
         let body: [String: Any] = ["ItemId": it.id, "PositionTicks": Int64(max(0, ended ? duration : now) * 10_000_000), "IsPaused": kind == "Playing" ? false : !isPlaying, "CanSeek": true]
@@ -1975,7 +2053,14 @@ final class PlayerModel {
             }
             return
         }
-        Task { _ = try? await Api.request(path, method: "POST", body: body, quiet: true) }
+        sent += 1
+        let n = sent
+        Task { @MainActor in
+            // in the order they happened (one that gets no answer holds the next up for 5 s at most)
+            for _ in 0..<100 where answeredTo < n - 1 { try? await Task.sleep(for: .milliseconds(50)) }
+            _ = try? await Api.request(path, method: "POST", body: body, quiet: true)
+            answeredTo = max(answeredTo, n)
+        }
     }
 
     // MARK: lock screen

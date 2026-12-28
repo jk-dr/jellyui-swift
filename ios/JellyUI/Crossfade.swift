@@ -274,10 +274,33 @@ enum Mixes {
     }
     /// Asks the server whether it does: when the app is opened or signed in, and when the connection is back.
     static func look() async {
-        do { _ = try await Api.request("/Monarth/Mix/Keep", quiet: true, live: true, keep: false); await MainActor.run { supported = true } }
+        do { _ = try await Api.request("/Monarth/Mix/Keep", quiet: true, live: true, keep: false); await MainActor.run { supported = true; queues = true } }
         catch let e as ApiError { if e.status == 404 { await MainActor.run { supported = false } } } catch {}
     }
     private static let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("mixes", isDirectory: true)
+
+    /// The joins of the songs to come, made several songs ahead (PUT /Monarth/Mix/Queue): each pair as `ask` answers it.
+    struct Ahead: Decodable {
+        struct Pair: Decodable {
+            var a: String, b: String, plan: MixPlan?
+            private enum Keys: String, CodingKey { case a, b }
+            init(from d: Decoder) throws { let c = try d.container(keyedBy: Keys.self); a = try c.decode(String.self, forKey: .a); b = try c.decode(String.self, forKey: .b); plan = try? MixPlan(from: d) }
+        }
+        var pairs: [Pair]
+        func plan(_ a: String, _ b: String) -> MixPlan? {
+            func bare(_ s: String) -> String { s.replacingOccurrences(of: "-", with: "").lowercased() }
+            return pairs.first { bare($0.a) == bare(a) && bare($0.b) == bare(b) }?.plan
+        }
+    }
+    /// false: an older server, asked for one pair at a time
+    @MainActor static var queues = true
+    /// Says which songs come next; nil: no answer. It takes the place of what this device said before.
+    @MainActor static func queue(_ ids: [String], at s: Double, paused: Bool) async -> Ahead? {
+        guard queues else { return nil }
+        do { return try JSONDecoder().decode(Ahead.self, from: try await Api.request("/Monarth/Mix/Queue", method: "PUT", body: ["ids": ids, "position": (s * 10).rounded() / 10, "paused": paused] as [String: Any], quiet: true)) }
+        catch let e as ApiError { if e.status == 404 || e.status == 405 { queues = false }; return nil }
+        catch { return nil }
+    }
 
     static func ask(_ a: String, _ b: String) async -> MixPlan? {
         do { return try JSONDecoder().decode(MixPlan.self, from: try await Api.request("/Monarth/Mix/\(a)/\(b)", quiet: true, live: true, keep: false)) }
