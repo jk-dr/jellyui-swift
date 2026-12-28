@@ -1506,9 +1506,10 @@ struct InviteSheet: View {
         .frame(maxWidth: .infinity).padding(.bottom, 28)
         if l.here != true { Text("Made on another device: songs go to the queue there. You can still answer here.").font(.q(14)).foregroundStyle(Color.dimText).padding(.horizontal, 16).padding(.bottom, 20) }
         let asks = inv.asks, at = l.guests.filter { !$0.inside }, inside = l.guests.filter(\.inside)
-        if !at.isEmpty { SGroup(title: "Wants to join", note: at.contains { $0.account != true } ? "Without an account, a guest can type any name." : nil) { ForEach(at) { g in person(g) } } }
+        if !at.isEmpty { head("Wants to join"); SGroup { ForEach(at) { g in person(g) } } }
         if !asks.isEmpty {
-            SGroup(title: "Requests") {
+            head("Requests")
+            SGroup {
                 ForEach(asks) { r in
                     HStack(spacing: 12) {
                         Pic_(r.picture, radius: 6).frame(width: 44, height: 44)
@@ -1522,7 +1523,7 @@ struct InviteSheet: View {
                 }
             }
         }
-        if !inside.isEmpty { SGroup(title: inside.count == 1 ? "1 guest" : "\(inside.count) guests") { ForEach(inside) { g in person(g) } } }
+        if !inside.isEmpty { head("Guests"); SGroup { ForEach(inside) { g in person(g) } } }
         SGroup {
             StepperRow(label: "New code every", value: Binding(get: { Double(l.rotate) }, set: { inv.change(["rotate": Int($0)]) }), min: 5, max: 30, step: 5) { "\(Int($0)) min" }
             ToggleRow(label: "Approve guests", value: Binding(get: { l.askGuests }, set: { inv.change(["askGuests": $0]) }))
@@ -1531,6 +1532,10 @@ struct InviteSheet: View {
         }
         big("Stop inviting", Color.danger) { stopping = true }
             .confirmationDialog("Stop inviting?", isPresented: $stopping, titleVisibility: .visible) { Button("Stop inviting", role: .destructive) { Task { await inv.stop() } } } message: { Text("The link stops working and every guest is out. Songs already in the queue stay.") }
+    }
+
+    private func head(_ t: String) -> some View {
+        Text(t).font(.q(20)).foregroundStyle(.white).padding(.leading, 16).padding(.bottom, 12).accessibilityAddTraits(.isHeader)
     }
 
     private func person(_ g: Invite.Guest) -> some View {
