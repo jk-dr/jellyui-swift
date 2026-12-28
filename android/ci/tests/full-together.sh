@@ -25,6 +25,7 @@ for _ in $(seq 25); do ! notes | grep -q "off -\?[0-9]\{1,2\} ms" || break; slee
 notes | tail -20
 notes | grep -q "off -\?[0-9]\{1,2\} ms" || fail "never within a tenth of a second of the host"
 # what others press
+room '{"do":"seek","position":3000}'; sleep 4 # (a song lasts a minute: not to end by itself in here)
 room '{"do":"pause"}'; sleep 3; shot paused
 adb shell dumpsys media_session | grep -q "state=PAUSED" || fail "the host's pause does not pause here"
 room '{"do":"play"}'; sleep 3

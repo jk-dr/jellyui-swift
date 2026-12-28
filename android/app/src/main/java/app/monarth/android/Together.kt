@@ -458,6 +458,8 @@ object Together {
     private var lengths = mapOf<String, Double>()
     private var ticking: Job? = null
     private var starting: Job? = null
+    /** how often it was set anew without being there */
+    private var sets = 0
     /** (looked at itself: a start that ends at once is over before `starting` is set, and nothing was ever started again) */
     private val starts: Boolean get() = starting?.isActive == true
     private var readied: String? = null
@@ -503,7 +505,7 @@ object Together {
         if (was?.mix != l?.mix) mixChanged(was?.mix, l?.mix, moved) else if (moved && l?.mix == null) PlayerModel.needPrep()
         // (only the mix is new, not where everybody is: nothing is set anew)
         if (was != null && l != null && !moved) return
-        hold = 0.0
+        hold = 0.0; sets = 0
         starting?.cancel(); starting = null
         PlayerModel.cancelStart()
         step()
@@ -674,11 +676,14 @@ object Together {
             // (looked at just now, against where it should be just now)
             val d = x * 1000 - place(l, ServerClock.host() + zero).let { spot(it) ?: it.pos }
             off = d
-            startedAt?.let { if (now - it < 1000) return; startedAt = null; if (abs(d) < 500) lead = (lead - d).coerceIn(0.0, 400.0); DebugLog.log("together", "started %.0f ms off, lead now %.0f".format(d, lead)) }
+            startedAt?.let { if (now - it < 1000) return; startedAt = null; if (abs(d) < 1500) lead = (lead - d).coerceIn(0.0, 1500.0); DebugLog.log("together", "started %.0f ms off, lead now %.0f".format(d, lead)) }
             if (now - said > 5000) { said = now; DebugLog.log("together", "off %.0f ms%s".format(d, if (p.rides != null) ", in a mix" else "")) }
             // (a little off: a touch faster or slower until it fits, rather than a gap)
             if (abs(d) < (if (p.speed != 1f) 10 else 25)) { p.nudge(1f); return }
-            if (abs(d) < 300) { val by = if (abs(d) < 60) 0.03f else 0.06f; p.nudge(if (d > 0) 1 - by else 1 + by); return }
+            if (abs(d) < 100) sets = 0
+            // (a phone that starts its sound late each time isn't set again for ever, with a gap every time: it catches up)
+            if (abs(d) < 300 || sets >= 3 && abs(d) < 2500) { val by = if (abs(d) < 60) 0.03f else 0.06f; p.nudge(if (d > 0) 1 - by else 1 + by); return }
+            sets++
             DebugLog.log("together", "off by %.0f ms: set again".format(d))
         }
         if (!p.canStart || holding) return // (still on its way: with the next look)
