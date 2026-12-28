@@ -522,7 +522,7 @@ fun JoinSheet() {
                         val t = Together.clean(c, Together.digits)
                         if (t != code) { code = t; if (t.length == Together.digits || Together.digits == 0 && t.length == 6) Together.join(t) else if (t.isNotEmpty()) Together.typing() }
                     }
-                    Together.other?.let { o -> Wide("Join your other device" + (o.song?.title?.let { ": $it" } ?: ""), Color.Black, Color.White) { Together.joinOther() } }
+                    if (Together.other != null) { Wide("Join Your Other Device", Color.Black, Color.White) { Together.joinOther() } }
                 }
             }
             Together.failed?.let { Txt(it, q(14, Danger), Modifier.align(Alignment.CenterHorizontally)) }
