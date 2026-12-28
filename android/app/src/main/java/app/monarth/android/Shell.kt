@@ -171,6 +171,7 @@ fun RootView() {
         // the film or episode: over everything, faded in
         Over(Nav.play) { r -> key(r.id) { VideoScreen(r) } }
         SongEq.song?.let { SongEqSheet(it) }
+        if (Invite.open) InviteSheet()
         Editor.target?.let { EditScreen(it) }
         PlaylistEditor.target?.let { key(it) { PlaylistSheet(it) } }
         ToastLayer()

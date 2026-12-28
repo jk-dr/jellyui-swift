@@ -437,6 +437,7 @@ object LiveSocket {
         if (m.messageType != null && !connected) { DebugLog.log("live", "the server's own socket, not monarth's: off"); close(); off = true; return }
         if (m.type == "hello") { connected = true; backoff = 2; DebugLog.log("live", "connected"); DebugLog.flush(); PlayerModel.recheckNoLyrics(); return }
         DebugLog.log("live", "${m.type ?: "?"} ${m.id ?: ""}") // Monarth's own: from here the polling is only a fallback
+        if (connected && m.type == "invite") { Invite.nudge(); return }
         val id = Scores.norm(m.id ?: return)
         if (!connected) return
         when (m.type) {

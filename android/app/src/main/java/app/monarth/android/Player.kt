@@ -980,6 +980,8 @@ object PlayerModel {
     private var staleSong: String? = null
     /** two songs are running into one another right now (the full screen says so) */
     var mixing by mutableStateOf(false); private set
+    /** a mix is under way, or still heard (it plays on: the DJ button waits for its end) */
+    val inMix: Boolean get() = mixing || cur?.shown == false
     /** the two songs of the join under way, for the screen: both songs' lyrics and colours are shown, by how much is heard of each */
     class Blend(val a: Item, val b: Item, val join: MixJoin)
     private var blended by mutableStateOf<Blend?>(null)

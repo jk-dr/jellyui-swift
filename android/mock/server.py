@@ -6,6 +6,7 @@
 Sign in as demo / demo (administrator) or guest / guest (not one). For tests:
     GET  /__log?path=TEXT&since=N   requests received (POST /__log/clear empties it)
     POST /__set {"name": value}     see SWITCHES; {"reset": true} puts everything back
+    POST /__guest {"name": "Sam"}   a guest asks to come in; {"name": "Sam", "song": 7} asks for a song ("external": true: not in the library)
     POST /__push {...}              sends that message to every open /Monarth/Live connection
 """
 import argparse
@@ -39,6 +40,7 @@ SWITCHES = {
     "mixslow": 0,          # the first pair: no answer once, then pending this many times
     "mixhigh": True,       # joins have the "high" clip too
     "levels": "",          # how the two songs of a join are heard: "", "scratch", "first", "second", "early"
+    "invite": False,       # guests can be let into the queue (/Monarth/Invite)
     "mix": True,           # songs can join (/Monarth/Mix); off: a server that doesn't know it
     "audioBps": 0,         # most bytes a second for songs, 0: no limit
     "videoBps": 0,         # the same for films
@@ -77,6 +79,7 @@ class State:
         self.reset()
 
     def reset(self):
+        self.invite = None
         self.sw = json.loads(json.dumps(SWITCHES))
         self.lib = data.Library()
         self.uploads = {}
@@ -519,7 +522,7 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.handle_any()
-    do_POST = do_DELETE = do_HEAD = do_PUT = do_GET
+    do_POST = do_DELETE = do_HEAD = do_PUT = do_PATCH = do_GET
 
     def handle_any(self):
         u = urlsplit(self.path)
@@ -664,6 +667,8 @@ class H(BaseHTTPRequestHandler):
                     except OSError:
                         pass
             return self.ok(S.sw)
+        if p == "/__guest":
+            return self.ok(guest(self.json({}) or {}))
         if p == "/__push":
             S.push(self.json({}))
             return self.ok({"to": len(S.sockets)})
@@ -1281,6 +1286,113 @@ def _(h):
     if n is not None:
         S.stored = min(n, getattr(S, "stored", 656))
     kept(h)
+
+
+# --- "Invite to queue": the host's half (the guests are made with /__guest)
+
+def soon(minutes):
+    return (datetime.now(timezone.utc) + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def invited(h):
+    if not S.sw["invite"]:
+        raise Bad(404)
+    l = getattr(S, "invite", None)
+    if l and l["me"] != h.me:
+        l = None
+    return l
+
+
+def recode(l):
+    l["code"] = "".join(random.choice("ABCDEFGHJKMNPQRSTUVWXYZ23456789") for _ in range(6))
+    l["codeEnds"] = soon(l["rotate"])
+
+
+def told(h, l):
+    S.push({"type": "invite"})
+    h.ok({"v": 1, "live": l and {k: v for k, v in l.items() if k not in ("me", "ids")}})
+
+
+def guest(o):
+    l = getattr(S, "invite", None)
+    if not l:
+        raise Bad(409)
+    g = next((g for g in l["guests"] if g["name"] == o["name"]), None)
+    if not g:
+        g = {"id": "g%d" % (len(l["guests"]) + 1), "name": o["name"], "state": "waiting" if l["askGuests"] else "in", "added": 0}
+        l["guests"].append(g)
+    if o.get("song"):
+        it = S.lib.items[mk(KIND["song"], int(o["song"]))]
+        rid, ext = "r%d" % (len(l["ids"]) + 1), bool(o.get("external"))
+        l["ids"][rid] = it["Id"]
+        r = {"rid": rid, "guest": g["id"], "name": g["name"], "title": it["Name"], "artist": ", ".join(it["Artists"]), "cover": "/Items/%s/Images/Primary?fillWidth=120&fillHeight=120" % it["Id"], "seconds": it["RunTimeTicks"] // SEC, "external": ext, "state": "waiting"}
+        if not l["askSongs"] and not ext:
+            r.update(itemId=it["Id"], state="accepted")
+        l["requests"].append(r)
+    S.push({"type": "invite"})
+    return l
+
+
+@on("/Monarth/Invite", "GET POST PATCH DELETE")
+def _(h):
+    l = invited(h)
+    if h.command == "GET":
+        return h.ok({"v": 1, "live": l and {k: v for k, v in l.items() if k not in ("me", "ids")}})
+    o = h.json({}) or {}
+    if not 5 <= o.get("rotate", 20) <= 30 or not 0 < o.get("hours", 4) <= 12:
+        raise Bad(400)
+    if h.command == "DELETE":
+        S.invite = l = None
+    elif h.command == "POST":
+        S.invite = l = {"me": h.me, "ids": {}, "url": h.base() + "/Monarth/Join#pretend-secret", "ends": soon(60 * o.get("hours", 4)), "rotate": o.get("rotate", 20),
+                        "askGuests": o.get("askGuests", True), "askSongs": o.get("askSongs", True), "paused": None, "guests": [], "requests": []}
+        recode(l)
+    elif not l:
+        raise Bad(404)
+    else:
+        l.update({k: v for k, v in o.items() if k in ("rotate", "askGuests", "askSongs")})
+        if "rotate" in o:
+            recode(l)
+    told(h, l)
+
+
+@on("/Monarth/Invite/Guests/{}", "POST DELETE")
+def _(h, gid):
+    l = invited(h)
+    g = l and next((g for g in l["guests"] if g["id"] == gid), None)
+    if not g:
+        raise Bad(404)
+    if h.command == "POST" and (h.json({}) or {}).get("accept"):
+        g["state"] = "in"
+    else:
+        l["guests"].remove(g)
+        l["requests"] = [r for r in l["requests"] if r["guest"] != gid]
+    told(h, l)
+
+
+@on("/Monarth/Invite/Requests/{}", "POST")
+def _(h, rid):
+    l = invited(h)
+    if not l or rid not in l["ids"]:
+        raise Bad(404)
+    yes = (h.json({}) or {}).get("accept")
+    r = next((r for r in l["requests"] if r["rid"] == rid), None)
+    if r and yes and r["state"] == "waiting":
+        r.update(itemId=l["ids"][rid], state="accepted")
+    elif r:
+        l["requests"].remove(r) # refused, or in the host's queue
+        for g in l["guests"]:
+            g["added"] += 1 if yes and g["id"] == r["guest"] else 0
+    S.push({"type": "invite"})
+    h.ok({"itemId": l["ids"][rid]} if yes else {})
+
+
+@on("/Monarth/Invite/Now", "PUT")
+def _(h):
+    if not invited(h):
+        raise Bad(404)
+    S.now = h.json({})
+    h.send(204, b"")
 
 
 @on("/Monarth/Mix/{}/{}")

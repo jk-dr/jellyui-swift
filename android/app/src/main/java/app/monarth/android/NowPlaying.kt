@@ -837,7 +837,7 @@ private fun Controls(st: FullState, it: Item?, noLyrics: Boolean, full: Boolean,
         // songs mixed into one another, or not (the Crossfade setting): filled while they are
         val dj = @Composable {
             val on = Settings.crossfade
-            Box(Modifier.tap(!full, label = if (on) "Mixing on" else "Mixing off") { Settings.crossfade = !Settings.crossfade; PlayerModel.needPrep() }.size(46.dp), Alignment.Center) {
+            Box(Modifier.tap(!full, label = if (on) "Mixing on" else "Mixing off") { if (!PlayerModel.inMix) { Settings.crossfade = !Settings.crossfade; PlayerModel.needPrep() } }.size(46.dp), Alignment.Center) {
                 if (on) DeckOn { st.look.ink.color() } else Glyph(24.dp, record) { st.look.ink.color() }
             }
         }
@@ -921,11 +921,14 @@ private fun ShareButton(ink: () -> Color, on: Boolean) {
     var open by remember { mutableStateOf(false) }
     val view = LocalView.current; val away = Television.name != null
     Box {
-        Box(Modifier.tap(on, label = "Share") { open = true }.size(46.dp), Alignment.Center) { Glyph(24.dp, shareBox) { if (away) Pink else ink() } }
+        Box(Modifier.tap(on, label = "Share") { open = true }.size(46.dp), Alignment.Center) { Glyph(24.dp, shareBox) { if (away) Pink else ink() }
+            if (Invite.waiting > 0) Box(Modifier.align(Alignment.TopEnd).offset((-8).dp, 10.dp).size(9.dp).background(Pink, CircleShape)) } // somebody waits for an answer
         Menu(open, { open = false }) {
             if (Television.near) for (l in tvLines()) MenuItem(l.label, if (l.phone) Ic.phone else Ic.tv, l.on) { open = false; l.press() }
             else MenuItem("Looking for Chromecast…", Ic.tv, enabled = false) {}
             MenuItem("Speakers and headphones", Ic.speakers) { open = false; runCatching { SystemOutputSwitcherDialogController.showDialog(view.context) } }
+            val n = Invite.waiting
+            if (Invite.can) MenuItem(if (Invite.live == null) "Invite to queue" else if (n == 0) "Invitation" else "Invitation ($n waiting)", Ic.people) { open = false; Invite.show() }
         }
     }
 }
@@ -980,8 +983,11 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier) {
     // the part of the bar where the songs run into one another is a little brighter, with a soft light running through it
     fun marks() = listOfNotNull(PlayerModel.mixTail, PlayerModel.mixMark).filter { it.id == PlayerModel.current?.id }
     val glow = animateFloatAsState(if (marks().isEmpty()) 0f else 1f, tween(600), label = "glow")
+    // (called off, by the DJ button or a changed queue: the light fades out where it was)
+    val last = remember { arrayOf(emptyList<MixMark>()) }
+    fun lit() = marks().also { if (it.isNotEmpty()) last[0] = it }.ifEmpty { if (glow.value > 0) last[0].filter { it.id == PlayerModel.current?.id } else emptyList() }
     val beam = remember { mutableStateOf(-1f) }
-    val marked = marks().isNotEmpty()
+    val marked by remember { derivedStateOf { lit().isNotEmpty() } }
     LaunchedEffect(marked, playing) { // (twenty steps a second are plenty for so small a light, which is there for most of a song)
         if (playing && marked) while (true) { beam.value = (android.os.SystemClock.uptimeMillis() % 2200) / 2200f; delay(50) } else beam.value = -1f
     }
@@ -1027,7 +1033,7 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier) {
                 fun fill(a: Float, from: Float, to: Float) { if (x > 0 && to > from) clipRect(from, 0f, to, size.height) { drawRoundRect(i.color(a.toDouble()), Offset(0f, y), Size(x, h), CornerRadius(min(h, x) / 2, h / 2)) } }
                 // (at least wide enough to be seen, and a mix that is ending ends where it does)
                 val g = glow.value; var done = 0f
-                for (m in if (len.value > 0) marks() else emptyList()) {
+                for (m in if (len.value > 0) lit() else emptyList()) {
                     val a = size.width * (m.from / len.value).coerceIn(0.0, 1.0).toFloat(); val b = size.width * (m.to / len.value).coerceIn(0.0, 1.0).toFloat()
                     val l = min(size.width, max(12.dp.toPx(), b - a)); val s = (if (m.tail) b - l else (a + b - l) / 2).coerceIn(0f, size.width - l)
                     // (what has been played is lighter there, so the light shows on it too)
