@@ -1155,7 +1155,13 @@ private struct PasswordSheet: View {
     @ObservationIgnored private var polling: Task<Void, Never>?
     @ObservationIgnored private var told: String?
     /// songs that are to be added, by request, until they are: an answer must not be lost with the connection, nor a song added twice
-    @ObservationIgnored private var owed = UserDefaults.standard.dictionary(forKey: "inviteOwed") as? [String: String] ?? [:] { didSet { UserDefaults.standard.set(owed, forKey: "inviteOwed") } }
+    @ObservationIgnored private var owed: [String: Owed] = UserDefaults.standard.data(forKey: "inviteOwes").flatMap { try? JSONDecoder().decode([String: Owed].self, from: $0) } ?? [:] { didSet { UserDefaults.standard.set(try? JSONEncoder().encode(owed), forKey: "inviteOwes") } }
+    private struct Owed: Codable {
+        var id: String; var title: String; var artist: String?; var seconds: Double?; var external: Bool
+        /// A song that isn't in the library yet can't be looked up there: it is made as an online search result is, whose picture tag says so.
+        /// The server fetches it when it is played, and the player takes its details over once it is filed.
+        var online: Item { Item(id: id, name: title, type: "Audio", mediaType: "Audio", runTimeTicks: seconds.map { Int64($0 * 10_000_000) }, imageTags: ["Primary": "yt"], artists: artist.map { [$0] }) }
+    }
     /// requests whose song is in the queue: from then on the server is only told so again, until it has heard it
     @ObservationIgnored private var added = Set(UserDefaults.standard.stringArray(forKey: "inviteAdded") ?? []) { didSet { UserDefaults.standard.set(Array(added), forKey: "inviteAdded") } }
     /// the invitation those two belong to
@@ -1277,7 +1283,7 @@ private struct PasswordSheet: View {
                 struct Got: Decodable { var itemId: String? }
                 let d = try await Api.request("/Monarth/Invite/Requests/\(r.rid)", method: "POST", body: ["accept": yes], quiet: true)
                 // (no item: the link was made on another device, which adds it)
-                if yes, let id = (try? JSONDecoder().decode(Got.self, from: d))?.itemId, !added.contains(r.rid) { owed[r.rid] = id }
+                if yes, let id = (try? JSONDecoder().decode(Got.self, from: d))?.itemId, !added.contains(r.rid) { owed[r.rid] = Owed(id: id, title: r.title, artist: r.artist, seconds: r.seconds, external: r.external == true) }
             } catch let e as ApiError where e.status == 410 { failed = "\(r.title) can't be found any more." }
             catch { if r.open { failed = Self.why(error) } } // (asked again with the next look)
             busy.remove(r.rid); turn += 1
@@ -1294,9 +1300,9 @@ private struct PasswordSheet: View {
         guard !adding, !owed.isEmpty else { return }
         adding = true
         Task {
-            for (rid, id) in owed.sorted(by: { $0.key.localizedStandardCompare($1.key) == .orderedAscending }) {
+            for (rid, o) in owed.sorted(by: { $0.key.localizedStandardCompare($1.key) == .orderedAscending }) {
                 var it: Item?
-                do { it = try await Api.item(id, live: true) } catch let e as ApiError where e.status == 404 {} catch { break } // (tried again with the next look)
+                do { it = try await Api.item(o.id, live: true) } catch let e as ApiError where e.status == 404 { if o.external { it = o.online } } catch { break } // (tried again with the next look)
                 guard owed[rid] != nil else { continue } // (another invitation meanwhile: it comes with the next look)
                 let old = rid.hasPrefix("old ")
                 if !old { added.insert(rid) }
