@@ -82,7 +82,7 @@ object SongCache {
             onWifi = wifi
             // downloads cut by a lost connection are asked for again
             if (up) { cut.forEach { if (it !in keepList) keepList += it }; cut.clear() }
-            if (left && Settings.songCacheWifi) busy.values.toList() else emptyList()
+            if (left && Settings.songCacheWifi && !together) busy.values.toList() else emptyList()
         }
         stop.forEach { it.cancel() } // off Wi-Fi half way: the rest waits for it, not over mobile data
         if (up) pump() // back on Wi-Fi: what was left waiting carries on
@@ -266,14 +266,26 @@ object SongCache {
      *  is on, and on Wi-Fi if it says so. Two downloads at a time; songs that left the window are not fetched. Only songs that are
      *  files on the server: not online-only ones and not Discover songs not yet filed (`notOnServer`), which a download would make
      *  the server fetch. */
+    /** Listening together: only a saved song can be put at an exact place, so the one that plays and the next are saved over mobile data
+     *  too (instead of streamed, so about the same data). */
+    @Volatile var together = false
+
+    /** the song that plays, at once: it streams, and can't be put at an exact place (listening together) */
+    fun fetch(i: Item) {
+        if (!enabled || !together || i.isVirtual) return
+        remember(listOf(i))
+        synchronized(lock) { if (i.id in manifest || i.id in busy || i.id in bad) return; running++ }
+        download(i.id)
+    }
+
     fun precache(queue: List<Item>, from: Int, notOnServer: Set<String> = emptySet()) {
-        val wifi = synchronized(lock) { onWifi }
-        if (!enabled || (Settings.songCacheWifi && !wifi) || from !in queue.indices) return
+        val exact = together; val wifi = synchronized(lock) { onWifi } || !Settings.songCacheWifi
+        if (!enabled || !wifi && !exact || from !in queue.indices) return
         fun local(i: Item) = !i.isVirtual && i.id !in notOnServer
-        val n = maxOf(0, Settings.songAhead)
+        val n = if (exact && !wifi) 1 else maxOf(if (exact) 1 else 0, Settings.songAhead)
         val next = queue.subList(from + 1, minOf(queue.size, from + 1 + n)).filter(::local)
         val ahead = next.map { it.id }.toMutableList()
-        if (from > 0 && local(queue[from - 1])) ahead += queue[from - 1].id // the one before too: Previous plays at once
+        if (wifi && from > 0 && local(queue[from - 1])) ahead += queue[from - 1].id // the one before too: Previous plays at once
         // their lyrics are kept on the phone with them, so a saved song shows its lyrics offline too
         App.main { for (i in next) LyricsStore.load(i) }
         synchronized(lock) { waiting = ahead.filter { it !in manifest && it !in busy }.toMutableList() }
@@ -304,9 +316,10 @@ object SongCache {
     private fun pump() {
         // looked at before every song, not only when a playlist is opened: leaving Wi-Fi half way must not carry on over mobile data
         val start = synchronized(lock) {
-            if (!enabled || (!onWifi && Settings.songCacheWifi)) return
+            val wifi = onWifi || !Settings.songCacheWifi
+            if (!enabled || !wifi && !together) return
             val s = mutableListOf<String>()
-            while (running < 2 && (waiting.isNotEmpty() || keepList.isNotEmpty())) {
+            while (running < 2 && (waiting.isNotEmpty() || wifi && keepList.isNotEmpty())) {
                 val id = if (waiting.isEmpty()) keepList.removeAt(0) else waiting.removeAt(0)
                 if (id in manifest || id in busy || id in teeing || id in bad) continue
                 running++; s += id

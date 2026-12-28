@@ -45,6 +45,7 @@ SWITCHES = {
     "invitehome": False,   # no public address is known: an invitation can't be made
     "invitelost": 0,       # that many answers about a request are lost on their way: it is done, and the app hears of a failure
     "invitelate": 0,       # that many of the next looks at the invitation are answered 1.5 s late, with what was so before
+    "digits": 0,           # the code is this many digits (0: six letters and numbers)
     "hosts": [],           # who has an invitation running ([{"id", "name", "own"}]); empty: the pretended device, "h1", if it has a room
     "joinwait": 0,         # that many times a device that wants to join is told to wait for the host
     "inviteaway": False,   # the invitation belongs to another device of the account
@@ -1318,7 +1319,8 @@ def invited(h):
 
 
 def recode(l):
-    l["code"] = "".join(random.choice("ABCDEFGHJKMNPQRSTUVWXYZ23456789") for _ in range(6))
+    n = S.sw["digits"]
+    l["code"] = "".join(random.choice("0123456789" if n else "ABCDEFGHJKMNPQRSTUVWXYZ23456789") for _ in range(n or 6))
     l["codeEnds"] = soon(l["rotate"])
 
 
@@ -1479,6 +1481,7 @@ def entry(o, by="admin"):
 class Room:
     def __init__(self, owner):
         self.id, self.rev, self.qrev, self.queue, self.owner, self.inside, self.may, self.line = "room1", 1, 1, [], owner, False, "control", None
+        self.away = False
 
     def at(self):
         """the song and place by now, as the devices work it out too"""
@@ -1549,7 +1552,7 @@ def _(h):
     if h.command == "GET":
         return answer(h)
     if h.command == "DELETE":
-        if S.room and S.room.owner:
+        if S.room and S.room.owner and ("all" in h.path or not S.room.away):
             S.room = None
         elif S.room:
             S.room.inside = False
@@ -1566,13 +1569,13 @@ def _(h):
 
 @on("/Monarth/Together/Active", "GET")
 def _(h):
-    h.ok({"v": 1, "hosts": S.sw["hosts"] or ([{"id": "h1", "name": "admin", "own": False}] if S.room and not S.room.owner else [])})
+    h.ok({"v": 1, **({"digits": S.sw["digits"]} if S.sw["digits"] else {}), "hosts": S.sw["hosts"] or ([{"id": "h1", "name": "admin", "own": False}] if S.room and not S.room.owner else [])})
 
 
 @on("/Monarth/Together/Join", "POST")
 def _(h):
     o = h.json({}) or {}
-    if o.get("code", S.code) != S.code or o.get("host", "h1") != "h1" or not S.room or o.get("secret", "s3cret") != "s3cret":
+    if o.get("code", S.code) != S.code or o.get("host", "h1") != "h1" or not S.room or o.get("secret", "s3cret") not in ("s3cret", "s3cret-s3cret-s3cret-s3cret-1234"):
         bad(404, "no_code")
     if o.get("look"):
         return answer(h, state="found", name="admin", own=S.room.owner, room=None)
@@ -1646,8 +1649,9 @@ def room(o):
     {"remove": n}, {"end": true}; {"want": true}: a guest wants to listen along with the app"""
     r = S.room
     if "start" in o:
-        r = S.room = Room(False)
-        r.may, S.code = o.get("may", "control"), o.get("code", "8HFVCG")
+        r = S.room = Room(bool(o.get("own")))  # own: a room on another device of the same person
+        r.away = r.owner
+        r.may, S.code = o.get("may", "control"), o.get("code", "0427" if S.sw["digits"] else "8HFVCG")
         r.queue = [entry({"key": "p%d" % i, "itemId": "50%030d" % n}) for i, n in enumerate(o["start"])]
         r.set("p0", o.get("position", 0), True, 600)
     elif o.get("want"):

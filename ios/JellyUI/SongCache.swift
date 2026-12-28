@@ -87,7 +87,10 @@ final class SongCache {
         manifest = manifest.filter { ids.contains($0.key) }
         monitor.pathUpdateHandler = { [weak self] p in
             guard let self else { return }
-            let wifi = !p.isExpensive && !p.usesInterfaceType(.cellular)
+            var wifi = !p.isExpensive && !p.usesInterfaceType(.cellular)
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["JUI_CELL"] != nil { wifi = false }
+            #endif
             let up = p.status == .satisfied
             self.lock.lock()
             self.onWifi = wifi
@@ -300,21 +303,27 @@ final class SongCache {
     /// when the setting is on, and on Wi-Fi if it says so. Two downloads at a time; songs that left the window are not fetched.
     /// Only songs that are files on the server: not online-only ones (YouTube / SoundCloud / catalogue) and not Discover songs
     /// not yet filed (`notOnServer`), which a download would make the server fetch.
+    /// Listening together: only a saved song can be put at an exact place, so the one that plays and the next are saved over mobile data
+    /// too (instead of streamed, so about the same data).
+    var together: Bool { get { lock.lock(); defer { lock.unlock() }; return exact } set { lock.lock(); exact = newValue; lock.unlock() } }
+    private var exact = false
+
     func precache(_ queue: [Item], from i: Int, notOnServer: Set<String> = []) {
         let s = Settings.shared
-        lock.lock(); let wifi = onWifi; lock.unlock()
-        guard s.songCache, !(s.songCacheWifi && !wifi), queue.indices.contains(i) else { return }
+        lock.lock(); let wifi = onWifi || !s.songCacheWifi, exact = exact; lock.unlock()
+        guard s.songCache, wifi || exact, queue.indices.contains(i) else { return }
+        let count = exact ? (wifi ? max(1, s.songAhead) : 1) : max(0, s.songAhead)
         func local(_ it: Item) -> Bool { !it.isVirtual && !notOnServer.contains(it.id) }
-        let next = queue[(i + 1)..<min(queue.count, i + 1 + max(0, s.songAhead))].filter(local)
+        let next = queue[(i + 1)..<min(queue.count, i + 1 + count)].filter(local)
         var ahead = next.map(\.id)
-        if i > 0, local(queue[i - 1]) { ahead.append(queue[i - 1].id) } // the one before too: Previous plays at once
+        if wifi, i > 0, local(queue[i - 1]) { ahead.append(queue[i - 1].id) } // the one before too: Previous plays at once
         // their lyrics are kept on the phone with them, so a saved song shows its lyrics offline too
         let lyricItems = Array(next)
         Task { for it in lyricItems { _ = await LyricsStore.shared.load(it) } }
         lock.lock()
         waiting = ahead.filter { manifest[$0] == nil && !busy.contains($0) }
         lock.unlock()
-        remember(Array(queue[max(0, i - 1)..<min(queue.count, i + 1 + max(0, s.songAhead))]))
+        remember(Array(queue[max(0, i - 1)..<min(queue.count, i + 1 + count)]))
         pump()
         currentTimer?.cancel()
         guard local(queue[i]) else { return }
@@ -328,6 +337,17 @@ final class SongCache {
         }
         currentTimer = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: w)
+    }
+
+    /// the song that plays, at once: it streams, and can't be put at an exact place (listening together)
+    func fetch(_ it: Item) {
+        guard Settings.shared.songCache, !it.isVirtual else { return }
+        remember([it])
+        lock.lock()
+        guard exact, manifest[it.id] == nil, !busy.contains(it.id), !bad.contains(it.id) else { lock.unlock(); return }
+        running += 1
+        lock.unlock()
+        download(it.id)
     }
 
     private var renewed = Set<String>()
@@ -347,9 +367,10 @@ final class SongCache {
         let s = Settings.shared
         lock.lock()
         // looked at before every song, not only when a playlist is opened: leaving Wi-Fi half way used to carry on over mobile data
-        guard s.songCache, onWifi || !s.songCacheWifi else { lock.unlock(); return }
+        let wifi = onWifi || !s.songCacheWifi
+        guard s.songCache, wifi || exact else { lock.unlock(); return }
         var start: [String] = []
-        while running < 2, !waiting.isEmpty || !keepList.isEmpty {
+        while running < 2, !waiting.isEmpty || wifi && !keepList.isEmpty {
             let id = waiting.isEmpty ? keepList.removeFirst() : waiting.removeFirst()
             if manifest[id] != nil || busy.contains(id) || teeing.contains(id) || bad.contains(id) { continue }
             running += 1
@@ -369,8 +390,9 @@ final class SongCache {
         busy.insert(id)
         lock.unlock()
         var req = URLRequest(url: url)
-        req.networkServiceType = .background // the stream that is playing goes first
-        if Settings.shared.songCacheWifi { req.allowsCellularAccess = false; req.allowsExpensiveNetworkAccess = false }
+        let exact = together
+        if !exact { req.networkServiceType = .background } // the stream that is playing goes first
+        if Settings.shared.songCacheWifi, !exact { req.allowsCellularAccess = false; req.allowsExpensiveNetworkAccess = false }
         URLSession.shared.downloadTask(with: req) { [weak self] tmp, resp, err in
             guard let self else { return }
             defer {

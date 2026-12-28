@@ -44,10 +44,11 @@ object ServerClock {
     private var task: Job? = null
     val now: Double? get() = offset?.let { host() + it }
 
-    /** Asks eight times, then again every minute, until `stop`. */
+    /** Asks a dozen times, then a few times every ten seconds, until `stop`: over mobile data most answers are slow one way, and only
+     *  the odd quick one tells the time well. */
     fun start() {
         task?.cancel()
-        task = App.main { while (true) { repeat(8) { LiveSocket.askTime(); delay(130) }; delay(if (got.isEmpty()) 1000 else 60_000) } }
+        task = App.main { while (true) { repeat(if (got.size < 12) 12 else 4) { LiveSocket.askTime(); delay(110) }; delay(if (got.isEmpty()) 1000 else 10_000) } }
     }
     fun stop() { task?.cancel(); task = null; got = listOf(); offset = null }
     /** another network, or back from sleep: what was measured before no longer counts */
@@ -56,7 +57,7 @@ object ServerClock {
     /** The answers that were quickest on their way say it best: the middle one of the three quickest of the last minutes. */
     fun take(sent: Double, came: Double, left: Double, back: Double) {
         if (task == null || back < sent) return
-        got = got.filter { back - it.at < 150_000 } + Got(back, (back - sent) - (left - came), ((came - sent) + (left - back)) / 2)
+        got = got.filter { back - it.at < 400_000 } + Got(back, (back - sent) - (left - came), ((came - sent) + (left - back)) / 2)
         offset = middle(got.map { it.trip to it.off })
     }
     /** (trip, offset) of each answer: the offset to go by */
@@ -92,16 +93,17 @@ object Together {
     var open: Boolean get() = openS; set(v) {
         openS = v
         if (stage !is Stage.Waiting) stage = Stage.Typing
-        if (v) { failed = null; App.main { look() } }
+        if (v) { failed = null; if (digits == 0) digits = Prefs.int("joinDigits"); App.main { look() } }
     }
     private var code: Map<String, Any?> = emptyMap()
     private var joinJob: Job? = null
 
-    /** who has an invitation running on this server, to choose from */
-    @Serializable data class Host(val id: String, val name: String, val own: Boolean = false)
-    @Serializable private data class Hosts(val hosts: List<Host> = emptyList())
-    var hosts by mutableStateOf<List<Host>>(emptyList()); private set
-    suspend fun findHosts() { attempt { decode<Hosts>(Api.request("/Monarth/Together/Active", quiet = true, keep = false)) }?.let { hosts = it.hosts } }
+    @Serializable private data class Codes(val digits: Int = 0)
+    suspend fun askDigits() { attempt { decode<Codes>(Api.request("/Monarth/Together/Active", quiet = true, keep = false)) }?.let { if (digits != it.digits) { digits = it.digits; Prefs.set("joinDigits", digits) } } }
+    /** how many digits a code has; 0: a server from before, with six letters and numbers (kept, for the page to open as it will be) */
+    var digits by mutableIntStateOf(0); private set
+    /** what of a text is a code */
+    fun clean(c: String, digits: Int): String = c.uppercase().filter { it in '0'..'9' || digits == 0 && it in 'A'..'Z' }.take(if (digits > 0) digits else 6)
 
     /** Whose invitation it is, before anything here changes (a link that was opened). */
     fun find(c: Map<String, Any?>) {
@@ -112,8 +114,8 @@ object Together {
         }
     }
     fun typing() { joinJob?.cancel(); stage = Stage.Typing; failed = null }
-    /** Typed for the chosen host: straight in. */
-    fun join(c: String, host: String?) { code = if (host == null) mapOf("code" to c) else mapOf("code" to c, "host" to host); stage = Stage.Looking; failed = null; enter(hosts.firstOrNull { it.id == host }?.name ?: "") }
+    /** Typed: straight in. */
+    fun join(c: String) { code = mapOf("code" to c); stage = Stage.Looking; failed = null; enter("") }
     fun join() { val s = stage as? Stage.Found ?: return; stage = Stage.Waiting(s.name); failed = null; enter(s.name) }
     /** the person's other device plays: this one joins it */
     fun joinOther() { code = emptyMap(); stage = Stage.Waiting(""); failed = null; enter("") }
@@ -131,7 +133,7 @@ object Together {
                     if (r != null && r.inside) { enter(r); stage = Stage.Typing; open = false; PlayerModel.showFull = true; return@main }
                     stage = Stage.Waiting(a.name ?: name)
                 } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                    stage = Stage.Typing; failed = if ("host" in with && (e as? ApiError)?.message == "no_code") "Wrong code or wrong host." else why(e)
+                    stage = Stage.Typing; failed = why(e)
                     return@main
                 }
                 delay(2000)
@@ -180,7 +182,7 @@ object Together {
 
     private fun enter(r: Room) {
         DebugLog.log("together", "in, ${if (r.owner) "as the host" else "as a guest"}, ${r.queue?.size ?: 0} songs")
-        ServerClock.start()
+        ServerClock.start(); SongCache.together = true
         away = false; line = null; base = emptyList()
         if (!r.owner) PlayerModel.more = null
         room = r
@@ -202,18 +204,20 @@ object Together {
     /** Over, or left: what is queued stays; a guest's music stops. */
     private fun left() {
         if (!on) return
-        val was = guest
+        val was = !leads
         DebugLog.log("together", "out")
         ticking?.cancel(); ticking = null; editing?.cancel(); editing = null
         room = null; line = null; base = emptyList()
         starting?.cancel(); starting = null
-        ServerClock.stop()
+        ServerClock.stop(); SongCache.together = false
         PlayerModel.cancelStart(); PlayerModel.nudge(1f)
         if (was) PlayerModel.pause()
         PlayerModel.needPrep()
-        if (Front.away) LiveSocket.stop()
+        if (Front.away && !Invite.hosting) LiveSocket.stop()
     }
-    fun leave() { val all = room?.owner == true; left(); App.main { attempt { send(if (all) "?all" else "", "DELETE") } } }
+    /** this phone is the one the others joined, not only one more with the same account: leaving ends it for everybody */
+    val leads: Boolean get() = on && room?.owner == true && (Invite.hosting || Invite.live == null)
+    fun leave() { val all = leads; left(); App.main { attempt { send(if (all) "?all" else "", "DELETE") } } }
 
     private suspend fun here() {
         try {
@@ -496,14 +500,12 @@ object Together {
     }
 }
 
-/** Joining somebody's invitation: whose it is, and its six characters. */
+/** Joining somebody's invitation, with its code. */
 @Composable
 fun JoinSheet() {
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true); val scope = rememberCoroutineScope()
-    var code by remember { mutableStateOf("") }; var host by remember { mutableStateOf("") }
-    val hosts = Together.hosts
-    LaunchedEffect(Unit) { while (true) { Together.findHosts(); delay(5000) } }
-    LaunchedEffect(hosts) { if (hosts.none { it.id == host }) host = hosts.singleOrNull()?.id ?: "" }
+    var code by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) { Together.askDigits() }
     LaunchedEffect(Together.failed) { if (Together.failed != null) code = "" }
     ModalBottomSheet({ Together.open = false }, sheetState = state, containerColor = hex(0x121214), shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 20.dp).navigationBarsPadding().imePadding(), Arrangement.spacedBy(16.dp)) {
@@ -515,12 +517,10 @@ fun JoinSheet() {
                 is Together.Stage.Found -> { Who(if (s.own) "Your other device" else s.name, "Listen together"); Wide("Join", Color.Black, Color.White) { Together.join() } }
                 is Together.Stage.Waiting -> { Who(s.name.ifEmpty { "Your other device" }, "Connecting"); Wide("Cancel", Danger, SurfaceHi) { Together.cancel(); code = "" } }
                 else -> {
-                    if (hosts.isNotEmpty()) Box(Modifier.background(Surface, RoundedCornerShape(20.dp))) {
-                        SelectRow("Host", (if (hosts.size > 1) listOf("" to "Choose") else emptyList()) + hosts.map { it.id to if (it.own) "Your other device" else it.name }, host) { host = it }
-                    }
+                    Txt("Manual Code", q(16, MidText), Modifier.padding(start = 16.dp).offset(y = 4.dp))
                     Tiles(code, s is Together.Stage.Looking) { c ->
-                        val t = c.uppercase().filter { it in 'A'..'Z' || it in '0'..'9' }.take(6)
-                        if (t != code) { code = t; if (t.length == 6) Together.join(t, host.ifEmpty { null }) else if (t.isNotEmpty()) Together.typing() }
+                        val t = Together.clean(c, Together.digits)
+                        if (t != code) { code = t; if (t.length == Together.digits || Together.digits == 0 && t.length == 6) Together.join(t) else if (t.isNotEmpty()) Together.typing() }
                     }
                     Together.other?.let { o -> Wide("Join your other device" + (o.song?.title?.let { ": $it" } ?: ""), Color.Black, Color.White) { Together.joinOther() } }
                 }
@@ -532,12 +532,12 @@ fun JoinSheet() {
 @Composable
 private fun Tiles(code: String, busy: Boolean, typed: (String) -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    BasicTextField(code, typed, Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.semantics { contentDescription = "Code" }, singleLine = true,
-        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii)) { field ->
+    BasicTextField(code, typed, Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.semantics { contentDescription = "Manual Code" }, singleLine = true,
+        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrectEnabled = false, keyboardType = if (Together.digits > 0) KeyboardType.Number else KeyboardType.Ascii)) { field ->
         Box(contentAlignment = Alignment.Center) {
             Box(Modifier.size(1.dp)) { field() }
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally)) {
-                for (i in 0 until 6) Box(Modifier.weight(1f, false).widthIn(max = 46.dp).fillMaxWidth().height(56.dp).background(SurfaceHi, RoundedCornerShape(14.dp))
+                for (i in 0 until if (Together.digits > 0) Together.digits else 6) Box(Modifier.weight(1f, false).widthIn(max = 46.dp).fillMaxWidth().height(56.dp).background(SurfaceHi, RoundedCornerShape(14.dp))
                     .then(if (focused && i == code.length) Modifier.border(1.5.dp, Pink, RoundedCornerShape(14.dp)) else Modifier), Alignment.Center) { Txt(code.getOrNull(i)?.toString() ?: "", q(28, if (busy) DimText else Color.White)) }
             }
         }

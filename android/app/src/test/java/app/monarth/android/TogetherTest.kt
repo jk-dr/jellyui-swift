@@ -23,6 +23,11 @@ class TogetherTest {
         assertEquals(20.0, ServerClock.middle(listOf(400.0 to 180.0, 5.0 to 19.0, 6.0 to 20.0, 7.0 to 21.0, 90.0 to -40.0)), 0.0)
         assertEquals(7.0, ServerClock.middle(listOf(30.0 to 7.0)), 0.0)
     }
+    @Test fun codesOldAndNew() {
+        assertEquals("0427", Together.clean(" 04 27\n9", 4))
+        assertEquals("04", Together.clean("0a4", 4))
+        assertEquals("8HFVCG", Together.clean("8hf-vcgx", 0))
+    }
     @Test fun twoChangesAtOnceAreBothKept() {
         val had = setOf("a", "b", "c")
         assertEquals(listOf("c", "a", "n", "x"), Together.merged(had, listOf("c", "a", "b", "n"), listOf("a", "c", "x"))) // they took b out and put x in; I moved c up and put n in

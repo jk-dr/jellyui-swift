@@ -935,9 +935,10 @@ private fun ShareButton(ink: () -> Color, on: Boolean) {
             else MenuItem("Looking for Chromecast…", Ic.tv, enabled = false) {}
             MenuItem("Speakers and headphones", Ic.speakers) { open = false; runCatching { SystemOutputSwitcherDialogController.showDialog(view.context) } }
             val n = Invite.waiting
-            if (Together.on) MenuItem(if (Together.guest) "Leave ${Together.room?.name ?: "Invitation"}" else "Stop Listening Together", Ic.signOut) { open = false; Together.leave() }
+            if (Together.on) MenuItem(if (Together.guest) "Leave ${Together.room?.name ?: "Invitation"}" else if (Together.leads) "Stop Listening Together" else "Leave Invitation", Ic.signOut) { open = false; Together.leave() }
             else if (!Invite.hosting && !away) MenuItem("Join Invitation", Ic.people) { open = false; Together.open = true }
-            if (Invite.can && !Together.guest) MenuItem(if (Invite.live == null) "Create Invitation" else if (n == 0) "Invitation" else "Invitation ($n waiting)", Ic.people) { open = false; Invite.show() }
+            // (made on another of the person's devices: that one shows its code)
+            if (Invite.can && !Together.guest && (Invite.live == null || Invite.hosting)) MenuItem(if (Invite.live == null) "Create Invitation" else if (n == 0) "Invitation" else "Invitation ($n waiting)", Ic.people) { open = false; Invite.show() }
         }
     }
 }

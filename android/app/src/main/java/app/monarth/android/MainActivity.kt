@@ -42,7 +42,7 @@ class MainActivity : ComponentActivity() {
 object AppLife {
     private var hooked = false
     fun signedIn() {
-        if (!hooked) { hooked = true; Front.onReturn { if (Session.isSignedIn) front() }; Front.onLeave { if (!Together.on) LiveSocket.stop() }; Net.onBack { EqSync.sync(); ReportOutbox.flush(); ScoreOutbox.flush() } }
+        if (!hooked) { hooked = true; Front.onReturn { if (Session.isSignedIn) front() }; Front.onLeave { if (!Together.on && !Invite.hosting) LiveSocket.stop() }; Net.onBack { EqSync.sync(); ReportOutbox.flush(); ScoreOutbox.flush() } }
         front()
     }
     private fun front() { EqSync.sync(); App.main { Mixes.look() }; Invite.nudge(); App.main { VideoDownloads.sync() }; App.main { LyricsStore.syncSaved() }; PlayerModel.fixFileNames(); LiveSocket.start(); Around.told() }

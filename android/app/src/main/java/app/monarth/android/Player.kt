@@ -838,7 +838,7 @@ object PlayerModel {
         if (saved != null) { load(autoplay = false, at = maxOf(0.0, place(maxOf(from, ServerClock.host())))); return false }
         val p = exo; val tok = ++startToken
         fun same() = startToken == tok && cur === t && !broke
-        if (!p.isCurrentMediaItemSeekable && place(maxOf(from, ServerClock.host())) > 0.5) { realign = t.it.id; return false } // (it can only be read from its start: once it is saved)
+        if (!p.isCurrentMediaItemSeekable && place(maxOf(from, ServerClock.host())) > 0.5) { realign = t.it.id; if (onlineNow != t.it.id) SongCache.fetch(t.it); return false } // (it can only be read from its start: once it is saved)
         lining = true
         wantsPlay = true; gaveUp = 0L; awaiting = false; atEnd = false
         PlaybackService.start()
@@ -850,6 +850,7 @@ object PlayerModel {
             pendingStart = null; seekToken++; seekTarget = s; position = s; seeks++
             clock.reset()
             p.seekTo(Math.round(s * 1000))
+            if (s > 0.02 && !onFile) { realign = t.it.id; if (onlineNow != t.it.id) SongCache.fetch(t.it) } // (where a stream lands is up to a second off what it says)
             while (p.playbackState != Player.STATE_READY) { if (ServerClock.host() - asked > 15_000) { if (same()) cancelStart(); return false }; delay(10); if (!same()) return false }
             val wait = at - lead - ServerClock.host()
             if (wait > 0) {
