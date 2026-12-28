@@ -263,9 +263,36 @@ object Mixes {
     /** Asks the server whether it does: each time the app comes to the front, and when the connection is back. */
     suspend fun look() {
         val now = try { Api.request("/Monarth/Mix/Keep", quiet = true, keep = false); true } catch (e: CancellationException) { throw e } catch (e: ApiError) { if (e.status == 404) false else return } catch (e: Exception) { return }
+        if (now) queues = true
         if (now != supported) { supported = now; PlayerModel.needPrep() }
     }
     private val dir get() = File(App.ctx.cacheDir, "mixes")
+
+    /** false: an older server, asked for one pair at a time (PUT /Monarth/Mix/Queue isn't there) */
+    var queues = true
+        private set
+    /** The joins of the songs to come, made several songs ahead: each pair as `ask` answers it. */
+    class Ahead(private val pairs: List<Triple<String, String, Pair<MixJoin?, Double>>>) {
+        fun plan(a: String, b: String) = pairs.firstOrNull { bare(it.first) == bare(a) && bare(it.second) == bare(b) }?.third
+        private fun bare(s: String) = s.replace("-", "").lowercase()
+        companion object {
+            fun read(text: String): Ahead? {
+                val l = (Json.parseToJsonElement(text) as? JsonObject)?.get("pairs") as? JsonArray ?: return null
+                return Ahead(l.mapNotNull { p ->
+                    val o = p as? JsonObject ?: return@mapNotNull null
+                    fun s(k: String) = (o[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                    // (a pair that can't be read is as good as not there)
+                    try { Triple(s("a") ?: return@mapNotNull null, s("b") ?: return@mapNotNull null, MixJoin.read(o.toString())) } catch (e: IllegalArgumentException) { null }
+                })
+            }
+        }
+    }
+    /** Says which songs come next; null: no answer. It takes the place of what this device said before. */
+    suspend fun queue(ids: List<String>, at: Double, paused: Boolean): Ahead? {
+        if (!queues) return null
+        return try { Ahead.read(String(Api.request("/Monarth/Mix/Queue", method = "PUT", body = mapOf("ids" to ids, "position" to Math.round(at * 10) / 10.0, "paused" to paused), quiet = true, keep = false))) }
+        catch (e: CancellationException) { throw e } catch (e: ApiError) { if (e.status == 404 || e.status == 405) queues = false; null } catch (e: Exception) { null }
+    }
 
     suspend fun ask(a: String, b: String): Pair<MixJoin?, Double> = try {
         MixJoin.read(String(Api.request("/Monarth/Mix/$a/$b", quiet = true, keep = false)))

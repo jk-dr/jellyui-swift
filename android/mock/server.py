@@ -50,6 +50,7 @@ SWITCHES = {
     "joinwait": 0,         # that many times a device that wants to join is told to wait for the host
     "inviteaway": False,   # the invitation belongs to another device of the account
     "invite": False,       # guests can be let into the queue (/Monarth/Invite)
+    "mixahead": True,      # and are asked for several songs ahead (PUT /Monarth/Mix/Queue); off: a server that only answers for one pair
     "mix": True,           # songs can join (/Monarth/Mix); off: a server that doesn't know it
     "audioBps": 0,         # most bytes a second for songs, 0: no limit
     "videoBps": 0,         # the same for films
@@ -1809,8 +1810,24 @@ def plan(a, b):
     return json.load(open(path)) if os.path.isfile(path) else None
 
 
+@on("/Monarth/Mix/Queue", "PUT")
+def _(h):
+    """the songs to come: the answer for each pair, as if it had been asked for"""
+    if not S.sw["mix"] or not S.sw["mixahead"]:
+        raise Bad(404)
+    b = h.json({}) or {}
+    ids = b.get("ids")
+    if not isinstance(ids, list) or len(ids) > 5 or any(x not in S.lib.items for x in ids) or ids and not isinstance(b.get("position"), (int, float)):
+        raise Bad(400)
+
+    class Told:
+        ok = staticmethod(lambda x: x)
+    pairs = [dict(mix(Told, x, y), a=x, b=y) for x, y in zip(ids, ids[1:])]
+    h.ok({"v": 1, "ahead": 4, "retryIn": 2 if any(p["status"] == "pending" for p in pairs) else None, "pairs": pairs})
+
+
 @on("/Monarth/Mix/{}/{}")
-def _(h, a, b):
+def mix(h, a, b):
     """how two songs join: pending the first time, then the plan make_mix.py wrote beside their files"""
     if not S.sw["mix"]:
         raise Bad(404)

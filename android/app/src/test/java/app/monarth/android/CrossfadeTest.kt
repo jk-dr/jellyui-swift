@@ -14,6 +14,14 @@ import java.nio.ByteOrder
 import java.util.Random
 
 class CrossfadeTest {
+    @Test fun `several pairs at once`() {
+        val a = Mixes.Ahead.read("""{"v":1,"ahead":4,"retryIn":5,"pairs":[${ready.dropLast(1)},"a":"AB-1","b":"c2"},{"a":"c2","b":"d3","status":"pending","retryIn":7},{"a":"d3","b":"e4","status":"none"},{"b":"x"}]}""")!!
+        assertEquals(MixJoin.read(ready).first!!.key, a.plan("ab1", "c2")!!.first!!.key)
+        assertEquals(null to 7.0, a.plan("c2", "d3"))
+        assertEquals(null to 0.0, a.plan("d3", "e4"))
+        assertEquals(null, a.plan("e4", "f5"))
+    }
+
     private val ready = """{"v":1,"status":"ready","kind":"beat","key":"9f2c","clip":"/Monarth/Mix/Clip/9f2c.flac","clipBytes":6938534,"rate":48000,"clipLen":32.538,"outA":115.63,"joinB":31.538,"inB":30.01,
         "switchAt":10.841,"map":[[0,"A",115.63],[1.4751,"B",0.0359],[20.207,"B",18.703],[29.59,"B",28.069],[31.538,"B",30.01]],"sizeA":5120344,"sizeB":4801022}"""
 

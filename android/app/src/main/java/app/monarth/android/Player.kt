@@ -64,6 +64,7 @@ object PlayerModel {
     var isPlaying: Boolean
         get() = sounds
         set(v) {
+            if (v != sounds) tellPlace()
             sounds = v; litJob?.cancel()
             if (v || !wantsPlay) lit = v
             // not paused by the person: a skip within the song stops the sound for a moment, and the screen went dark for it
@@ -87,7 +88,8 @@ object PlayerModel {
     var repeatMode: String get() = repeatS; set(v) { repeatS = v; needPrep(); tell() }
     var shuffleOn by mutableStateOf(false)
     /** bumped by every seek: the lyrics re-sync to it at once */
-    var seeks by mutableIntStateOf(0)
+    var seeks: Int get() = seeksS; set(v) { seeksS = v; tellPlace() }
+    private var seeksS by mutableIntStateOf(0)
     /** counts seeks as they BEGIN (seeks counts them as they land) */
     var seekStarts by mutableIntStateOf(0)
     /** the last song change was the song ending (the backdrop and colours cross-fade); a skip, a jump or a tap changes at once */
@@ -1201,7 +1203,7 @@ object PlayerModel {
 
     /** The join between this song and the next is asked for, or one asked for before is dropped, whenever either changes. */
     private fun mixSoon() {
-        fileNext()
+        fileNext(); tellMixes()
         val c = cur
         if (c != null && !c.shown) return // one is under way: it plays on
         val a = current; val b = next
@@ -1213,7 +1215,61 @@ object PlayerModel {
         mixPair = pair
         if (pair != null && mark?.id == a?.id && found.any { it.pair == pair }) mixMark = mark
         if (pair != null) mixJob = App.main { findMix(a!!, b!!, pair); if (mixPair == pair && prepared?.join == null) { mixMark = null; Together.ready(a, b, null) } } // (none after all)
-        if (pair != null) aheadJob = App.main { mixAhead(b!!, pair) }
+        if (pair != null) aheadJob = App.main { mixAhead(a!!, b!!, pair) }
+    }
+
+    /** The songs whose joins are wanted, the playing one first: up to five, as far as the server has them. Empty: none are. */
+    private fun mixIds(): List<String> {
+        if (!Mixes.supported || repeatMode == "one" || cur == null || atEnd || broke || onTv || !(if (Together.on) Together.host && Together.mixing else Settings.crossfade)) return emptyList()
+        var l = queue.drop(index).take(5).takeWhile { !isOnline(it) }
+        while (l.size > 1 && albumOrder(l[l.size - 2], l.last())) l = l.dropLast(1) // (never joined)
+        return if (l.size > 1) l.map { it.id } else emptyList()
+    }
+    private class ToldMixes(val ids: List<String>, val paused: Boolean, val place: Double, val at: Long)
+    private var tellJob: Job? = null
+    private var toldMixes: ToldMixes? = null
+    /** what the server last said about the songs to come */
+    private var aheadPlans: Mixes.Ahead? = null
+    /** Tells the server which songs come next, so their joins are made in time: once the person has stayed on a song for a moment,
+     *  and again when the queue, the place or pause changes. */
+    private fun tellMixes() {
+        if (!Mixes.queues) return
+        tellJob?.cancel()
+        tellJob = App.main {
+            delay(2000)
+            val ids = mixIds(); val paused = !isPlaying && !wantsPlay; val t = toldMixes
+            if (t != null) {
+                val there = t.place + if (t.paused) 0.0 else (clockMs() - t.at) / 1000.0
+                if (t.ids == ids && (ids.isEmpty() || t.paused == paused && abs(there - now) < 3)) return@main
+            } else if (ids.isEmpty() || paused) return@main // (nothing has played yet)
+            sendMixes(ids, paused)
+        }
+    }
+    private suspend fun sendMixes(ids: List<String>, paused: Boolean): Mixes.Ahead? {
+        val before = toldMixes; val mine = ToldMixes(ids, paused, now, clockMs())
+        toldMixes = mine
+        val a = Mixes.queue(ids, mine.place, paused)
+        if (a != null) aheadPlans = a else if (Mixes.queues && toldMixes === mine) toldMixes = before // (no answer: said again at the next change)
+        return a
+    }
+    /** The join of the playing song and the next, from the answer about the whole queue, or asked for by itself: an older server, or
+     *  somebody listening along (only the host says what comes next). */
+    private suspend fun plan(a: Item, b: Item): Pair<MixJoin?, Double> {
+        val ids = mixIds()
+        if (Mixes.queues && ids.size > 1 && ids[0] == a.id && ids[1] == b.id) sendMixes(ids, !isPlaying && !wantsPlay)?.plan(a.id, b.id)?.let { return it }
+        return Mixes.ask(a.id, b.id)
+    }
+
+    private var placeJob: Job? = null
+    /** A skip within the song, pause and play are reported at once, not with the next regular report: the server works out from it
+     *  how soon a join is needed. */
+    private fun tellPlace() {
+        tellMixes()
+        placeJob?.cancel()
+        placeJob = App.main {
+            delay(600)
+            if (told != null && told == current?.id && clockMs() - lastReport > 1000) { report("Progress"); lastReport = clockMs() }
+        }
     }
 
     /** joins already worked out, the last few: going back in a song, or to the one before, has its join again at once */
@@ -1262,12 +1318,23 @@ object PlayerModel {
 
     /** The server takes a while over a pair it hasn't joined before: the pair after this one is asked for from the start, not once this
      *  one is ready (a pair that took the whole song then made the next one late too, and so on for good). */
-    private suspend fun mixAhead(b: Item, pair: String) {
+    private suspend fun mixAhead(a: Item, b: Item, pair: String) {
         suspend fun wait(s: Double): Boolean { delay((s * 1000).toLong()); return mixPair == pair }
         // (just before this pair is: the server takes the newest question first)
         while (now < 3.5 || !isPlaying) if (!wait(1.0)) return
         val c = queue.getOrNull(index + 2)
         if (c == null || isOnline(c) || albumOrder(b, c)) return
+        // (the server makes it from the queue it was told; asked about once more when this pair is settled)
+        if (Mixes.queues && mixIds().take(3) == listOf(a.id, b.id, c.id)) {
+            suspend fun here(): Boolean { val (j, again) = aheadPlans?.plan(b.id, c.id) ?: return false; if (j != null) Mixes.file(j); return j != null || again == 0.0 }
+            while (Mixes.queues && aheadPlans?.plan(a.id, b.id).let { it == null || it.first == null && it.second != 0.0 }) if (!wait(2.0)) return
+            if (Mixes.queues) {
+                if (here() || !wait(20.0)) return
+                sendMixes(mixIds(), !isPlaying && !wantsPlay)
+                if (mixPair != pair) return
+                if (Mixes.queues) { here(); return }
+            }
+        }
         repeat(60) {
             val (j, again) = Mixes.ask(b.id, c.id)
             if (mixPair != pair) return
@@ -1282,7 +1349,7 @@ object PlayerModel {
         while (now < 5 || !isPlaying) if (!wait(1.0)) return null
         var join: MixJoin? = null
         while (join == null) {
-            val (j, again) = Mixes.ask(a.id, b.id)
+            val (j, again) = plan(a, b)
             if (mixPair != pair) return null
             if (j == null && (again == 0.0 || duration - now <= 30 || !wait(minOf(20.0, again)))) return null
             join = j
