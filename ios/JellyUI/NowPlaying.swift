@@ -384,10 +384,10 @@ struct NowPlaying: View {
         return (p.small.offsetBy(dx: 0, dy: -up), p.large.offsetBy(dx: 0, dy: -up))
     }
     /// how far the page rides up with the list. What stands above the controls keeps its place while they spring past the small queue, and
-    /// is pushed along only once they reach it: under the header with lyrics, under the name without
+    /// is pushed along only once they reach the header. Without lyrics the cover and the name go with the controls, spring and all.
     private var ride: Ride {
         let H = UIScreen.main.bounds.height
-        return Ride(L: qg.lifted(qp), high: high, g: qg, room: showsLyrics ? max(0, H - Insets.top - 76 - 222 - Insets.bottom - qg.lift) : max(0, stood.large.minY - Insets.top - 64))
+        return Ride(L: qg.lifted(qp), high: high, g: qg, room: showsLyrics ? max(0, H - Insets.top - 76 - 222 - Insets.bottom - qg.lift) : nil)
     }
     /// the same, before they ride up with the list on its way to the full queue
     private var stood: (small: CGRect, large: CGRect) {
@@ -929,19 +929,21 @@ struct NowPlaying: View {
     /// the queue follows the finger to this level. (Pulled up from no queue, the page above stops at the small queue's height)
     private func pullQ(_ l: CGFloat) {
         calm = .interactiveSpring(response: 0.13, dampingFraction: 0.9)
-        withAnimation(.interactiveSpring(response: 0.13, dampingFraction: 0.9)) { qp = l; low = min(1, max(0, l)); high = qBase == 0 ? 0 : max(0, l - 1) }
+        withAnimation(.interactiveSpring(response: 0.13, dampingFraction: 0.9)) { qp = l; low = min(1, max(0, l)); high = qBase == 0 && showsLyrics ? 0 : max(0, l - 1) }
     }
 
     /// the web's --qease: .27 s, cubic-bezier(.5, 0, .2, 1)
     private func setQ(_ level: CGFloat, elastic: Bool = false) {
         zoneDrag = false
         if level < 1.5 && level > 0.5 { qFromButton = false } // the small queue: from here the full one returns to it
-        calm = .spring(response: 0.3, dampingFraction: level == 1 ? 1 : 0.92) // (the lyrics and what is above them: there without the bounce)
         // a short spring: snappy, and it carries on smoothly from wherever the finger let go. A quick flick up into the
         // small queue overshoots a little and springs back into place, and so does the small queue reached from above (the full one
         // lowered, or let go on the way up to it).
         Away.shared.queue = (level, qFromButton)
-        withAnimation(elastic || (level == 1 && qp > 1.03) ? .spring(response: 0.42, dampingFraction: 0.6) : .spring(response: 0.3, dampingFraction: 0.92)) { qp = level; low = min(1, level); high = max(0, level - 1) }
+        let spring = elastic || (level == 1 && qp > 1.03) ? Animation.spring(response: 0.42, dampingFraction: 0.6) : .spring(response: 0.3, dampingFraction: 0.92)
+        // (the lyrics and what is above them: there without the bounce. No lyrics: the cover and the name bounce with the rest)
+        calm = showsLyrics && level == 1 ? .spring(response: 0.3, dampingFraction: 1) : spring
+        withAnimation(spring) { qp = level; low = min(1, level); high = max(0, level - 1) }
         qBase = level
     }
 
@@ -1250,8 +1252,9 @@ struct EdgeFades: View {
 /// `room`: how far the controls can go past the small queue before they reach what stands above.
 private struct Ride {
     var L: CGFloat, high: CGFloat
-    let g: QGeo, room: CGFloat
-    var up: CGFloat { max(0, g.range * min(1, high), L - g.lift - room) }
+    /// nil: one piece with the controls (then `high` springs as they do, also a little below 0)
+    let g: QGeo, room: CGFloat?
+    var up: CGFloat { room.map { max(0, g.range * min(1, high), L - g.lift - $0) } ?? g.range * min(1, high) }
     var data: AnimatablePair<CGFloat, CGFloat> { get { .init(L, high) } set { L = newValue.first; high = newValue.second } }
 }
 /// Past the small queue it rides up with the list. (`fades`: gone before the full queue is there, but not for a pull that springs back)
