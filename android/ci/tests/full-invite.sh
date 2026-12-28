@@ -3,6 +3,7 @@
 . "$(dirname "$0")/../lib.sh"
 . "$(dirname "$0")/../player.sh"
 . "$(dirname "$0")/../full.sh"
+. "$(dirname "$0")/../screen.sh"
 guest() { curl -fsS -X POST -d "$1" "$SERVER/__guest" >/dev/null; }
 fresh
 server_set '{"invite":true}'
@@ -36,7 +37,7 @@ guest '{"name":"Alex","song":6,"free":true}'; for _ in $(seq 50); do [ "$(said r
 [ "$(said r4)" -ge 1 ] || fail "a song whose answer was lost was not confirmed later"
 # a song from outside the library, which can't be looked up there yet: it is queued all the same, plays, and is filed
 server_set '{"unlisted":true}'
-guest '{"name":"Alex","online":"Harbour Lights","free":true}'; sleep 4
+guest '{"name":"Alex","online":"Harbour Lights","free":true}'; for _ in $(seq 25); do [ "$(said r5)" -lt 1 ] || break; sleep 1; done
 [ "$(said r5)" -ge 1 ] || fail "an online song was not queued"
 key MEDIA_NEXT; sleep 2; key MEDIA_NEXT; sleep 2; key MEDIA_NEXT
 wait_request "/YtSearch/Ensure/"; sleep 3; shot online
@@ -54,4 +55,18 @@ guest '{"name":"Alex","song":8,"free":true}'; guest '{"name":"Alex","song":8,"fr
 told() { curl -fsS -G --data-urlencode "path=/Invite/Queue" "$SERVER/__log" | python3 -c 'import json, sys; print(" ".join(s.get("rid", "-") for s in [e["body"]["next"] for e in json.load(sys.stdin) if "next" in e["body"]][-1]))'; }
 for _ in $(seq 12); do [ "$(told)" != "r7 r8 r6" ] || break; sleep 1; done; shot places
 [ "$(told)" = "r7 r8 r6" ] || fail "next and last: the queue is $(told)"
+# a song of the queue played at once, then one from outside it; the rest of the queue stays. Guests are told how far it is
+curl -fsS -G --data-urlencode "path=/Invite/Queue" "$SERVER/__log" | python3 -c 'import json, sys; b = json.load(sys.stdin)[-1]["body"]; sys.exit(not (b["jump"] and b["duration"] > 0 and b["position"] >= 0))' || fail "guests are not told how far the song is"
+guest '{"name":"Alex","do":"jump","key":"g r8"}'
+for _ in $(seq 12); do [ "$(told)" != "r6" ] || break; sleep 1; done
+[ "$(told)" = "r6" ] || fail "a guest's jump: the queue is $(told)"
+# a guest's own permissions
+tap $SHARE; sleep 2; tap_text "Invite to queue"; sleep 3; tap_like "Let Alex in"; sleep 3; reach "Alex's permissions"; tap_like "Alex's permissions"; sleep 2; reach "Can skip and pause"; shot theirs-own
+tap_text "Can skip and pause"; sleep 2; tap_text "By vote"; sleep 3; shot allowed
+curl -fsS -G --data-urlencode "path=/Invite/Guests" "$SERVER/__log" | python3 -c 'import json, sys; sys.exit([e["body"] for e in json.load(sys.stdin) if e["method"] == "PATCH"] != [{"playback": "vote"}])' || fail "a guest's own permission was not sent"
+key BACK; sleep 2
+guest '{"name":"Alex","song":3,"free":true,"place":"now"}'
+for _ in $(seq 12); do adb shell dumpsys media_session | grep -q "description=Two Voices" && break; sleep 1; done; shot at-once
+adb shell dumpsys media_session | grep -q "description=Two Voices" || fail "a song asked for at once does not play"
+[ "$(told)" = "r6" ] || fail "a song played at once changed the queue: $(told)"
 assert_no_crash

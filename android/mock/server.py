@@ -6,7 +6,7 @@
 Sign in as demo / demo (administrator) or guest / guest (not one). For tests:
     GET  /__log?path=TEXT&since=N   requests received (POST /__log/clear empties it)
     POST /__set {"name": value}     see SWITCHES; {"reset": true} puts everything back
-    POST /__guest {"name": "Sam"}   a guest asks to come in; {"name": "Sam", "song": 7} asks for a song ("external": true: not in the library; "place": "next" or "last")
+    POST /__guest {"name": "Sam"}   a guest asks to come in; {"name": "Sam", "song": 7} asks for a song ("external": true: not in the library; "place": "next", "last" or "now"; "do": "next" … or "jump" with "key")
     POST /__push {...}              sends that message to every open /Monarth/Live connection
 """
 import argparse
@@ -1337,11 +1337,11 @@ def guest(o):
         raise Bad(409)
     g = next((g for g in l["guests"] if g["name"] == o["name"]), None)
     if not g:
-        g = {"id": "g%d" % (len(l["guests"]) + 1), "name": o["name"], "state": "waiting" if l["askGuests"] else "in", "added": 0, "account": bool(o.get("account"))}
+        g = {"id": "g%d" % (len(l["guests"]) + 1), "name": o["name"], "state": "waiting" if l["askGuests"] else "in", "added": 0, "account": bool(o.get("account")), "approval": None, "playback": None}
         l["guests"].append(g)
     if o.get("do"):
         l["said"]["cid"] = l["said"].get("cid", 0) + 1
-        l["commands"].append({"cid": "c%d" % l["said"]["cid"], "do": o["do"], "by": o["name"], "at": time.time()})
+        l["commands"].append({"cid": "c%d" % l["said"]["cid"], "do": o["do"], "by": o["name"], "at": time.time(), **{k: o[k] for k in ("key", "index") if k in o}})
     if o.get("song") or o.get("online"):
         it = S.found_online(o["online"], 0) if o.get("online") else S.lib.items[mk(KIND["song"], int(o["song"]))]
         rid, ext = "r%d" % (len(l["ids"]) + 1), bool(o.get("external") or o.get("online"))
@@ -1350,7 +1350,7 @@ def guest(o):
         if o.get("free") or l["approval"] == "none" or l["approval"] == "external" and not ext:
             r.update(itemId=it["Id"], state="accepted")
         l["requests"].append(r)
-    S.push({"type": "invite"})
+    S.push({"type": "invite", **({"command": l["commands"][-1]} if o.get("do") else {})})
     return l
 
 
@@ -1379,13 +1379,15 @@ def _(h):
     told(h, l)
 
 
-@on("/Monarth/Invite/Guests/{}", "POST DELETE")
+@on("/Monarth/Invite/Guests/{}", "POST PATCH DELETE")
 def _(h, gid):
     l = invited(h)
     g = l and next((g for g in l["guests"] if g["id"] == gid), None)
     if not g:
         raise Bad(404)
-    if h.command == "POST" and (h.json({}) or {}).get("accept"):
+    if h.command == "PATCH":
+        g.update({k: None if v == "default" else v for k, v in (h.json({}) or {}).items() if k in ("approval", "playback")})
+    elif h.command == "POST" and (h.json({}) or {}).get("accept"):
         g["state"] = "in"
     else:
         l["guests"].remove(g)

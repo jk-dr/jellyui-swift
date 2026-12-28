@@ -429,7 +429,7 @@ object LiveSocket {
         retry = App.main { delay(wait * 1000); if (task == null) connect() }
     }
 
-    @Serializable private data class Msg(val type: String? = null, val id: String? = null, val messageType: String? = null, val hasLyrics: Boolean? = null)
+    @Serializable private data class Msg(val type: String? = null, val id: String? = null, val messageType: String? = null, val hasLyrics: Boolean? = null, val command: Invite.Command? = null)
     private fun handle(text: String) {
         val m = runCatching { decode<Msg>(text.toByteArray()) }.getOrNull() ?: return
         // Jellyfin answers a WebSocket on any path with its own socket (it starts with ForceKeepAlive): this server has no Monarth
@@ -437,7 +437,7 @@ object LiveSocket {
         if (m.messageType != null && !connected) { DebugLog.log("live", "the server's own socket, not monarth's: off"); close(); off = true; return }
         if (m.type == "hello") { connected = true; backoff = 2; DebugLog.log("live", "connected"); DebugLog.flush(); PlayerModel.recheckNoLyrics(); return }
         DebugLog.log("live", "${m.type ?: "?"} ${m.id ?: ""}") // Monarth's own: from here the polling is only a fallback
-        if (connected && m.type == "invite") { Invite.nudge(); return }
+        if (connected && m.type == "invite") { m.command?.let { Invite.obey(it) }; Invite.nudge(); return } // (a guest's press is done straight from here)
         val id = Scores.norm(m.id ?: return)
         if (!connected) return
         when (m.type) {
