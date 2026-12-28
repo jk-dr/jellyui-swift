@@ -108,6 +108,8 @@ struct Item: Codable, Identifiable, Hashable {
     var cover: String?
     /// the app's own, in the queue only: which guest's request it came from (see Invite.tag)
     var guest: String?
+    /// the app's own, in the queue only: its key while listening together (see Together)
+    var tk: String?
     var name: String?
     var type: String?
     var mediaType: String?
@@ -267,7 +269,7 @@ enum Api {
         }
         guard (200..<300).contains(code) else {
             // Monarth's own admin endpoints say what was wrong
-            let why = path.hasPrefix("/JellyUI/Admin/") || path.hasPrefix("/Monarth/Invite") ? ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["error"] as? String : nil
+            let why = path.hasPrefix("/JellyUI/Admin/") || path.hasPrefix("/Monarth/Invite") || path.hasPrefix("/Monarth/Together") ? ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["error"] as? String : nil
             throw ApiError(status: code, message: why ?? "Server error (\(code))")
         }
         return data

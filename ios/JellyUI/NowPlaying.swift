@@ -1147,13 +1147,14 @@ struct NowPlaying: View {
 
     /// a turntable: filled while songs are mixed into one another (the Crossfade setting)
     private var djButton: some View {
-        let ink = look.ink, on = settings.crossfade
+        let ink = look.ink, along = Together.shared.on, on = settings.crossfade && !along
         return Button {
             // (a mix that is heard plays on: it can be switched once it is over)
-            if pm.inMix { UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.6); return }
+            // (while several devices listen together, songs aren't mixed)
+            if pm.inMix || along { UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.6); return }
             press { settings.crossfade.toggle() }
         } label: {
-            DeckIcon(on: on, mixing: pm.mixing, spins: pm.isPlaying, color: ink.color()).frame(width: 46, height: 46)
+            DeckIcon(on: on, mixing: pm.mixing, spins: pm.isPlaying, color: ink.color(along ? 0.35 : 1)).frame(width: 46, height: 46)
         }.buttonStyle(PressStyle()).accessibilityLabel("Mixing").accessibilityValue(on ? "On" : "Off")
     }
 
@@ -1284,7 +1285,13 @@ private struct ShareButton: View {
     var body: some View {
         Menu {
             Button { RoutePicker.open(picker) } label: { Label("AirPlay", systemImage: "airplayaudio") }
-            if Invite.shared.can { Button { Invite.shared.show() } label: { Label(Invite.shared.live == nil ? "Create Invitation" : waiting == 0 ? "Invitation" : "Invitation (\(waiting) waiting)", systemImage: "person.2") } }
+            if Together.shared.guest {
+                Button(role: .destructive) { Together.shared.leave() } label: { Label("Leave \(Together.shared.room?.name ?? "Invitation")", systemImage: "rectangle.portrait.and.arrow.right") }
+            } else if Invite.shared.can {
+                if Together.shared.on { Button { Together.shared.leave() } label: { Label("Stop Listening Together", systemImage: "person.2.slash") } }
+                else if Invite.shared.live == nil { Button { Together.shared.open = true } label: { Label("Join Invitation", systemImage: "person.badge.key") } }
+            }
+            if Invite.shared.can, !Together.shared.guest { Button { Invite.shared.show() } label: { Label(Invite.shared.live == nil ? "Create Invitation" : waiting == 0 ? "Invitation" : "Invitation (\(waiting) waiting)", systemImage: "person.2") } }
         } label: {
             SVGPath(d: SHARE_D).stroke(away ? Color.pink : ink.color(), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
                 .frame(width: 24, height: 24)

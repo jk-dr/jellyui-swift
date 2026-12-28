@@ -11,7 +11,7 @@ import SwiftUI
 final class PlayerModel {
     static let shared = PlayerModel()
 
-    var queue: [Item] = [] { didSet { needPrep(); queueRev &+= 1; saveSoon() } }
+    var queue: [Item] = [] { didSet { needPrep(); queueRev &+= 1; saveSoon(); Together.shared.changed() } }
     var index = 0
     var isPlaying = false {
         didSet {
@@ -292,6 +292,7 @@ final class PlayerModel {
 
     func play(_ songs: [Item], at start: Int = 0, more: QueueMore? = nil, shuffle: Bool = false) {
         guard !songs.isEmpty else { return }
+        if Together.shared.on { Together.shared.replace(songs, at: max(0, min(start, songs.count - 1)), more: more); return }
         report("Stopped")
         resetQueueState()
         smoothChange = false
@@ -368,10 +369,13 @@ final class PlayerModel {
         queue = head + Array(queue[(index + 1)...]).shuffled()
     }
 
-    func cycleRepeat() { repeatMode = repeatMode == "off" ? "all" : (repeatMode == "all" ? "one" : "off") }
+    func cycleRepeat() {
+        if Together.shared.press("repeat", ["repeat": repeatMode == "off" ? "all" : repeatMode == "all" ? "one" : "none"]) { return }
+        repeatMode = repeatMode == "off" ? "all" : (repeatMode == "all" ? "one" : "off")
+    }
 
     private func topUp() {
-        guard let more = self.more, !fetchingMore else { return }
+        guard let more = self.more, !fetchingMore, Together.shared.fills else { return }
         fetchingMore = true
         let gen = queueGeneration
         Task {
@@ -395,6 +399,7 @@ final class PlayerModel {
 
     func jump(to i: Int, auto: Bool = false) {
         guard queue.indices.contains(i), Net.playable(queue[i]) else { return }
+        if !auto, Together.shared.jump(to: i) { return }
         smoothChange = auto
         report("Stopped")
         index = i
@@ -403,6 +408,7 @@ final class PlayerModel {
 
     /// Plays a song now, put in right after the playing one; the songs queued behind it stay (the web's playNow: a song from search).
     func playNow(_ it: Item) {
+        if Together.shared.guest { Together.shared.add(it, Together.shared.may ? "now" : "last"); return }
         if queue.isEmpty || current == nil { play([it]); return }
         queue.insert(it, at: index + 1)
         jump(to: index + 1)
@@ -412,10 +418,12 @@ final class PlayerModel {
     func enqueueLast(_ s: Item) { addToQueue([s]) }
 
     func addToQueue(_ songs: [Item]) {
+        if Together.shared.guest { for s in songs { Together.shared.add(s, "last") }; return }
         if queue.isEmpty { play(songs) } else { queue.append(contentsOf: songs); if awaiting { nextSong() } }
     }
 
     func playNext(_ song: Item) {
+        if Together.shared.guest { Together.shared.add(song, "next"); return }
         if queue.isEmpty { play([song]); return }
         queue.insert(song, at: nextSpot)
         if awaiting { nextSong() }
@@ -480,6 +488,7 @@ final class PlayerModel {
     }
 
     func nextSong(auto: Bool = false) {
+        if !auto, Together.shared.press("next") { return }
         // (the finished item has left the queue player: the song is loaded again)
         if auto && repeatMode == "one" { load(); return }
         // the next song that can play (offline, songs not saved on the phone are skipped)
@@ -487,12 +496,14 @@ final class PlayerModel {
         // at the end of an endless queue: wait for the songs on their way (topUp carries on from here)
         if fetchingMore { pendingEnd = auto; return }
         if repeatMode == "all", let j = playableIndex(from: 0, step: 1) { jump(to: j, auto: auto) }
+        else if Together.shared.on { seeks += 1 } // (the server says what comes after the last song)
         else if Invite.shared.hosting { waitForSongs() }
         else if auto { report("Stopped"); load(autoplay: false); atEnd = true; seeks += 1 } // back at its start, stopped, though the bar stays at the end (not started and paused: that was heard, and told the server it was playing)
         else { stop() }
     }
 
     func previous() {
+        if Together.shared.press("previous") { return }
         if !atEnd, now <= 3, index > 0, let j = playableIndex(from: index - 1, step: -1) { jump(to: j); return }
         // back to the start of this song, playing (also from a pause)
         seek(to: 0)
@@ -500,6 +511,7 @@ final class PlayerModel {
     }
 
     func toggle() {
+        if Together.shared.toggle() { return }
         // a song still being fetched, or waiting out a dropped connection, shows Pause though the player itself is stopped:
         // the tap pauses it (it used to do nothing)
         let on = warming || holding || stalled || pendingStart != nil ? wantsPlay : player.timeControlStatus != .paused
@@ -524,6 +536,7 @@ final class PlayerModel {
     }
 
     func play() {
+        if Together.shared.goOn() { return }
         checkSoon()
         if waits { doneWaiting() }
         if atEnd { atEnd = false; seeks += 1 }
@@ -539,6 +552,7 @@ final class PlayerModel {
     }
 
     func pause() {
+        Together.shared.stopHere() // (a film, headphones coming out: the others play on)
         checkSoon()
         wantsPlay = false
         if warming { loading = false }
@@ -557,6 +571,10 @@ final class PlayerModel {
     }
 
     func seek(to s: Double) {
+        if Together.shared.press("seek", ["position": Int(max(0, s) * 1000)]) {
+            if Together.shared.holding { seekToken += 1; seekTarget = max(0, s); position = max(0, s); seekStarts += 1; seeks += 1 }
+            return
+        }
         atEnd = false
         sampleHeard()
         heardT = -1 // the next sample starts counting again from wherever the seek lands
@@ -665,6 +683,7 @@ final class PlayerModel {
     }
 
     func stop() {
+        if Together.shared.on { Together.shared.leave() }
         report("Stopped")
         hush?.stop(); hush = nil; waits = false; atEnd = false
         resetQueueState()
@@ -1051,7 +1070,37 @@ final class PlayerModel {
         seekTarget = nil; loading = false; seeks += 1
         return true
     }
+    #if DEBUG
+    var speed: Float { player.rate }
+    #endif
     func cancelStart() { startToken += 1 }
+    var canStart: Bool { !warming && currentAV?.status == .readyToPlay && player.currentItem === currentAV }
+    /// The queue as the server has it. `i`: where the song that plays is in it now.
+    func follow(_ q: [Item], at i: Int?) {
+        if q.isEmpty { queueGeneration += 1; report("Stopped"); player.pause(); player.removeAllItems(); currentAV = nil; prepared = nil }
+        fetchingMore = false; pendingEnd = nil; atEnd = false
+        queue = q
+        index = i ?? min(index, max(0, q.count - 1))
+        if more != nil, q.count - index <= 5 { topUp() }
+    }
+    /// Another song, made ready at a place but not started.
+    func go(to i: Int, at s: Double) {
+        guard queue.indices.contains(i) else { return }
+        smoothChange = false
+        report("Stopped")
+        index = i
+        if queue[i].id != "none", Net.playable(queue[i]) { load(autoplay: false, at: max(0, s)); return }
+        // (a song this account may not hear, or offline: silent until the next one)
+        endRide(); player.pause(); player.removeAllItems(); currentAV = nil; prepared = nil; pruneTees()
+        duration = queue[i].seconds; position = s; isPlaying = false; loading = false
+        setNowPlaying(queue[i])
+    }
+    /// Still, at a place.
+    func rest(at s: Double) {
+        if player.rate != 0 || wantsPlay { startToken += 1; pause() }
+        if canStart, seekTarget == nil, abs(now - s) > 0.05 { position = s; land(at: s); seeks += 1 }
+    }
+    func followRepeat(_ r: String) { let m = r == "none" ? "off" : r; if repeatMode != m { repeatMode = m } }
     /// a little faster or slower for a moment, too little to be heard
     func nudge(_ rate: Float) { if player.timeControlStatus == .playing, player.rate != rate { player.rate = rate } }
 
@@ -1087,7 +1136,7 @@ final class PlayerModel {
     private func mixSoon() {
         if let r = riding, !r.shown { return } // one is under way: it plays on
         var pair: String?
-        if Settings.shared.crossfade, Mixes.supported, repeatMode != "one", let a = current, let b = next, a.id != b.id, !isOnline(a), !isOnline(b), currentAV != nil, !Self.albumOrder(a, b) { pair = a.id + "|" + b.id }
+        if Settings.shared.crossfade, !Together.shared.on, Mixes.supported, repeatMode != "one", let a = current, let b = next, a.id != b.id, !isOnline(a), !isOnline(b), currentAV != nil, !Self.albumOrder(a, b) { pair = a.id + "|" + b.id }
         if pair == nil, mixMark != nil { mixMark = nil }
         if pair == mixPair { return }
         let mark = mixMark
@@ -1687,7 +1736,7 @@ final class PlayerModel {
         let by = Dictionary(fresh.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var q = queue, changed = false
         // a Discover song keeps the cover it was chosen by (the filed copy's picture can be the video's still)
-        func keep(_ f: Item, _ old: Item) -> Item { var f = f; if f.cover == nil, !newPicture { f.cover = old.cover }; f.guest = old.guest; return f }
+        func keep(_ f: Item, _ old: Item) -> Item { var f = f; if f.cover == nil, !newPicture { f.cover = old.cover }; f.guest = old.guest; f.tk = old.tk; return f }
         for i in q.indices { if let f = by[q[i].id].map({ keep($0, q[i]) }), f != q[i] { q[i] = f; changed = true } }
         if changed { queue = q }
         if let c = current, let f = by[c.id] { setNowPlaying(keep(f, c)) }
@@ -1889,10 +1938,10 @@ final class PlayerModel {
         c.previousTrackCommand.isEnabled = true
         c.changePlaybackPositionCommand.isEnabled = true
         c.playCommand.addTarget(handler: remote { m, _ in
-            if let v = m.video { v.play() } else { m.play() }
+            if let v = m.video { v.play() } else if !Together.shared.on || !m.isPlaying && !Together.shared.toggle() { m.play() }
         })
         c.pauseCommand.addTarget(handler: remote { m, _ in
-            if let v = m.video { v.pause() } else { m.pause() }
+            if let v = m.video { v.pause() } else if !Together.shared.on || m.isPlaying && !Together.shared.toggle() { m.pause() }
         })
         c.togglePlayPauseCommand.addTarget(handler: remote { m, _ in
             if let v = m.video {
@@ -1936,6 +1985,7 @@ final class PlayerModel {
             resumeAfterInterruption = wantsPlay
             audioOn = false // the system took it
             interrupted = true
+            Together.shared.stopHere()
             mixPause()
             player.pause()
         case .ended:

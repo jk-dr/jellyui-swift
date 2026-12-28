@@ -175,6 +175,17 @@ enum Tour {
                     let t0 = 0.0; _ = t0
                     DebugLog.log("lock", "at \(PlayerModel.shared.exact ?? -1) host \(ServerClock.host())")
                 }
+                case "join": Together.shared.open = true
+                case "code": Together.shared.find(["code": "8HFVCG"])
+                case "yes": Together.shared.join()
+                case "leave": Together.shared.leave()
+                case "watch": Task { // how far this device is from where the server's time says it should be, several times a second
+                    while !Task.isCancelled {
+                        try? await Task.sleep(for: .milliseconds(400))
+                        let t = Together.shared
+                        DebugLog.log("watch", t.said)
+                    }
+                }
                 case "strict": Invite.shared.change(["approval": "all"]); Invite.shared.change(["askGuests": false])
                 case "noinvite": Invite.shared.open = false
                 case "noeq": SongEq.shared.song = nil
