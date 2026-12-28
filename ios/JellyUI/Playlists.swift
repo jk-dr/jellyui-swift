@@ -24,28 +24,39 @@ extension Notification.Name {
     static let playlistChanged = Notification.Name("playlistChanged")
 }
 
-/// A few words at the bottom of the screen for a moment ("Added to Gym").
+/// Something that was just done, for a moment at the top, where a guest's request shows too: a picture of it, and a word only where the picture
+/// doesn't say it (`text` is what a screen reader says).
 @MainActor @Observable final class Toast {
     static let shared = Toast()
-    private(set) var text: String?
+    struct Note: Equatable { var icon: String; var word: String?; var n: Int }
+    private(set) var note: Note?
     @ObservationIgnored private var n = 0
-    func say(_ t: String) {
+    func say(_ text: String, _ icon: String, _ word: String? = nil) {
         n += 1; let mine = n
-        withAnimation(.easeOut(duration: 0.2)) { text = t }
-        UIAccessibility.post(notification: .announcement, argument: t)
-        Task { try? await Task.sleep(for: .seconds(2)); if mine == n { withAnimation(.easeIn(duration: 0.25)) { text = nil } } }
+        note = Note(icon: icon, word: word, n: n)
+        UIAccessibility.post(notification: .announcement, argument: text)
+        Task { try? await Task.sleep(for: .seconds(word == nil ? 1.4 : 2.2)); if mine == n { note = nil } }
     }
 }
 
 struct ToastLayer: View {
+    @State private var toast = Toast.shared
     var body: some View {
-        if let t = Toast.shared.text {
-            Text(t).font(.q(14)).foregroundStyle(Color(hex: 0xf2f2f2)).lineLimit(1)
-                .padding(.horizontal, 18).frame(height: 40).background(Color(hex: 0x26262a), in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.1), lineWidth: 0.5)).shadow(color: .black.opacity(0.4), radius: 12, y: 4)
-                .padding(.horizontal, 32).padding(.bottom, 150).frame(maxHeight: .infinity, alignment: .bottom)
-                .allowsHitTesting(false).transition(.opacity.combined(with: .offset(y: 10)))
+        VStack {
+            if let t = toast.note {
+                HStack(spacing: 12) {
+                    Sym(t.icon, 18).foregroundStyle(Color.pink).frame(width: 40, height: 40).background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    if let w = t.word { Text(w).font(.q(16)).foregroundStyle(Color(hex: 0xf2f2f2)).lineLimit(1).padding(.trailing, 10) }
+                }
+                .padding(8).background(Color(hex: 0x232327), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 0.5)).shadow(color: .black.opacity(0.4), radius: 16, y: 6)
+                .padding(.horizontal, 24).accessibilityHidden(true)
+                .id(t.n).transition(.move(edge: .top).combined(with: .opacity))
+            }
+            Spacer(minLength: 0)
         }
+        // (under what waits for an answer)
+        .padding(.top, Invite.shared.note == nil ? 4 : 84).animation(.spring(response: 0.4, dampingFraction: 0.8), value: toast.note).allowsHitTesting(false)
     }
 }
 
@@ -137,7 +148,7 @@ enum Playlists {
         do {
             guard let e = s.playlistItemId else { throw ApiError(status: 0, message: "Open the playlist again and try once more.") }
             try await remove(p.id, entries: [e])
-            changed(p.id); Toast.shared.say("Removed from \(p.title)")
+            changed(p.id); Toast.shared.say("Removed from \(p.title)", "minus", p.title)
             return true
         } catch { Confirm.shared.ask(Notice(title: "Couldn’t remove the song", message: why(error))); return false }
     }
@@ -179,7 +190,7 @@ struct PlaylistMenuItems: View {
         Group {
             Button { with { pm.play($0, at: 0) } } label: { Label("Play", sym: "play.fill") }
             Button { with { pm.shuffle($0) } } label: { Label("Shuffle", sym: "shuffle") }
-            Button { with { pm.addToQueue($0); Toast.shared.say("Added to queue") } } label: { Label("Add to queue", sym: "text.badge.plus") }
+            Button { with { pm.addToQueue($0); Toast.shared.say("Added to queue", "text.badge.plus") } } label: { Label("Add to queue", sym: "text.badge.plus") }
             if Net.shared.online {
                 Menu {
                     Button { with { PlaylistEditor.shared.open(PlaylistTarget(songs: $0)) } } label: { Label("New playlist…", sym: "plus") }
@@ -203,8 +214,8 @@ struct PlaylistMenuItems: View {
         Task { @MainActor in
             do {
                 let s = it.id == "favourites" ? await Api.favouriteSongs() : it.id.hasPrefix("mix-") ? await Plugin.genreMix(it.title, n: 100) : Net.shared.online ? try await Api.playlistSongs(it.id) : KeptPlaylists.songs(it.id)
-                if s.isEmpty { Toast.shared.say("No songs in \(it.title)") } else { use(s) }
-            } catch { Toast.shared.say("Couldn’t load \(it.title)") }
+                if s.isEmpty { Toast.shared.say("No songs in \(it.title)", "music.note", "No songs") } else { use(s) }
+            } catch { Toast.shared.say("Couldn’t load \(it.title)", "exclamationmark.triangle", "Couldn’t load") }
         }
     }
 }
@@ -217,7 +228,7 @@ struct DeletePlaylist: ConfirmRequest {
     func run() async {
         do {
             _ = try await Api.request("/Items/\(it.id)", method: "DELETE")
-            await MainActor.run { KeptPlaylists.drop(it.id); Playlists.changed(it.id, gone: true); NotificationCenter.default.post(name: .songDeleted, object: it.id); Toast.shared.say("Playlist deleted") }
+            await MainActor.run { KeptPlaylists.drop(it.id); Playlists.changed(it.id, gone: true); NotificationCenter.default.post(name: .songDeleted, object: it.id); Toast.shared.say("Playlist deleted", "trash") }
         } catch { await MainActor.run { Confirm.shared.ask(Notice(title: "Couldn’t delete it", message: Playlists.why(error))) } }
     }
 }
@@ -429,7 +440,7 @@ struct PlaylistSheet: View {
             else if old == nil || byItself && rows != was { await PlaylistCover.make(pid, look: look) }
             Mem.clear()
             Playlists.changed(pid)
-            Toast.shared.say(old == nil ? "Playlist created" : "Playlist saved")
+            Toast.shared.say(old == nil ? "Playlist created" : "Playlist saved", "checkmark")
             dismiss()
         } catch {
             if made != nil || old != nil { Playlists.changed(made ?? old!.id) } // part of it may be saved

@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import CoreImage.CIFilterBuiltins
 import UserNotifications
@@ -1119,7 +1120,9 @@ private struct PasswordSheet: View {
         var commands: [Command]?
         var mode: String { approval ?? (askSongs ? "external" : "none") }
     }
-    struct Command: Decodable, Equatable { var cid: String; var `do`: String; var key: String?; var index: Int? }
+    struct Command: Decodable, Equatable { var cid: String; var `do`: String; var key: String?; var index: Int?
+        /// (seek) seconds of the song on the screen
+        var position: Double? }
     private struct Answer: Decodable { var live: Live? }
 
     private(set) var live: Live?
@@ -1146,7 +1149,7 @@ private struct PasswordSheet: View {
     }
     private var putAway: Set<String> = []
     private var newest: String?
-    private var notes: [Note] { (live?.guests.filter { !$0.inside } ?? []).map { Note(guest: $0) } + asks.map { Note(ask: $0) } }
+    private var notes: [Note] { asks.map { Note(ask: $0) } }
     /// the newest of them, and how many more there are
     var note: (Note, more: Int)? {
         let n = notes, new = n.filter { !putAway.contains($0.id) }
@@ -1169,7 +1172,7 @@ private struct PasswordSheet: View {
         c.add(UNNotificationRequest(identifier: "invite", content: x, trigger: nil))
     }
     /// guests and songs that wait for the host
-    var waiting: Int { (live?.guests.filter { !$0.inside }.count ?? 0) + asks.count }
+    var waiting: Int { asks.count }
 
     @ObservationIgnored private var polling: Task<Void, Never>?
     @ObservationIgnored private var told: String?
@@ -1243,11 +1246,18 @@ private struct PasswordSheet: View {
         } catch let e as ApiError { if e.status == 404 { can = false; take(nil) } } catch {}
     }
 
+    @ObservationIgnored private var letIn: Set<String> = []
     private func take(_ l: Live?) {
         let was = live
         var l = l
         if let n = l?.now.flatMap(Self.date) { let a = n.timeIntervalSinceNow; if abs(a - ahead) > 1.5 { ahead = a }; l?.now = nil }
         l?.requests.removeAll { busy.contains($0.rid) && $0.open } // (answered here, and the answer is on its way)
+        // (whoever has the code may come in. An invitation from before, or a server that still holds them back: let in)
+        if let old = l {
+            if old.askGuests { change(["askGuests": false]) }
+            for g in old.guests where !g.inside && letIn.insert(g.id).inserted { guest(g, true) }
+            l?.guests.removeAll { !$0.inside }
+        }
         if l != live { live = l }
         guard let l else {
             polling?.cancel(); polling = nil; told = nil
@@ -1296,6 +1306,7 @@ private struct PasswordSheet: View {
                 case "previous": p.previous()
                 case "play": if !p.isPlaying { p.toggle() }
                 case "pause": if p.isPlaying { p.toggle() }
+                case "seek": if let s = c.position, s.isFinite, p.current != nil { p.seek(to: min(max(0, s), p.duration > 1 ? p.duration - 0.5 : s)) }
                 case "jump":
                     let k = c.key ?? c.index.flatMap { i in sent.flatMap { $0.keys.indices.contains(i) ? $0.keys[i] : nil } }
                     if let s = upcoming().first(where: { $0.key == k }) { p.jump(to: s.at) } else { DebugLog.log("invite", "not in the queue any more") }
@@ -1303,7 +1314,11 @@ private struct PasswordSheet: View {
                 }
             }
         }
-        Task { _ = try? await Api.request("/Monarth/Invite/Commands/\(c.cid)", method: "POST", body: [String: Any](), quiet: true) }
+        Task {
+            _ = try? await Api.request("/Monarth/Invite/Commands/\(c.cid)", method: "POST", body: [String: Any](), quiet: true)
+            // (until it is confirmed the server doesn't listen to where the song is: it is told once more now)
+            if c.do == "seek" { sent?.song = "?" }
+        }
     }
 
     /// What comes next, each with a key of its own: its request, or for the host's songs the item and which of its copies (counted from the end, so
@@ -1326,9 +1341,11 @@ private struct PasswordSheet: View {
     @ObservationIgnored private var counted: (queue: [Item], index: Int, mark: String, out: [(song: Item, key: String, rid: String?, at: Int)])?
 
     /// what the server was last told of the player
-    private struct Told { var keys: [String]; var on: Bool; var song: String; var duration: Double; var position: Double; var when: Date
+    private struct Told { var keys: [String]; var on: Bool; var song: String; var duration: Double; var position: Double; var mix: Double?; var when: Date
         /// where the song would be now if it just went on from there
         var expected: Double { position + (on ? Date().timeIntervalSince(when) : 0) }
+        /// the same for when the mix begins
+        var expectedMix: Double? { mix.map { $0 - (on ? Date().timeIntervalSince(when) : 0) } }
     }
     @ObservationIgnored private var following: Task<Void, Never>?
     @ObservationIgnored private var sent: Told?
@@ -1342,15 +1359,17 @@ private struct PasswordSheet: View {
             var last: Told?, steady = Date()
             while !Task.isCancelled {
                 guard let self, self.hosting else { break }
-                let p = PlayerModel.shared, next = Array(self.upcoming().prefix(50)), song = p.awaiting ? "" : p.current?.id ?? ""
-                let t = Told(keys: next.map(\.key), on: p.isPlaying, song: song, duration: p.duration > 0 ? p.duration : p.current?.seconds ?? 0, position: max(0, p.now), when: Date())
+                let p = PlayerModel.shared, mix = p.mixComing, next = Array(self.upcoming().prefix(50)), song = p.awaiting ? "" : p.current?.id ?? ""
+                let t = Told(keys: next.map(\.key), on: p.isPlaying, song: song, duration: p.duration > 0 ? p.duration : p.current?.seconds ?? 0, position: max(0, p.now), mix: mix?.in, when: Date())
                 /// the same as `o`, but for the time that has gone by since
-                func same(_ o: Told?) -> Bool { o.map { $0.keys == t.keys && $0.on == t.on && $0.song == t.song && abs($0.duration - t.duration) < 1 && (song.isEmpty || abs($0.expected - t.position) < 1.5) } ?? false }
+                func same(_ o: Told?) -> Bool { o.map { $0.keys == t.keys && $0.on == t.on && $0.song == t.song && abs($0.duration - t.duration) < 1 && (song.isEmpty || abs($0.expected - t.position) < 1.5) && ($0.mix == nil) == (t.mix == nil) && abs(($0.expectedMix ?? 0) - (t.mix ?? 0)) < 1.5 } ?? false }
                 if !same(last) { steady = Date() }
                 let quick = self.sent.map { $0.on != t.on || $0.song != t.song } ?? true
                 if Date() > self.rest, await self.now(), quick || Date().timeIntervalSince(steady) >= 1, !same(self.sent) {
-                    var b: [String: Any] = ["playing": t.on, "jump": true]
+                    var b: [String: Any] = ["playing": t.on, "jump": true, "seek": true]
                     if !song.isEmpty, t.duration > 0 { b["position"] = min(max(0, p.now), t.duration); b["duration"] = t.duration }
+                    // (where the bar shimmers and "Mixing" shows here)
+                    if b["position"] != nil, let m = p.mixComing { b["mix"] = ["in": m.in, "length": m.length] }
                     if self.sent?.keys != t.keys {
                         b["next"] = next.map { s in
                             var o = ["title": String(s.song.title.prefix(200)), "artist": String(s.song.artistLine.prefix(200)), "cover": s.song.id, "key": s.key]
@@ -1399,9 +1418,9 @@ private struct PasswordSheet: View {
         default: return e?.status == 429 ? "Too many tries. Wait a moment, then try again." : "That didn't work. Check the connection and try again."
         }
     }
-    func start(hours: Int, rotate: Int, askGuests: Bool, approval: String, playback: String, empty: Bool = false) async {
+    func start(hours: Int, rotate: Int, approval: String, playback: String, empty: Bool = false) async {
         told = nil; sent = nil; rest = .distantPast
-        guard await send("", "POST", ["hours": hours, "rotate": rotate, "askGuests": askGuests, "approval": approval, "askSongs": approval != "none", "playback": playback]) else { return }
+        guard await send("", "POST", ["hours": hours, "rotate": rotate, "askGuests": false, "approval": approval, "askSongs": approval != "none", "playback": playback]) else { return }
         if empty { PlayerModel.shared.emptyForGuests() }
         _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) // (for when the phone is in a pocket)
     }
@@ -1517,10 +1536,33 @@ final class Together {
     }
     func typing() { joinTask?.cancel(); if stage != .typing { stage = .typing }; failed = nil }
 
-    /// Joins: at once, once the host has let this device in, or once the host's app has begun.
+    /// who has an invitation running on this server, to choose from
+    struct Host: Decodable, Equatable, Identifiable { var id: String; var name: String; var own: Bool? }
+    private(set) var hosts: [Host] = []
+    func findHosts() async {
+        struct Got: Decodable { var hosts: [Host] }
+        guard let d = try? await Api.request("/Monarth/Together/Active", quiet: true, live: true, keep: false), let g = try? JSONDecoder().decode(Got.self, from: d) else { return }
+        if g.hosts != hosts { hosts = g.hosts }
+    }
+    /// The code in a scanned picture of an invitation. Only that: the address in it is never opened, the person's own server is asked.
+    static func code(in text: String) -> String? {
+        text.firstMatch(of: /[?&#]c=([A-Za-z0-9]{6})(?![A-Za-z0-9])/).map { String($0.1).uppercased() }
+    }
+    /// Scanned, or typed for the chosen host: straight in.
+    func join(code c: String, host: String? = nil) {
+        code = ["code": c]
+        if let host { code["host"] = host }
+        stage = .looking; failed = nil
+        enter(hosts.first { $0.id == host }?.name ?? "")
+    }
+    /// (a link: whose it is was shown first)
     func join() {
         guard case .found(let name, _) = stage else { return }
         stage = .waiting(name); failed = nil
+        enter(name)
+    }
+    /// At once, or once the host's app has begun.
+    private func enter(_ name: String) {
         joinTask?.cancel()
         joinTask = Task {
             var with = code
@@ -1530,7 +1572,12 @@ final class Together {
                     if let s = a.secret { with = ["secret": s] }
                     guard !Task.isCancelled else { return }
                     if let r = a.room, r.in { enter(r); stage = .typing; open = false; PlayerModel.shared.showFull = true; return }
-                } catch { if !Task.isCancelled { stage = .typing; failed = Self.why(error) }; return }
+                    let who = a.name ?? name
+                    if stage != .waiting(who) { stage = .waiting(who) }
+                } catch {
+                    if !Task.isCancelled { stage = .typing; failed = with["host"] != nil && (error as? ApiError)?.message == "no_code" ? "Wrong code or wrong host." : Self.why(error) }
+                    return
+                }
                 try? await Task.sleep(for: .seconds(2))
             }
         }
@@ -1637,7 +1684,7 @@ final class Together {
         guard let m = try? JSONDecoder().decode(Told.self, from: Data(text.utf8)) else { return }
         if m.want == true { if Invite.shared.hosting { Task { await begin() } }; return }
         guard on, m.room == room?.id else { return }
-        if m.ended == true || m.left != nil && m.left == room?.devices?.first(where: { $0.you == true })?.id { let g = guest, n = room?.name; left(); if g { Toast.shared.say(m.ended == true ? "\(n ?? "The host") stopped listening together" : "You're out of the invitation") }; return }
+        if m.ended == true || m.left != nil && m.left == room?.devices?.first(where: { $0.you == true })?.id { let g = guest, n = room?.name; left(); if g { m.ended == true ? Toast.shared.say("\(n ?? "The host") stopped listening together", "person.2", "\(n ?? "The host") stopped") : Toast.shared.say("You're out of the invitation", "person.2", "Removed") }; return }
         if let v = m.rev, v < room?.rev ?? 0 { return }
         if let v = m.rev { room?.rev = v }
         if let q = m.queueRev, q != room?.queueRev { Task { await look() } } // (its queue first: the song may not be in this one)
@@ -1774,14 +1821,17 @@ final class Together {
         Task {
             do {
                 let a = try await send("/Add", "POST", ["itemId": s.id, "place": place, "once": Self.key()])
-                Toast.shared.say(a.state == "waiting" ? "\(room?.name ?? "The host") has to approve it" : "Added to queue")
-            } catch { Toast.shared.say("That song couldn't be added") }
+                a.state == "waiting" ? Toast.shared.say("\(room?.name ?? "The host") has to approve it", "clock", "Waiting for \(room?.name ?? "the host")") : Toast.shared.say("Added to queue", "text.badge.plus")
+            } catch { Toast.shared.say("That song couldn't be added", "exclamationmark.triangle", "Couldn’t add") }
         }
     }
 
     // MARK: what is pressed
 
-    private func no() { Toast.shared.say("Only \(room?.name ?? "the host") can do that") }
+    /// (the buttons are dimmed; a song or a line that was tapped is not)
+    private func no() { UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.6); Toast.shared.say("Only \(room?.name ?? "the host") can do that", "lock") }
+    /// a guest who may not touch the playback
+    var locked: Bool { on && room?.may == "none" }
     @ObservationIgnored private var doing: Task<Void, Never>?
     /// a place was chosen here and the server hasn't said when: not put back meanwhile
     @ObservationIgnored private var hold = 0.0
@@ -1815,7 +1865,7 @@ final class Together {
             if let k = line.map({ place($0).key }) ?? PlayerModel.shared.current?.tk { b["from"] = k }
             do {
                 let a = try await send("/Do", "POST", b)
-                if let r = a.room { take(r) } else if a.state == "voted" { Toast.shared.say("Voted") }
+                if let r = a.room { take(r) } else if a.state == "voted" { Toast.shared.say("Voted", "checkmark") }
             } catch {
                 let e = error as? ApiError
                 if e?.status == 403 { no() } else if e?.status != 409 { DebugLog.log("together", "\(what): \(e?.status ?? 0)") }
@@ -1996,7 +2046,6 @@ struct InviteSheet: View {
     @State private var inv = Invite.shared
     @State private var hours = 4
     @State private var rotate = 20.0
-    @State private var askGuests = true
     @State private var approval = "none"
     @State private var playback = "none"
     private static let approvals = [Option(value: "none", label: "None"), .init(value: "external", label: "Not in library"), .init(value: "all", label: "All")]
@@ -2058,12 +2107,11 @@ struct InviteSheet: View {
             StepperRow(label: "New code every", value: $rotate, min: 5, max: 30, step: 5) { "\(Int($0)) min" }
         }
         SGroup {
-            ToggleRow(label: "Approve guests", value: $askGuests)
             SelectRow(label: "Approve songs", options: Self.approvals, value: $approval)
             SelectRow(label: "Skip and pause", options: Self.playbacks, value: $playback)
             ToggleRow(label: "Start with an empty queue", value: $empty)
         }
-        big("Start inviting", Color.pink) { busy = true; await inv.start(hours: hours, rotate: Int(rotate), askGuests: askGuests, approval: approval, playback: playback, empty: empty); busy = false }.opacity(busy ? 0.5 : 1).disabled(busy)
+        big("Start inviting", Color.pink) { busy = true; await inv.start(hours: hours, rotate: Int(rotate), approval: approval, playback: playback, empty: empty); busy = false }.opacity(busy ? 0.5 : 1).disabled(busy)
     }
 
     @ViewBuilder private func going(_ l: Invite.Live) -> some View {
@@ -2087,8 +2135,7 @@ struct InviteSheet: View {
         }
         .frame(maxWidth: .infinity).padding(.bottom, 28)
         if l.here != true { Text("Made on another device: songs go to the queue there. You can still answer here.").font(.q(14)).foregroundStyle(Color.dimText).padding(.horizontal, 16).padding(.bottom, 20) }
-        let asks = inv.asks, at = l.guests.filter { !$0.inside }, inside = l.guests.filter(\.inside)
-        if !at.isEmpty { head("Wants to join"); SGroup { ForEach(at) { g in person(g) } } }
+        let asks = inv.asks, inside = l.guests.filter(\.inside)
         if !asks.isEmpty {
             head("Requests")
             SGroup {
@@ -2118,7 +2165,6 @@ struct InviteSheet: View {
             Button { withAnimation(.smooth(duration: 0.25)) { settings.toggle() } } label: { SRow(label: "Settings for everyone") { arrow(settings) }.contentShape(Rectangle()) }
                 .buttonStyle(.plain).accessibilityLabel("Settings for everyone").accessibilityValue(settings ? "Shown" : "Hidden")
             if settings {
-            ToggleRow(label: "Approve guests", value: Binding(get: { l.askGuests }, set: { inv.change(["askGuests": $0]) }))
             SelectRow(label: "Approve songs", options: Self.approvals.filter { l.approval != nil || $0.value != "all" }, value: Binding(get: { l.mode }, set: { inv.change(l.approval != nil ? ["approval": $0] : ["askSongs": $0 != "none"]) }))
             if let p = l.playback { SelectRow(label: "Skip and pause", options: Self.playbacks, value: Binding(get: { p }, set: { inv.change(["playback": $0]) })) }
             StepperRow(label: "New code every", value: Binding(get: { Double(l.rotate) }, set: { inv.change(["rotate": Int($0)]) }), min: 5, max: 30, step: 5) { "\(Int($0)) min" }
@@ -2160,12 +2206,16 @@ struct InviteSheet: View {
     }
 }
 
-/// Joining somebody's invitation in the app: the code, whose it is, and then the same music at the same moment.
+/// Joining somebody's invitation: the camera for its QR code, or whose it is and the six characters. Either way straight in.
 struct JoinSheet: View {
     @State private var tog = Together.shared
     @State private var code = ""
+    @State private var host = ""
     @FocusState private var typing: Bool
-    @State private var tall: CGFloat = 300
+    @State private var tall: CGFloat = 560
+    @State private var camera = AVCaptureDevice.authorizationStatus(for: .video)
+    /// the code last read: a picture held before the camera is read many times a second
+    @State private var seen: (code: String, at: Date)?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -2177,16 +2227,21 @@ struct JoinSheet: View {
                     Sym("xmark", 15).foregroundStyle(Color.midText).frame(width: 34, height: 34).background(Color.surfaceHi, in: Circle()).contentShape(Rectangle().inset(by: -8))
                 }.buttonStyle(PressStyle()).accessibilityLabel("Close")
             }
-            .padding(.horizontal, 16).padding(.bottom, 24)
-            VStack(spacing: 20) {
+            .padding(.horizontal, 16).padding(.bottom, 20)
+            VStack(spacing: 16) {
                 switch tog.stage {
                 case .found(let name, let own):
                     who(own ? "Your other device" : name, "Listen together")
                     big("Join", .black, .white) { tog.join() }
                 case .waiting(let name):
-                    who(name.isEmpty ? "Your other device" : name, "Waiting to be let in")
+                    who(name.isEmpty ? "Your other device" : name, "Connecting")
                     big("Cancel", Color.danger, Color.surfaceHi) { tog.cancel(); code = "" }
                 default:
+                    // (the keyboard needs the room)
+                    if !typing { finder.transition(.opacity) }
+                    if !tog.hosts.isEmpty {
+                        SGroup { SelectRow(label: "Host", options: (tog.hosts.count > 1 ? [Option(value: "", label: "Choose")] : []) + tog.hosts.map { Option(value: $0.id, label: $0.own == true ? "You" : $0.name) }, value: $host) }.padding(.bottom, -24)
+                    }
                     tiles
                     if let o = tog.other { big("Join your other device" + (o.song?.title.map { ": \($0)" } ?? ""), .black, .white) { tog.joinOther() } }
                 }
@@ -2198,24 +2253,60 @@ struct JoinSheet: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall = $0 }
         .frame(maxHeight: .infinity, alignment: .top)
         .presentationDetents([.height(tall)]).presentationDragIndicator(.visible).presentationBackground(Color(hex: 0x121214))
-        .onAppear { typing = tog.stage == .typing }
-        .onChange(of: tog.failed) { _, f in if f != nil { code = ""; typing = true } }
+        .animation(.easeInOut(duration: 0.2), value: typing)
+        .task {
+            if camera == .notDetermined, AVCaptureDevice.default(for: .video) != nil { _ = await AVCaptureDevice.requestAccess(for: .video); camera = AVCaptureDevice.authorizationStatus(for: .video) }
+        }
+        .task { while !Task.isCancelled { await tog.findHosts(); try? await Task.sleep(for: .seconds(5)) } }
+        .onChange(of: tog.hosts, initial: true) { _, h in if !h.contains(where: { $0.id == host }) { host = h.count == 1 ? h[0].id : "" } }
+        .onChange(of: tog.failed) { _, f in if f != nil, !code.isEmpty { code = ""; typing = true } }
     }
 
+    /// what the camera sees, with a frame to hold the code in
+    @ViewBuilder private var finder: some View {
+        if camera == .denied || camera == .restricted {
+            Button { if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) } } label: {
+                VStack(spacing: 10) { Image(systemName: "camera").font(.system(size: 28)); Text("Allow camera").font(.q(16)) }.foregroundStyle(Color.pink)
+                    .frame(maxWidth: .infinity).frame(height: 150).background(Color.surfaceHi, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            }.buttonStyle(PressStyle())
+        } else {
+            ZStack {
+                Color.surfaceHi
+                if camera == .authorized { QRCamera(on: tog.stage == .typing) { read($0) } }
+                RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(.white.opacity(0.9), style: StrokeStyle(lineWidth: 3, lineCap: .round)).frame(width: 190, height: 190)
+                    .mask { Corners() }
+            }
+            .frame(height: 290).clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .accessibilityElement(children: .ignore).accessibilityLabel("Camera. Point it at the invitation's QR code")
+        }
+    }
+    private func read(_ text: String) {
+        guard tog.stage == .typing, let c = Together.code(in: text), seen.map({ $0.code != c || Date().timeIntervalSince($0.at) > 4 }) ?? true else { return }
+        seen = (c, Date())
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        tog.join(code: c)
+    }
+
+    /// (seen as it is written, not with onChange: that one skips changes that come quickly after each other.
+    /// Kept as typed too: a field rewritten under the keyboard loses the letters that follow)
+    private func typed(_ c: String) {
+        guard c != code else { return }
+        let t = Self.clean(c)
+        code = c.count > 6 ? t : c
+        if t.count == 6 { typing = false; tog.join(code: t, host: host.isEmpty ? nil : host) } else if !t.isEmpty { tog.typing() }
+    }
+    /// what of the text typed is a code
+    private var letters: String { Self.clean(code) }
+    private static func clean(_ c: String) -> String { String(c.uppercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.prefix(6)) }
     private var tiles: some View {
         ZStack {
-            TextField("", text: $code).focused($typing).textInputAutocapitalization(.characters).autocorrectionDisabled().keyboardType(.asciiCapable).textContentType(.oneTimeCode)
+            TextField("", text: Binding(get: { code }, set: { typed($0) })).focused($typing).textInputAutocapitalization(.characters).autocorrectionDisabled().keyboardType(.asciiCapable).textContentType(.oneTimeCode)
                 .foregroundStyle(.clear).tint(.clear).frame(height: 56).accessibilityLabel("Code")
-                .onChange(of: code) { _, c in
-                    let t = String(c.uppercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.prefix(6))
-                    if t != c { code = t; return }
-                    if t.count == 6 { typing = false; tog.find(["code": t]) } else if !t.isEmpty { tog.typing() }
-                }
             HStack(spacing: 7) {
                 ForEach(0..<6, id: \.self) { i in
-                    let c = i < code.count ? String(Array(code)[i]) : ""
+                    let c = i < letters.count ? String(Array(letters)[i]) : ""
                     Text(c).font(.q(28)).foregroundStyle(.white).frame(maxWidth: 46, minHeight: 56).background(Color.surfaceHi, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay { if typing, i == code.count { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.pink, lineWidth: 1.5) } }
+                        .overlay { if typing, i == letters.count { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.pink, lineWidth: 1.5) } }
                 }
             }
             .opacity(tog.stage == .looking ? 0.5 : 1).allowsHitTesting(false).accessibilityHidden(true)
@@ -2232,4 +2323,46 @@ struct JoinSheet: View {
     private func big(_ t: String, _ c: Color, _ back: Color, _ f: @escaping () -> Void) -> some View {
         Button(action: f) { Text(t).font(.q(16)).foregroundStyle(c).lineLimit(1).padding(.horizontal, 16).frame(maxWidth: .infinity, minHeight: 48).background(back, in: Capsule()) }.buttonStyle(PressStyle())
     }
+}
+
+/// only the corners of what it covers
+private struct Corners: View {
+    var body: some View {
+        VStack { row; Spacer(minLength: 0); row }.frame(width: 200, height: 200)
+    }
+    private var row: some View { HStack { Rectangle().frame(width: 52, height: 52); Spacer(minLength: 0); Rectangle().frame(width: 52, height: 52) } }
+}
+
+/// The back camera, reading QR codes. Nothing of what it sees is kept. The music plays on.
+private struct QRCamera: UIViewRepresentable {
+    let on: Bool
+    let read: (String) -> Void
+
+    final class Face: UIView, AVCaptureMetadataOutputObjectsDelegate {
+        override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
+        nonisolated(unsafe) let session = AVCaptureSession()
+        private let queue = DispatchQueue(label: "qr")
+        var read: ((String) -> Void)?
+        func begin() {
+            let l = layer as? AVCaptureVideoPreviewLayer
+            l?.session = session; l?.videoGravity = .resizeAspectFill
+            session.automaticallyConfiguresApplicationAudioSession = false
+            guard let d = AVCaptureDevice.default(for: .video), let i = try? AVCaptureDeviceInput(device: d), session.canAddInput(i) else { return }
+            session.addInput(i)
+            let o = AVCaptureMetadataOutput()
+            guard session.canAddOutput(o) else { return }
+            session.addOutput(o)
+            o.setMetadataObjectsDelegate(self, queue: .main)
+            if o.availableMetadataObjectTypes.contains(.qr) { o.metadataObjectTypes = [.qr] }
+            queue.async { [session] in session.startRunning() }
+        }
+        func end() { read = nil; queue.async { [session] in session.stopRunning() } }
+        nonisolated func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput objects: [AVMetadataObject], from connection: AVCaptureConnection) {
+            let texts = objects.compactMap { ($0 as? AVMetadataMachineReadableCodeObject)?.stringValue }
+            MainActor.assumeIsolated { for t in texts { read?(t) } }
+        }
+    }
+    func makeUIView(context: Context) -> Face { let f = Face(); f.read = read; f.begin(); return f }
+    func updateUIView(_ f: Face, context: Context) { f.read = on ? read : nil }
+    static func dismantleUIView(_ f: Face, coordinator: ()) { f.end() }
 }

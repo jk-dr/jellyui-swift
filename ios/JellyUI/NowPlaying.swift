@@ -1104,6 +1104,7 @@ struct NowPlaying: View {
                         fs(pm.isPlaying || pm.loading || pm.stalled ? "pause" : "play", pm.isPlaying || pm.loading || pm.stalled ? "Pause" : "Play", main: true) { pm.toggle() }
                         fs("skipNext", "Next") { pm.nextSong() }
                     }
+                    .opacity(Together.shared.locked ? 0.35 : 1)
                     .padding(.horizontal, 38) // the three below stand a little further apart
                     .frame(width: 304)
                     // shuffle at the screen's left edge, repeat (off / all / one) at its right
@@ -1113,7 +1114,7 @@ struct NowPlaying: View {
                         modeButton(nil, loop: pm.repeatMode == "one" ? LOOP_ONE_D : LOOP_D, on: pm.repeatMode != "off",
                                    label: pm.repeatMode == "off" ? "Repeat off" : (pm.repeatMode == "all" ? "Repeat all" : "Repeat one")) { pm.cycleRepeat() }
                     }
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, 14).opacity(Together.shared.locked ? 0.35 : 1)
                 }
                 HStack(spacing: 0) {
                     // (not on a server that doesn't mix)
@@ -1286,10 +1287,10 @@ private struct ShareButton: View {
         Menu {
             Button { RoutePicker.open(picker) } label: { Label("AirPlay", systemImage: "airplayaudio") }
             if Together.shared.guest {
-                Button(role: .destructive) { Together.shared.leave() } label: { Label("Leave \(Together.shared.room?.name ?? "Invitation")", systemImage: "rectangle.portrait.and.arrow.right") }
+                Button(role: .destructive) { Together.shared.leave() } label: { Label("Leave \(Together.shared.room?.name ?? "Invitation")", sym: "rectangle.portrait.and.arrow.right") }
             } else if Invite.shared.can {
-                if Together.shared.on { Button { Together.shared.leave() } label: { Label("Stop Listening Together", systemImage: "person.2.slash") } }
-                else if Invite.shared.live == nil { Button { Together.shared.open = true } label: { Label("Join Invitation", systemImage: "person.badge.key") } }
+                if Together.shared.on { Button { Together.shared.leave() } label: { Label("Stop Listening Together", sym: "rectangle.portrait.and.arrow.right") } }
+                else if Invite.shared.live == nil { Button { Together.shared.open = true } label: { Label("Join Invitation", sym: "person.2") } }
             }
             if Invite.shared.can, !Together.shared.guest { Button { Invite.shared.show() } label: { Label(Invite.shared.live == nil ? "Create Invitation" : waiting == 0 ? "Invitation" : "Invitation (\(waiting) waiting)", systemImage: "person.2") } }
         } label: {
