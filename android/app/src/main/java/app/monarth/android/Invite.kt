@@ -287,7 +287,9 @@ object Invite {
     /** A guest pressed a button, or enough of them voted for it: done once, whatever happens to the answer. */
     fun obey(c: Command) {
         if (!hosting) return
-        if (obeyed.add(c.cid) && PlayerModel.video == null) when (c.act) {
+        val new = obeyed.add(c.cid)
+        if (new) DebugLog.log("invite", "a guest: ${c.act}${if (PlayerModel.video == null) "" else ", not during a video"}")
+        if (new && PlayerModel.video == null) when (c.act) {
             "next" -> PlayerModel.nextSong()
             "previous" -> PlayerModel.previous()
             "play" -> if (!PlayerModel.isPlaying) PlayerModel.play()
