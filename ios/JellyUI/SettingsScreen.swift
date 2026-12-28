@@ -1114,6 +1114,8 @@ private struct PasswordSheet: View {
     func left(_ s: String?) -> Double? { s.flatMap(Self.date).map { $0.timeIntervalSinceNow - ahead } }
     /// false: this server has no such thing, or its owner doesn't want it. As last heard from it
     private(set) var can = UserDefaults.standard.bool(forKey: "inviteCan") { didSet { UserDefaults.standard.set(can, forKey: "inviteCan") } }
+    /// songs the host has to answer: those from outside the library, if the host wants that. All others go in by themselves
+    var asks: [Ask] { live.map { l in l.askSongs ? l.requests.filter { $0.open && $0.external == true } : [] } ?? [] }
     var open = false { didSet { seen() } }
     private(set) var failed: String?
 
@@ -1126,7 +1128,7 @@ private struct PasswordSheet: View {
     private var newest: String?
     private var notes: [Note] {
         guard let l = live else { return [] }
-        return l.guests.filter { !$0.inside }.map { Note(id: $0.id, text: "\($0.name) wants to join") } + l.requests.filter(\.open).map { Note(id: $0.rid, text: "\($0.name) asks for \($0.title)") } + news
+        return l.guests.filter { !$0.inside }.map { Note(id: $0.id, text: "\($0.name) wants to join") } + asks.map { Note(id: $0.rid, text: "\($0.name) asks for \($0.title)") } + news
     }
     /// the newest of them, and how many more there are
     var note: (text: String, more: Int)? {
@@ -1150,7 +1152,7 @@ private struct PasswordSheet: View {
         c.add(UNNotificationRequest(identifier: "invite", content: x, trigger: nil))
     }
     /// guests and songs that wait for the host
-    var waiting: Int { (live?.guests.filter { !$0.inside }.count ?? 0) + (live?.requests.filter(\.open).count ?? 0) }
+    var waiting: Int { (live?.guests.filter { !$0.inside }.count ?? 0) + asks.count }
 
     @ObservationIgnored private var polling: Task<Void, Never>?
     @ObservationIgnored private var told: String?
@@ -1212,12 +1214,12 @@ private struct PasswordSheet: View {
         // who or what is new since: said, unless the window shows it
         if let was {
             if let g = l.guests.last(where: { g in !g.inside && !was.guests.contains { $0.id == g.id } }) { newest = g.id }
-            if let r = l.requests.last(where: { r in r.open && !was.requests.contains { $0.rid == r.rid } }) { newest = r.rid }
+            if let r = asks.last(where: { r in !was.requests.contains { $0.rid == r.rid } }) { newest = r.rid }
         }
-        // library songs that need no OK wait in the list until this phone has taken them
+        // songs that need no OK wait in the list until this phone has taken them, also those the server would ask about
         // (so do those accepted on another device, and those whose answer was lost on its way here)
-        if hosting { for r in l.requests where !r.open && !busy.contains(r.rid) && owed[r.rid] == nil {
-            if added.contains(r.rid) { taken(r.rid) } else { byThemselves[r.rid] = "\(r.name) added \(r.title)"; answer(r, true) }
+        if hosting { let ask = Set(asks.map(\.rid)); for r in l.requests where !ask.contains(r.rid) && !busy.contains(r.rid) && owed[r.rid] == nil {
+            if added.contains(r.rid) { taken(r.rid) } else { byThemselves[r.rid] = "\(r.name) added \(r.title)"; answer(r, true, asked: false) }
         } }
         if polling == nil { polling = Task { [weak self] in
             while !Task.isCancelled {
@@ -1274,10 +1276,11 @@ private struct PasswordSheet: View {
     func stop() async { _ = await send("", "DELETE") }
     func guest(_ g: Guest, _ yes: Bool) { Task { _ = g.inside ? await send("/Guests/\(g.id)", "DELETE") : await send("/Guests/\(g.id)", "POST", ["accept": yes]) } }
 
-    func answer(_ r: Ask, _ yes: Bool) {
+    /// `asked`: by the host, who is told if it fails; the others are simply tried again with the next look
+    func answer(_ r: Ask, _ yes: Bool, asked: Bool = true) {
         guard !busy.contains(r.rid) else { return }
         busy.insert(r.rid); turn += 1
-        if r.open { failed = nil; live?.requests.removeAll { $0.rid == r.rid } }
+        if asked { failed = nil; live?.requests.removeAll { $0.rid == r.rid } }
         Task {
             do {
                 struct Got: Decodable { var itemId: String? }
@@ -1285,10 +1288,10 @@ private struct PasswordSheet: View {
                 // (no item: the link was made on another device, which adds it)
                 if yes, let id = (try? JSONDecoder().decode(Got.self, from: d))?.itemId, !added.contains(r.rid) { owed[r.rid] = Owed(id: id, title: r.title, artist: r.artist, seconds: r.seconds, external: r.external == true) }
             } catch let e as ApiError where e.status == 410 { failed = "\(r.title) can't be found any more." }
-            catch { if r.open { failed = Self.why(error) } } // (asked again with the next look)
+            catch { if asked { failed = Self.why(error) } }
             busy.remove(r.rid); turn += 1
             pay()
-            if r.open { await look() }
+            if asked { await look() }
         }
     }
 
@@ -1366,7 +1369,7 @@ struct InviteSheet: View {
     @State private var hours = 4
     @State private var rotate = 20.0
     @State private var askGuests = true
-    @State private var askSongs = true
+    @State private var askSongs = false
     @AppStorage("inviteEmpty") private var empty = true
     @State private var busy = false
     @State private var stopping = false
@@ -1374,10 +1377,10 @@ struct InviteSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-                HStack(alignment: .top) {
+                HStack(alignment: inv.live == nil ? .center : .top) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(inv.live == nil ? "Invite to queue" : "Invitation").font(.q(22)).foregroundStyle(Color.pink).accessibilityAddTraits(.isHeader)
-                        Text(inv.live == nil ? "Friends can ask for songs without an account" : until).font(.q(14)).foregroundStyle(Color.dimText)
+                        if inv.live != nil { Text(until).font(.q(14)).foregroundStyle(Color.dimText) }
                     }
                     Spacer()
                     Button { dismiss() } label: {
@@ -1401,15 +1404,13 @@ struct InviteSheet: View {
     private var until: String { inv.left(inv.live?.ends).map { "Ends at \(Date(timeIntervalSinceNow: $0).formatted(date: .omitted, time: .shortened))" } ?? "" }
 
     @ViewBuilder private var setup: some View {
-        SGroup(note: "The link works anywhere. Guests can search, ask for songs and see what's playing. They can't play, download or browse your library.") {
+        SGroup {
             SelectRow(label: "Ends after", options: [1, 2, 4, 8, 12].map { .init(value: $0, label: $0 == 1 ? "1 hour" : "\($0) hours") }, value: $hours)
             StepperRow(label: "New code every", value: $rotate, min: 5, max: 30, step: 5) { "\(Int($0)) min" }
         }
-        SGroup(note: "Songs from outside your library always need your OK. They are downloaded only after that.") {
+        SGroup {
             ToggleRow(label: "Approve guests", value: $askGuests)
-            ToggleRow(label: "Approve songs", value: $askSongs)
-        }
-        SGroup(note: "Clears what is queued now. The song that is playing finishes, then the player waits for your guests' songs.") {
+            ToggleRow(label: "Approve external songs", value: $askSongs)
             ToggleRow(label: "Start with an empty queue", value: $empty)
         }
         big("Start inviting", Color.pink) { busy = true; await inv.start(hours: hours, rotate: Int(rotate), askGuests: askGuests, askSongs: askSongs, empty: empty); busy = false }.opacity(busy ? 0.5 : 1).disabled(busy)
@@ -1431,7 +1432,7 @@ struct InviteSheet: View {
         }
         .frame(maxWidth: .infinity).padding(.bottom, 28)
         if l.here != true { Text("Made on another device: songs go to the queue there. You can still answer here.").font(.q(14)).foregroundStyle(Color.dimText).padding(.horizontal, 16).padding(.bottom, 20) }
-        let asks = l.requests.filter(\.open), at = l.guests.filter { !$0.inside }, inside = l.guests.filter(\.inside)
+        let asks = inv.asks, at = l.guests.filter { !$0.inside }, inside = l.guests.filter(\.inside)
         if !at.isEmpty { SGroup(title: "Wants to join", note: at.contains { $0.account != true } ? "Without an account, a guest can type any name." : nil) { ForEach(at) { g in person(g) } } }
         if !asks.isEmpty {
             SGroup(title: "Requests") {
@@ -1441,18 +1442,18 @@ struct InviteSheet: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(r.title).font(.q(16)).foregroundStyle(Color(hex: 0xececec)).lineLimit(1)
                             Text([r.artist, r.name].compactMap { $0 }.joined(separator: " · ")).font(.q(13)).foregroundStyle(Color.dimText).lineLimit(1)
-                            if r.external == true { Text("Not in your library: adding it downloads it").font(.q(12)).foregroundStyle(Color.pink) }
+                            if r.external == true { Text("Not in your library").font(.q(12)).foregroundStyle(Color.pink) }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                         yesNo("Add \(r.title)") { inv.answer(r, $0) }
                     }.padding(.horizontal, 14).padding(.vertical, 8)
                 }
             }
         }
-        if !inside.isEmpty { SGroup(title: inside.count == 1 ? "1 guest" : "\(inside.count) guests", note: "Removing a guest makes a new code and drops the songs they are still waiting for.") { ForEach(inside) { g in person(g) } } }
-        SGroup(note: "Changing the time makes a new code. Guests who are in stay in.") {
+        if !inside.isEmpty { SGroup(title: inside.count == 1 ? "1 guest" : "\(inside.count) guests") { ForEach(inside) { g in person(g) } } }
+        SGroup {
             StepperRow(label: "New code every", value: Binding(get: { Double(l.rotate) }, set: { inv.change(["rotate": Int($0)]) }), min: 5, max: 30, step: 5) { "\(Int($0)) min" }
             ToggleRow(label: "Approve guests", value: Binding(get: { l.askGuests }, set: { inv.change(["askGuests": $0]) }))
-            ToggleRow(label: "Approve songs", value: Binding(get: { l.askSongs }, set: { inv.change(["askSongs": $0]) }))
+            ToggleRow(label: "Approve external songs", value: Binding(get: { l.askSongs }, set: { inv.change(["askSongs": $0]) }))
         }
         big("Stop inviting", Color.danger) { stopping = true }
             .confirmationDialog("Stop inviting?", isPresented: $stopping, titleVisibility: .visible) { Button("Stop inviting", role: .destructive) { Task { await inv.stop() } } } message: { Text("The link stops working and every guest is out. Songs already in the queue stay.") }
