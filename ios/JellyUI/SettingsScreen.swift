@@ -1295,7 +1295,7 @@ private struct PasswordSheet: View {
                 case "next": p.nextSong()
                 case "previous": p.previous()
                 case "play": if !p.isPlaying { p.toggle() }
-                case "pause": if p.isPlaying { p.pause() }
+                case "pause": if p.isPlaying { p.toggle() }
                 case "jump":
                     let k = c.key ?? c.index.flatMap { i in sent.flatMap { $0.keys.indices.contains(i) ? $0.keys[i] : nil } }
                     if let s = upcoming().first(where: { $0.key == k }) { p.jump(to: s.at) } else { DebugLog.log("invite", "not in the queue any more") }
@@ -1465,6 +1465,463 @@ private struct PasswordSheet: View {
     }
 }
 
+// MARK: - Listening together
+
+/// One queue and one playback for several devices: guests who joined with a code, or the person's own. The server keeps the queue and says
+/// where in the song everybody is (`Line`); each device works out from that what should sound right now, and keeps to it. What is pressed
+/// here is asked of the server, and happens on every device at once. Songs don't join (Crossfade) meanwhile.
+@MainActor
+@Observable
+final class Together {
+    static let shared = Together()
+
+    struct Line: Decodable, Equatable { var key: String; var playing: Bool; var loading: Bool?; var position: Double; var at: Double; var length: Double; var `repeat`: String? }
+    struct Song: Decodable, Equatable { var key: String; var itemId: String?; var title: String?; var artist: String?; var external: Bool?; var length: Double?; var by: String?; var rid: String? }
+    struct Device: Decodable, Equatable, Identifiable { var id: String; var name: String?; var device: String?; var you: Bool?; var owner: Bool?; var fill: Bool? }
+    struct Room: Decodable {
+        var id: String; var rev: Int; var queueRev: Int; var owner: Bool; var name: String?; var `in`: Bool; var devices: [Device]?
+        var may: String?; var timeline: Line?; var queue: [Song]?; var song: Playing?
+        struct Playing: Decodable { var title: String?; var artist: String? }
+    }
+    private struct Answer: Decodable { var now: Double?; var room: Room?; var state: String?; var name: String?; var own: Bool?; var secret: String?; var rev: Int?; var queueRev: Int? }
+
+    private(set) var room: Room?
+    /// this device listens along
+    var on: Bool { room?.in == true }
+    /// a guest in somebody else's room
+    var guest: Bool { on && room?.owner == false }
+    var may: Bool { room?.may == "control" }
+    /// the person's other device has a room this one can join
+    var other: Room? { room.flatMap { !$0.in && $0.owner ? $0 : nil } }
+
+    // MARK: joining
+
+    enum Stage: Equatable { case typing, looking, found(String, own: Bool), waiting(String), joined }
+    private(set) var stage = Stage.typing
+    private(set) var failed: String?
+    var open = false { didSet { if open { failed = nil; if stage != .joined, !asking { stage = .typing }; Task { await look() } } else if !asking { stage = .typing } } }
+    @ObservationIgnored private var code: [String: Any] = [:]
+    @ObservationIgnored private var joinTask: Task<Void, Never>?
+    private var asking: Bool { if case .waiting = stage { return true }; return false }
+
+    /// Whose invitation it is, before anything here changes.
+    func find(_ c: [String: Any]) {
+        joinTask?.cancel(); failed = nil; code = c; stage = .looking
+        joinTask = Task {
+            do {
+                let a = try await send("/Join", "POST", c.merging(["look": true]) { a, _ in a })
+                guard !Task.isCancelled else { return }
+                stage = .found(a.name ?? "your friend", own: a.own == true)
+            } catch { if !Task.isCancelled { stage = .typing; failed = Self.why(error) } }
+        }
+    }
+    func typing() { joinTask?.cancel(); if stage != .typing { stage = .typing }; failed = nil }
+
+    /// Joins: at once, once the host has let this device in, or once the host's app has begun.
+    func join() {
+        guard case .found(let name, _) = stage else { return }
+        stage = .waiting(name); failed = nil
+        joinTask?.cancel()
+        joinTask = Task {
+            var with = code
+            while !Task.isCancelled {
+                do {
+                    let a = try await send("/Join", "POST", with)
+                    if let s = a.secret { with = ["secret": s] }
+                    guard !Task.isCancelled else { return }
+                    if let r = a.room, r.in { enter(r); stage = .typing; open = false; PlayerModel.shared.showFull = true; return }
+                } catch { if !Task.isCancelled { stage = .typing; failed = Self.why(error) }; return }
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+    func cancel() { joinTask?.cancel(); stage = .typing }
+    /// the person's other device plays: this one joins it
+    func joinOther() { stage = .found("", own: true); code = [:]; join() }
+
+    private static func why(_ e: Error) -> String {
+        let e = e as? ApiError
+        switch e?.message {
+        case "no_code": return "That code doesn't work. It may have changed."
+        case "removed": return "The host didn't let you in."
+        case "ended", "no_room": return "That invitation has ended."
+        case "host_away": return "The host's app isn't open."
+        case "full": return "That invitation is full."
+        default: return e?.status == 429 ? "Too many tries. Wait a moment, then try again." : "That didn't work. Check the connection and try again."
+        }
+    }
+
+    // MARK: the room
+
+    private func send(_ path: String, _ method: String, _ body: [String: Any]? = nil) async throws -> Answer {
+        let d = try await Api.request("/Monarth/Together" + path, method: method, body: body, quiet: true)
+        return try JSONDecoder().decode(Answer.self, from: d)
+    }
+
+    /// As the app opens, or something changed: what the server has.
+    func look() async {
+        guard Session.shared.isSignedIn, let a = try? await send("", "GET") else { return }
+        if let r = a.room, r.in { on ? take(r) : enter(r) } else {
+            // (dropped while the phone slept: back in, without asking anybody)
+            if on, let a = try? await send("/Join", "POST", [:]), let r = a.room, r.in { take(r); return }
+            if on { left() }
+            room = a.room
+        }
+    }
+
+    /// Begins one with what plays here (a guest wants to listen along).
+    private func begin() async {
+        let p = PlayerModel.shared
+        guard !on, !p.queue.isEmpty else { return }
+        let line = p.now, on = p.isPlaying
+        tagAll()
+        let from = max(0, p.index - 20), part = Array(p.queue[from..<min(p.queue.count, from + 400)])
+        do {
+            let a = try await send("", "POST", ["songs": part.map(Self.told), "index": p.index - from, "position": Int(line * 1000), "playing": on, "repeat": p.repeatMode == "off" ? "none" : p.repeatMode])
+            if let r = a.room { enter(r) }
+        } catch { if (error as? ApiError)?.status == 409, let r = (try? await send("/Join", "POST", [:]))?.room, r.in { enter(r) } }
+    }
+
+    private func enter(_ r: Room) {
+        DebugLog.log("together", "in, \(r.owner ? "as the host" : "as a guest"), \(r.queue?.count ?? 0) songs")
+        ServerClock.shared.start()
+        away = false; line = nil; base = []
+        let p = PlayerModel.shared
+        if !r.owner { p.more = nil }
+        room = r
+        p.needPrep() // (no join from here on)
+        take(r)
+        ticking?.cancel()
+        ticking = Task { [weak self] in
+            var n = 0
+            while !Task.isCancelled {
+                // (the first moments: as soon as the server's clock is known)
+                try? await Task.sleep(for: .milliseconds(ServerClock.shared.offset == nil ? 50 : 500))
+                guard let self, self.on, !Task.isCancelled else { return }
+                self.step()
+                n += 1
+                if n % 60 == 0 { await self.here() }
+            }
+        }
+    }
+
+    /// Over, or left: what is queued stays; a guest's music stops.
+    private func left() {
+        guard on else { return }
+        let was = guest
+        DebugLog.log("together", "out")
+        ticking?.cancel(); ticking = nil; editing?.cancel(); editing = nil
+        room = nil; line = nil; base = []
+        ServerClock.shared.stop()
+        let p = PlayerModel.shared
+        p.cancelStart(); p.nudge(1)
+        if was { p.pause() }
+        p.needPrep()
+    }
+    func leave() {
+        let all = room?.owner == true
+        left()
+        Task { _ = try? await send(all ? "?all=true" : "", "DELETE") }
+    }
+
+    private func here() async {
+        do {
+            let a = try await send("/Here", "POST", off.map { ["off": ($0 * 10).rounded() / 10] } ?? [:])
+            if let q = a.queueRev, let r = room, q != r.queueRev || (a.rev ?? r.rev) > r.rev { await look() }
+        } catch { if let s = (error as? ApiError)?.status, s == 404 || s == 410 { await look() } }
+    }
+
+    struct Told: Decodable { var room: String?; var rev: Int?; var queueRev: Int?; var timeline: Line?; var want: Bool?; var ended: Bool?; var left: String? }
+    /// The server's live message.
+    func told(_ text: String) {
+        guard let m = try? JSONDecoder().decode(Told.self, from: Data(text.utf8)) else { return }
+        if m.want == true { if Invite.shared.hosting { Task { await begin() } }; return }
+        guard on, m.room == room?.id else { return }
+        if m.ended == true || m.left != nil && m.left == room?.devices?.first(where: { $0.you == true })?.id { let g = guest, n = room?.name; left(); if g { Toast.shared.say(m.ended == true ? "\(n ?? "The host") stopped listening together" : "You're out of the invitation") }; return }
+        if let v = m.rev, v < room?.rev ?? 0 { return }
+        if let v = m.rev { room?.rev = v }
+        if let q = m.queueRev, q != room?.queueRev { Task { await look() } } // (its queue first: the song may not be in this one)
+        else if m.left == nil { set(m.timeline) }
+    }
+
+    // MARK: the queue
+
+    /// the songs by key: as they were put in here, or as fetched
+    @ObservationIgnored private var known: [String: Item] = [:]
+    /// the server's order, as last heard
+    @ObservationIgnored private var base: [String] = []
+    @ObservationIgnored private var applying = false
+    @ObservationIgnored private var editing: Task<Void, Never>?
+    @ObservationIgnored private var editRev = 0
+
+    private static func told(_ s: Item) -> [String: Any] {
+        var o: [String: Any] = ["key": s.tk ?? "", "itemId": s.id]
+        if s.seconds > 0 { o["length"] = Int(s.seconds * 1000) }
+        if let g = s.guest?.split(separator: "/"), g.count > 1 { o["rid"] = String(g[1]) }
+        return o
+    }
+
+    /// Every song in the queue gets a key of its own (a copy of one that has a key: another).
+    private func tagAll() {
+        let p = PlayerModel.shared
+        var seen: Set<String> = [], q = p.queue, new = false
+        for i in q.indices where q[i].tk.map({ !seen.insert($0).inserted }) ?? true { q[i].tk = Self.key(); seen.insert(q[i].tk!); new = true }
+        for s in q { known[s.tk!] = s }
+        if new { applying = true; p.queue = q; applying = false }
+    }
+    static func key() -> String { String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)).lowercased() }
+
+    /// Takes the server's room as it is.
+    private func take(_ r: Room) {
+        if let old = room, on, old.id == r.id, r.rev < old.rev { return }
+        room = r
+        guard editing == nil else { set(r.timeline); return } // (a change made here is on its way: its answer brings the queue)
+        let p = PlayerModel.shared, songs = r.queue ?? []
+        base = songs.map(\.key)
+        var lost: [String] = []
+        let q: [Item] = songs.map { s in
+            if let k = known[s.key], k.id == s.itemId || s.itemId == nil { return k }
+            var it = Item(id: s.itemId ?? "none")
+            it.name = s.title; it.artists = s.artist.map { [$0] }; it.type = "Audio"; it.mediaType = "Audio"; it.runTimeTicks = s.length.map { Int64($0 * 10_000) }; it.tk = s.key
+            if let id = s.itemId { lost.append(id); if s.external == true { p.markDiscover([id]) } }
+            known[s.key] = it
+            return it
+        }
+        lengths = Dictionary(songs.map { ($0.key, $0.length ?? 0) }, uniquingKeysWith: { a, _ in a })
+        let cur = p.current?.tk
+        if q.map(\.tk) != p.queue.map(\.tk) {
+            applying = true
+            p.follow(q, at: q.firstIndex { $0.tk == cur })
+            applying = false
+        }
+        set(r.timeline)
+        if !lost.isEmpty { fill(lost) }
+    }
+    /// The names, pictures and artists of songs that were put in elsewhere.
+    private func fill(_ ids: [String]) {
+        Task {
+            for i in stride(from: 0, to: ids.count, by: 80) {
+                guard let got = try? await Api.items(["Ids": ids[i..<min(ids.count, i + 80)].joined(separator: ",")]), on else { continue }
+                let by = Dictionary(got.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                for (k, v) in known { if var n = by[v.id] { n.tk = k; n.guest = v.guest; known[k] = n } }
+                applying = true; PlayerModel.shared.applyFresh(got); applying = false
+            }
+        }
+    }
+
+    /// The queue changed on this device: the server gets it, and with it the others.
+    func changed() {
+        guard on, !applying else { return }
+        editRev += 1
+        let mine = editRev
+        editing?.cancel()
+        editing = Task {
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            await push(mine, play: nil)
+        }
+    }
+    private func push(_ mine: Int, play: String?) async {
+        tagAll()
+        let p = PlayerModel.shared
+        var had = Set(base), q = p.queue
+        // a guest's new songs go by the host's rules (Add), never in with a change of the order
+        if guest { q = q.filter { had.contains($0.tk ?? "") } }
+        for n in 0..<3 {
+            var b: [String: Any] = ["rev": room?.queueRev ?? 0, "songs": q.map { had.contains($0.tk ?? "") ? ["key": $0.tk ?? ""] : Self.told($0) }]
+            if let play { b["play"] = play; b["playing"] = true }
+            do {
+                let a = try await send("/Queue", "PUT", b)
+                guard mine == editRev else { return }
+                editing = nil
+                if let r = a.room { take(r) }
+                return
+            } catch {
+                guard mine == editRev, on else { return }
+                // somebody else changed it first: the same change is made to theirs
+                if (error as? ApiError)?.status == 409, n < 2, let r = (try? await send("", "GET"))?.room, r.in, mine == editRev {
+                    let theirs = (r.queue ?? []).map(\.key), now = Set(q.compactMap(\.tk)), gone = had.subtracting(now)
+                    let fresh = theirs.filter { !had.contains($0) && !now.contains($0) }.map { k -> Item in known[k] ?? { var i = Item(id: r.queue?.first { $0.key == k }?.itemId ?? "none"); i.tk = k; return i }() }
+                    let there = Set(theirs)
+                    q = q.filter { there.contains($0.tk ?? "") || !had.contains($0.tk ?? "") } + fresh.filter { !gone.contains($0.tk ?? "") }
+                    had = there; base = theirs; room?.queueRev = r.queueRev; room?.rev = r.rev
+                    continue
+                }
+                break
+            }
+        }
+        // refused, or no connection: as the server has it
+        editing = nil
+        if guest, !may { no() }
+        room?.rev = -1
+        await look()
+    }
+
+    /// Other songs are to play instead of this queue.
+    func replace(_ songs: [Item], at i: Int, more: QueueMore?) {
+        if guest, let s = songs.indices.contains(i) ? songs[i] : nil { add(s, may ? "now" : "last"); return }
+        var q = songs
+        for j in q.indices { q[j].tk = Self.key(); known[q[j].tk!] = q[j] }
+        let p = PlayerModel.shared
+        editing?.cancel(); editRev += 1
+        let mine = editRev
+        applying = true; p.more = more; p.follow(q, at: i); p.go(to: i, at: 0); applying = false
+        editing = Task { await push(mine, play: q[i].tk) }
+    }
+
+    /// A guest's song: by the host's rules, as from the page.
+    func add(_ s: Item, _ place: String) {
+        Task {
+            do {
+                let a = try await send("/Add", "POST", ["itemId": s.id, "place": place, "once": Self.key()])
+                Toast.shared.say(a.state == "waiting" ? "\(room?.name ?? "The host") has to approve it" : "Added to queue")
+            } catch { Toast.shared.say("That song couldn't be added") }
+        }
+    }
+
+    // MARK: what is pressed
+
+    private func no() { Toast.shared.say("Only \(room?.name ?? "the host") can do that") }
+    @ObservationIgnored private var doing: Task<Void, Never>?
+    /// a place was chosen here and the server hasn't said when: not put back meanwhile
+    @ObservationIgnored private var hold = 0.0
+    var holding: Bool { ServerClock.host() < hold }
+    /// Play or pause, for everybody; sound stopped only here goes on.
+    func toggle() -> Bool {
+        guard on, !applying else { return false }
+        if away { PlayerModel.shared.play(); return true }
+        return press(line.map { place($0).playing } == true ? "pause" : "play")
+    }
+    func jump(to i: Int) -> Bool {
+        guard on, !applying else { return false }
+        tagAll()
+        guard let k = PlayerModel.shared.queue[i].tk else { return false }
+        return press("jump", ["key": k])
+    }
+    /// whether this device is the one that adds similar songs as the queue runs out
+    var fills: Bool { !on || room?.devices?.first { $0.you == true }?.fill == true }
+    /// Asks it of the server, one after the other. False: not listening along, so it is done here as always.
+    func press(_ what: String, _ more: [String: Any] = [:]) -> Bool {
+        guard on, !applying else { return false }
+        if room?.may == "none" { no(); return true }
+        if what == "seek", may { hold = ServerClock.host() + 1500 }
+        let before = doing
+        doing = Task {
+            await before?.value
+            if let e = editing { await e.value } // (a song just put in: the server has to know it first)
+            guard on else { return }
+            var b = more
+            b["do"] = what
+            if let k = line.map({ place($0).key }) ?? PlayerModel.shared.current?.tk { b["from"] = k }
+            do {
+                let a = try await send("/Do", "POST", b)
+                if let r = a.room { take(r) } else if a.state == "voted" { Toast.shared.say("Voted") }
+            } catch {
+                let e = error as? ApiError
+                if e?.status == 403 { no() } else if e?.status != 409 { DebugLog.log("together", "\(what): \(e?.status ?? 0)") }
+                await look()
+            }
+        }
+        return true
+    }
+
+    // MARK: keeping to it
+
+    @ObservationIgnored private(set) var line: Line?
+    @ObservationIgnored private var lengths: [String: Double] = [:]
+    @ObservationIgnored private var ticking: Task<Void, Never>?
+    @ObservationIgnored private var starting: Task<Void, Never>?
+    @ObservationIgnored private var readied: String?
+    /// the sound here was stopped by a call, a film or headphones coming out: only here, until it is played again
+    @ObservationIgnored private(set) var away = false
+    /// how far off this device was when last looked at, in ms
+    @ObservationIgnored private(set) var off: Double?
+    /// how much later the sound comes out than the phone knows (a speaker's own delay), in ms
+    private var delay: Double { UserDefaults.standard.double(forKey: "togetherDelay") }
+
+    func stopHere() { guard on, !applying else { return }; away = true; starting?.cancel(); PlayerModel.shared.cancelStart() }
+    /// True: it goes on along with the others.
+    func goOn() -> Bool { guard on, !applying else { return false }; let was = away; away = false; step(); return was || line?.playing == true }
+
+    private func set(_ l: Line?) {
+        guard l != line || l == nil else { return }
+        line = l; hold = 0
+        starting?.cancel(); starting = nil
+        PlayerModel.shared.cancelStart()
+        step()
+    }
+
+    /// Which song it is by now, and where in it (ms): songs follow each other without a word from the server.
+    private func place(_ l: Line, at t: Double? = nil) -> (key: String, pos: Double, playing: Bool) {
+        guard l.playing, let t = t ?? ServerClock.shared.now else { return (l.key, l.position, l.playing) }
+        var key = l.key, pos = l.position + max(0, t - l.at), len = l.length, n = 0
+        while len > 0, pos >= len, n < 1000 {
+            n += 1; pos -= len
+            if l.repeat == "one" { continue }
+            guard let i = base.firstIndex(of: key) else { break }
+            if i + 1 < base.count { key = base[i + 1] } else if l.repeat == "all" { key = base[0] } else { return (base[0], 0, false) }
+            len = lengths[key] ?? 0
+        }
+        return (key, pos, true)
+    }
+
+    #if DEBUG
+    var said: String {
+        let p = PlayerModel.shared
+        guard on, let l = line, let zero = ServerClock.shared.offset else { return on ? "in, no line" : "out" }
+        let x = p.exact, e = place(l, at: ServerClock.host() + zero)
+        return "\(p.current?.title ?? "-") \(p.current?.tk == e.key ? "same" : "other") \(e.playing ? "playing" : "still") should \(Int(e.pos)) " + (x.map { String(format: "off %.1f", $0 * 1000 - e.pos) } ?? "silent") + "\(starting != nil ? " starting" : "")\(l.loading == true ? " loading" : "") rate \(p.speed) queue \(p.queue.count)"
+    }
+    #endif
+
+    private func step() {
+        guard on, !away, let l = line, let zero = ServerClock.shared.offset, editing == nil else { return }
+        let p = PlayerModel.shared, now = ServerClock.host()
+        guard p.video == nil else { return }
+        let e = place(l)
+        p.followRepeat(l.repeat ?? "none")
+        if p.current?.tk != e.key {
+            // (the change from one song to the next: the player makes it by itself, a moment before or after)
+            if p.isPlaying, e.playing, let c = p.current?.tk, let i = base.firstIndex(of: c) {
+                if e.key != l.key, i + 1 < base.count, base[i + 1] == e.key, e.pos < 1500 { return }
+                if i > 0, base[i - 1] == e.key, let was = lengths[e.key], was - e.pos < 1500 { return }
+            }
+            guard let i = p.queue.firstIndex(where: { $0.tk == e.key }) else { return }
+            starting?.cancel(); starting = nil
+            applying = true; p.go(to: i, at: e.pos / 1000); applying = false
+        }
+        guard e.playing else {
+            starting?.cancel(); starting = nil
+            applying = true; p.rest(at: e.pos / 1000); applying = false
+            return
+        }
+        if l.loading == true, readied != l.key + "\(l.at)", p.canStart {
+            readied = l.key + "\(l.at)"
+            Task { _ = try? await send("/Ready", "POST", ["key": l.key]) }
+        }
+        if starting != nil { return }
+        let ahead = l.at - zero - now
+        if ahead <= 0, !holding, let x = p.exact {
+            // (looked at just now, against where it should be just now)
+            let d = x * 1000 - (place(l, at: ServerClock.host() + zero).pos + delay)
+            off = d
+            if abs(d) < 25 { p.nudge(1); return }
+            // (a little off, as after the change to the next song: a touch faster or slower until it fits, rather than a gap)
+            if abs(d) < 300 { let by: Float = abs(d) < 60 ? 0.03 : 0.06; p.nudge(d > 0 ? 1 - by : 1 + by); return }
+            DebugLog.log("together", String(format: "off by %.0f ms: set again", d))
+        }
+        guard p.canStart, !holding else { return } // (still on its way: with the next look)
+        let key = e.key
+        starting = Task {
+            let ok = await p.start(from: max(now, l.at - zero)) { h in
+                let x = self.place(l, at: h + zero)
+                return ((x.key == key ? x.pos : 0) + self.delay) / 1000
+            }
+            if !Task.isCancelled { self.starting = nil; if ok { DebugLog.log("together", "started") } }
+        }
+    }
+}
+
 /// Who or what waits for the host's OK, at the top over everything, like a notification: answered there, looked at (a tap) or put away (a swipe up).
 struct InviteNote: View {
     @State private var inv = Invite.shared
@@ -1554,6 +2011,7 @@ struct InviteSheet: View {
     /// only as tall as what is in it (past the screen's height it scrolls)
     @State private var head: CGFloat = 80
     @State private var tall: CGFloat = 480
+    private static var most: CGFloat { (UIApplication.shared.connectedScenes.first { $0 is UIWindowScene } as? UIWindowScene).map { $0.screen.bounds.height * 0.86 } ?? 700 }
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -1577,7 +2035,7 @@ struct InviteSheet: View {
                 if let l = inv.live { going(l) } else { setup }
             }
             .padding(.horizontal, 20).padding(.top, 6).padding(.bottom, 4)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall = $0 }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if opened == nil, !settings { tall = $0 } }
         }
         .scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize)
         // what opens is brought into view (at the bottom of the screen it opened unseen)
@@ -1587,7 +2045,8 @@ struct InviteSheet: View {
         }
         }
         }
-        .presentationDetents([.height(head + tall)]).presentationDragIndicator(.visible).presentationBackground(Color(hex: 0x121214))
+        // (what opens scrolls inside: the page keeps its size. Close to the screen's height iOS makes a sheet wider, and everything in it bigger)
+        .presentationDetents([.height(min(head + tall, Self.most))]).presentationDragIndicator(.visible).presentationBackground(Color(hex: 0x121214))
         .task { await inv.look() }
     }
 
@@ -1665,9 +2124,9 @@ struct InviteSheet: View {
             StepperRow(label: "New code every", value: Binding(get: { Double(l.rotate) }, set: { inv.change(["rotate": Int($0)]) }), min: 5, max: 30, step: 5) { "\(Int($0)) min" }
             }
         }
-        Color.clear.frame(height: 1).id("end settings")
         big("Stop inviting", Color.danger) { stopping = true }
             .confirmationDialog("Stop inviting?", isPresented: $stopping, titleVisibility: .visible) { Button("Stop inviting", role: .destructive) { Task { await inv.stop() } } } message: { Text("The link stops working and every guest is out. Songs already in the queue stay.") }
+        Color.clear.frame(height: 1).id("end settings")
     }
 
     private func arrow(_ open: Bool) -> some View { Sym("chevron.down", 12).foregroundStyle(Color.dimText).rotationEffect(.degrees(open ? 180 : 0)) }
@@ -1698,5 +2157,79 @@ struct InviteSheet: View {
 
     private func big(_ t: String, _ c: Color, _ f: @escaping () async -> Void) -> some View {
         Button { Task { await f() } } label: { Text(t).font(.q(16)).foregroundStyle(c).frame(maxWidth: .infinity, minHeight: 48).background(Color.surfaceHi, in: Capsule()) }.buttonStyle(PressStyle())
+    }
+}
+
+/// Joining somebody's invitation in the app: the code, whose it is, and then the same music at the same moment.
+struct JoinSheet: View {
+    @State private var tog = Together.shared
+    @State private var code = ""
+    @FocusState private var typing: Bool
+    @State private var tall: CGFloat = 300
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Join Invitation").font(.q(22)).foregroundStyle(Color.pink).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button { dismiss() } label: {
+                    Sym("xmark", 15).foregroundStyle(Color.midText).frame(width: 34, height: 34).background(Color.surfaceHi, in: Circle()).contentShape(Rectangle().inset(by: -8))
+                }.buttonStyle(PressStyle()).accessibilityLabel("Close")
+            }
+            .padding(.horizontal, 16).padding(.bottom, 24)
+            VStack(spacing: 20) {
+                switch tog.stage {
+                case .found(let name, let own):
+                    who(own ? "Your other device" : name, "Listen together")
+                    big("Join", .black, .white) { tog.join() }
+                case .waiting(let name):
+                    who(name.isEmpty ? "Your other device" : name, "Waiting to be let in")
+                    big("Cancel", Color.danger, Color.surfaceHi) { tog.cancel(); code = "" }
+                default:
+                    tiles
+                    if let o = tog.other { big("Join your other device" + (o.song?.title.map { ": \($0)" } ?? ""), .black, .white) { tog.joinOther() } }
+                }
+                if let f = tog.failed { Text(f).font(.q(14)).foregroundStyle(Color.danger).multilineTextAlignment(.center).frame(maxWidth: .infinity) }
+            }
+        }
+        .padding(.horizontal, 20).padding(.top, 24).padding(.bottom, 20)
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall = $0 }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .presentationDetents([.height(tall)]).presentationDragIndicator(.visible).presentationBackground(Color(hex: 0x121214))
+        .onAppear { typing = tog.stage == .typing }
+        .onChange(of: tog.failed) { _, f in if f != nil { code = ""; typing = true } }
+    }
+
+    private var tiles: some View {
+        ZStack {
+            TextField("", text: $code).focused($typing).textInputAutocapitalization(.characters).autocorrectionDisabled().keyboardType(.asciiCapable).textContentType(.oneTimeCode)
+                .foregroundStyle(.clear).tint(.clear).frame(height: 56).accessibilityLabel("Code")
+                .onChange(of: code) { _, c in
+                    let t = String(c.uppercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.prefix(6))
+                    if t != c { code = t; return }
+                    if t.count == 6 { typing = false; tog.find(["code": t]) } else if !t.isEmpty { tog.typing() }
+                }
+            HStack(spacing: 7) {
+                ForEach(0..<6, id: \.self) { i in
+                    let c = i < code.count ? String(Array(code)[i]) : ""
+                    Text(c).font(.q(28)).foregroundStyle(.white).frame(maxWidth: 46, minHeight: 56).background(Color.surfaceHi, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay { if typing, i == code.count { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.pink, lineWidth: 1.5) } }
+                }
+            }
+            .opacity(tog.stage == .looking ? 0.5 : 1).allowsHitTesting(false).accessibilityHidden(true)
+        }
+        .contentShape(Rectangle()).onTapGesture { typing = true }
+    }
+    private func who(_ name: String, _ sub: String) -> some View {
+        VStack(spacing: 4) {
+            Sym("person.2.fill", 26).foregroundStyle(Color.pink).frame(width: 64, height: 64).background(Color.surfaceHi, in: Circle()).padding(.bottom, 8)
+            Text(name).font(.q(22)).foregroundStyle(.white).lineLimit(1)
+            Text(sub).font(.q(15)).foregroundStyle(Color.dimText)
+        }.frame(maxWidth: .infinity)
+    }
+    private func big(_ t: String, _ c: Color, _ back: Color, _ f: @escaping () -> Void) -> some View {
+        Button(action: f) { Text(t).font(.q(16)).foregroundStyle(c).lineLimit(1).padding(.horizontal, 16).frame(maxWidth: .infinity, minHeight: 48).background(back, in: Capsule()) }.buttonStyle(PressStyle())
     }
 }

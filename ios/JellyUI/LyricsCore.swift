@@ -652,8 +652,9 @@ final class LiveSocket {
         // Jellyfin answers a WebSocket on any path with its own socket (it starts with ForceKeepAlive): this server has no
         // Monarth live connection yet, so it is left alone until the app is next opened
         if m.MessageType != nil, !connected { DebugLog.log("live", "jellyfin's socket, not monarth's: off"); close(); off = true; return }
-        if m.type == "hello" { connected = true; backoff = 2; DebugLog.log("live", "connected"); DebugLog.flush(); PlayerModel.shared.recheckNoLyrics(); return }
+        if m.type == "hello" { connected = true; ServerClock.shared.again(); Task { await Together.shared.look() }; backoff = 2; DebugLog.log("live", "connected"); DebugLog.flush(); PlayerModel.shared.recheckNoLyrics(); return }
         DebugLog.log("live", "\(m.type ?? "?") \(m.id ?? "")") // Monarth's own: from here the polling is only a fallback
+        if connected, m.type == "together" { Together.shared.told(text); return }
         if connected, m.type == "invite" { if let c = m.command { Invite.shared.obey(c) }; Invite.shared.nudge(); return } // (a guest's press is done straight from here)
         guard connected, let raw = m.id else { return }
         // the app's ids are the server's 32 hex characters; with or without dashes

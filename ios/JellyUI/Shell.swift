@@ -225,6 +225,7 @@ struct RootView: View {
         .overlay { ZStack { ToastLayer(); InviteNote() } }
         .sheet(item: Binding(get: { PlaylistEditor.shared.target }, set: { PlaylistEditor.shared.target = $0 })) { PlaylistSheet(target: $0) }
         .sheet(item: Binding(get: { SongEq.shared.song }, set: { SongEq.shared.song = $0 })) { SongEqSheet(it: $0).environment(player).environment(nav) }
+        .modifier(JoinHost())
         .sheet(isPresented: Binding(get: { Invite.shared.open }, set: { Invite.shared.open = $0 })) { InviteSheet() }
         .sheet(item: Binding(get: { Editor.shared.target }, set: { Editor.shared.target = $0 })) { EditScreen(id: $0.id) }
         .task { PlayerModel.shared.restore() } // the player bar as it was left
@@ -648,5 +649,20 @@ struct PullSpinner: View {
                 withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) { turn = 270 }
             }
             .accessibilityLabel(spinning ? "Refreshing" : "Pull to refresh")
+    }
+}
+
+/// The page to join an invitation, and the link that opens it: monarth://join?secret=…
+/// It is always asked of the person's own server, whatever the link names, and only joined once they say so.
+private struct JoinHost: ViewModifier {
+    @State private var tog = Together.shared
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: $tog.open) { JoinSheet() }.onOpenURL { u in
+            guard u.scheme == "monarth", u.host() == "join" else { return }
+            let q = URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems
+            guard let s = q?.first(where: { $0.name == "secret" })?.value, !s.isEmpty, s.count < 200 else { return }
+            tog.open = true
+            tog.find(["secret": s])
+        }
     }
 }

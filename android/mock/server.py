@@ -7,6 +7,7 @@ Sign in as demo / demo (administrator) or guest / guest (not one). For tests:
     GET  /__log?path=TEXT&since=N   requests received (POST /__log/clear empties it)
     POST /__set {"name": value}     see SWITCHES; {"reset": true} puts everything back
     POST /__guest {"name": "Sam"}   a guest asks to come in; {"name": "Sam", "song": 7} asks for a song ("external": true: not in the library; "place": "next", "last" or "now"; "do": "next" … or "jump" with "key")
+    POST /__room {"start": [4, 9]}  a pretended device has a room to listen along with; "do", "add", "remove", "end", "want": see room()
     POST /__push {...}              sends that message to every open /Monarth/Live connection
 """
 import argparse
@@ -44,6 +45,7 @@ SWITCHES = {
     "invitehome": False,   # no public address is known: an invitation can't be made
     "invitelost": 0,       # that many answers about a request are lost on their way: it is done, and the app hears of a failure
     "invitelate": 0,       # that many of the next looks at the invitation are answered 1.5 s late, with what was so before
+    "joinwait": 0,         # that many times a device that wants to join is told to wait for the host
     "inviteaway": False,   # the invitation belongs to another device of the account
     "invite": False,       # guests can be let into the queue (/Monarth/Invite)
     "mix": True,           # songs can join (/Monarth/Mix); off: a server that doesn't know it
@@ -84,7 +86,8 @@ class State:
         self.reset()
 
     def reset(self):
-        self.invite = None
+        self.invite = self.room = None
+        self.code = "8HFVCG"
         self.sw = json.loads(json.dumps(SWITCHES))
         self.lib = data.Library()
         self.uploads = {}
@@ -674,6 +677,8 @@ class H(BaseHTTPRequestHandler):
             return self.ok(S.sw)
         if p == "/__guest":
             return self.ok(guest(self.json({}) or {}))
+        if p == "/__room":
+            return self.ok(room(self.json({}) or {}))
         if p == "/__push":
             S.push(self.json({}))
             return self.ok({"to": len(S.sockets)})
@@ -1452,6 +1457,210 @@ def _(h):
     if not invited(h):
         raise Bad(404)
     h.send(204, b"")
+
+
+# listening together: one room, with this app's device and one that is only pretended (POST /__room)
+
+def ms():
+    return time.time() * 1000
+
+
+def bad(code, why):
+    raise Bad(code, json.dumps({"error": why}))
+
+
+def entry(o, by="admin"):
+    it = S.find(o["itemId"])
+    return {"key": o["key"], "itemId": o["itemId"], "title": it and it["Name"], "artist": ", ".join((it or {}).get("Artists") or []), "external": False,
+            "length": (it or {}).get("RunTimeTicks", 0) / 10000 or o.get("length") or 60000, "by": by, "rid": o.get("rid")}
+
+
+class Room:
+    def __init__(self, owner):
+        self.id, self.rev, self.qrev, self.queue, self.owner, self.inside, self.may, self.line = "room1", 1, 1, [], owner, False, "control", None
+
+    def at(self):
+        """the song and place by now, as the devices work it out too"""
+        l = self.line
+        if not l or not l["playing"]:
+            return l and l["key"], l and l["position"], False
+        i, pos = [x["key"] for x in self.queue].index(l["key"]), l["position"] + max(0, ms() - l["at"])
+        while pos >= self.queue[i]["length"]:
+            pos -= self.queue[i]["length"]
+            if l["repeat"] != "one":
+                i += 1
+            if i >= len(self.queue):
+                i = 0
+                if l["repeat"] != "all":
+                    return self.queue[0]["key"], 0, False
+        return self.queue[i]["key"], pos, True
+
+    def set(self, key, pos, playing, lead, loading=False, repeat=None):
+        l = next(x["length"] for x in self.queue if x["key"] == key)
+        self.line = {"key": key, "playing": playing, "loading": loading, "position": pos, "at": ms() + lead, "length": l, "repeat": repeat or (self.line or {}).get("repeat") or "none"}
+
+    def tell(self, queue=False):
+        self.rev += 1
+        self.qrev += queue
+        S.push({"type": "together", "room": self.id, "rev": self.rev, "queueRev": self.qrev, "now": ms(), "timeline": self.line})
+
+    def shown(self):
+        d = [{"id": "d1", "name": "admin", "device": None, "you": self.owner, "owner": True, "fill": True}, {"id": "d2", "name": "kid", "device": None, "you": not self.owner, "owner": False, "fill": False}]
+        r = {"id": self.id, "rev": self.rev, "queueRev": self.qrev, "owner": self.owner, "name": "admin", "in": self.inside, "devices": d}
+        if self.inside:
+            r.update(may="control" if self.owner else self.may, timeline=self.line, queue=self.queue)
+        else:
+            r["song"] = {"title": "Line By Line", "artist": "The Calibration Choir"}
+        return r
+
+    def do(self, o):
+        if not self.line:
+            bad(409, "nothing_playing")
+        key, pos, on = self.at()
+        what, keys = o["do"], [x["key"] for x in self.queue]
+        if o.get("from") and o["from"] != key and what != "jump":
+            bad(409, "changed")
+        i = keys.index(key)
+        if what == "play":
+            self.set(key, pos, True, 600)
+        elif what == "pause":
+            self.set(key, pos, False, 0)
+        elif what == "seek":
+            self.set(key, o["position"], on, 900 if on else 0)
+        elif what == "repeat":
+            self.set(key, pos, on, 0, repeat=o["repeat"])
+        elif what == "previous" and pos > 3000:
+            self.set(key, 0, True, 900)
+        elif what in ("next", "previous", "jump"):
+            to = o["key"] if what == "jump" else keys[max(0, i - 1)] if what == "previous" else keys[(i + 1) % len(keys)]
+            self.set(to, 0, True, 8000, loading=True)
+        else:
+            bad(400, "do")
+        self.tell()
+
+
+def answer(h, **more):
+    return h.ok(dict({"v": 1, "now": ms(), "room": S.room.shown() if S.room and (S.room.owner or S.room.inside) else None}, **more))
+
+
+@on("/Monarth/Together", "GET POST DELETE")
+def _(h):
+    if h.command == "GET":
+        return answer(h)
+    if h.command == "DELETE":
+        if S.room and S.room.owner:
+            S.room = None
+        elif S.room:
+            S.room.inside = False
+        return h.send(204, b"")
+    if S.room:
+        bad(409, "room_there")
+    o = h.json({})
+    r = S.room = Room(True)
+    r.inside, r.queue = True, [entry(x) for x in o["songs"]]
+    r.set(r.queue[o["index"]]["key"], o["position"], o["playing"], 600 if o["playing"] else 0, repeat=o["repeat"])
+    r.tell()
+    answer(h)
+
+
+@on("/Monarth/Together/Join", "POST")
+def _(h):
+    o = h.json({}) or {}
+    if o.get("code", S.code) != S.code or not S.room or o.get("secret", "s3cret") != "s3cret":
+        bad(404, "no_code")
+    if o.get("look"):
+        return answer(h, state="found", name="admin", own=S.room.owner, room=None)
+    if S.sw["joinwait"] > 0:
+        S.sw["joinwait"] -= 1
+        return answer(h, state="waiting", name="admin", secret="s3cret", room=None)
+    S.room.inside = True
+    answer(h, secret="s3cret")
+
+
+@on("/Monarth/Together/Do", "POST")
+def _(h):
+    if not S.room or not S.room.inside:
+        bad(404, "no_room")
+    if not S.room.owner and S.room.may == "none":
+        bad(403, "no_playback")
+    S.room.do(h.json({}))
+    answer(h)
+
+
+@on("/Monarth/Together/Ready", "POST")
+def _(h):
+    r, o = S.room, h.json({})
+    if r and r.line and r.line["loading"] and r.line["key"] == o["key"]:
+        r.set(o["key"], r.line["position"], True, 500)
+        r.tell()
+    h.ok({"now": ms(), "rev": r.rev})
+
+
+@on("/Monarth/Together/Here", "POST")
+def _(h):
+    if not S.room or not S.room.inside:
+        bad(404, "no_room")
+    h.ok({"now": ms(), "rev": S.room.rev, "queueRev": S.room.qrev})
+
+
+@on("/Monarth/Together/Queue", "PUT")
+def _(h):
+    r, o = S.room, h.json({})
+    if o["rev"] != r.qrev:
+        bad(409, "changed")
+    if not r.owner and r.may != "control":
+        bad(403, "no_playback")
+    had, (key, pos, on) = {x["key"]: x for x in r.queue}, r.at() if r.line else (None, 0, False)
+    order = [x["key"] for x in r.queue]
+    r.queue = [had.get(x["key"]) or entry(x) for x in o["songs"]]
+    keys = [x["key"] for x in r.queue]
+    if o.get("play") and o["play"] != key:
+        r.set(o["play"], 0, True, 8000, loading=True)
+    elif not keys:
+        r.line = None
+    elif key in keys:
+        r.set(key, pos + (ms() - r.line["at"] if r.line["at"] > ms() else 0), on, 0) if r.line["at"] <= ms() else None
+    else:
+        after = [k for k in order[order.index(key) + 1:] if k in keys] if key else []
+        r.set((after or keys)[0], 0, True, 8000, loading=True)
+    r.tell(True)
+    answer(h)
+
+
+@on("/Monarth/Together/Add", "POST")
+def _(h):
+    r, o = S.room, h.json({})
+    r.queue.append(entry({"key": "add%d" % (len(r.queue) + 1), "itemId": o["itemId"]}, "kid"))
+    r.tell(True)
+    h.ok({"state": "accepted", "place": o["place"]})
+
+
+def room(o):
+    """the pretended device: {"start": [songs], "may"}: the host of a room, which the app can join; {"do": …} presses something; {"add": song},
+    {"remove": n}, {"end": true}; {"want": true}: a guest wants to listen along with the app"""
+    r = S.room
+    if "start" in o:
+        r = S.room = Room(False)
+        r.may, S.code = o.get("may", "control"), o.get("code", "8HFVCG")
+        r.queue = [entry({"key": "p%d" % i, "itemId": "50%030d" % n}) for i, n in enumerate(o["start"])]
+        r.set("p0", o.get("position", 0), True, 600)
+    elif o.get("want"):
+        S.push({"type": "together", "want": True})
+    elif o.get("end"):
+        S.room = None
+        S.push({"type": "together", "room": r.id, "ended": True})
+    elif "add" in o:
+        r.queue.append(entry({"key": "m%d" % len(r.queue), "itemId": "50%030d" % o["add"]}))
+        r.tell(True)
+    elif "remove" in o:
+        del r.queue[o["remove"]]
+        r.tell(True)
+    elif "do" in o:
+        if o["do"] == "jump":
+            o["key"] = r.queue[o["to"]]["key"]
+        r.do(o)
+    k = r.at() if r and r.line else None
+    return {"now": ms(), "at": k, "queue": [x["title"] for x in r.queue] if r else None}
 
 
 @on("/Monarth/Invite/Now", "PUT")
