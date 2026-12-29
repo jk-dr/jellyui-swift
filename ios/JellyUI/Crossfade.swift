@@ -295,10 +295,10 @@ enum Mixes {
     /// false: an older server, asked for one pair at a time
     @MainActor static var queues = true
     /// Says which songs come next; nil: no answer. It takes the place of what this device said before.
-    @MainActor static func queue(_ ids: [String], at s: Double, paused: Bool) async -> Ahead? {
-        guard queues else { return nil }
+    static func queue(_ ids: [String], at s: Double, paused: Bool) async -> Ahead? {
+        guard await queues else { return nil }
         do { return try JSONDecoder().decode(Ahead.self, from: try await Api.request("/Monarth/Mix/Queue", method: "PUT", body: ["ids": ids, "position": (s * 10).rounded() / 10, "paused": paused] as [String: Any], quiet: true)) }
-        catch let e as ApiError { if e.status == 404 || e.status == 405 { queues = false }; return nil }
+        catch let e as ApiError { if e.status == 404 || e.status == 405 { await MainActor.run { queues = false } }; return nil }
         catch { return nil }
     }
 

@@ -631,10 +631,11 @@ private func rel(_ d: String?) -> String {
 }
 
 extension ISO8601DateFormatter {
+    private static let fine: ISO8601DateFormatter = { let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f }()
+    private static let plain: ISO8601DateFormatter = { let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime]; return f }()
     static func flexible(_ s: String) -> Date? {
-        let a = ISO8601DateFormatter(); a.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let a = fine, b = plain
         if let d = a.date(from: s) { return d }
-        let b = ISO8601DateFormatter(); b.formatOptions = [.withInternetDateTime]
         if let d = b.date(from: s) { return d }
         // Jellyfin writes 7 fraction digits: cut them to 3
         if let dot = s.firstIndex(of: ".") {

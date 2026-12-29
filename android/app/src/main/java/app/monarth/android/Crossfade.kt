@@ -290,7 +290,10 @@ object Mixes {
     /** Says which songs come next; null: no answer. It takes the place of what this device said before. */
     suspend fun queue(ids: List<String>, at: Double, paused: Boolean): Ahead? {
         if (!queues) return null
-        return try { Ahead.read(String(Api.request("/Monarth/Mix/Queue", method = "PUT", body = mapOf("ids" to ids, "position" to Math.round(at * 10) / 10.0, "paused" to paused), quiet = true, keep = false))) }
+        return try {
+            val got = Api.request("/Monarth/Mix/Queue", method = "PUT", body = mapOf("ids" to ids, "position" to Math.round(at * 10) / 10.0, "paused" to paused), quiet = true, keep = false)
+            withContext(Dispatchers.Default) { Ahead.read(String(got)) } // (up to four whole plans: not read on the main thread)
+        }
         catch (e: CancellationException) { throw e } catch (e: ApiError) { if (e.status == 404 || e.status == 405) queues = false; null } catch (e: Exception) { null }
     }
 

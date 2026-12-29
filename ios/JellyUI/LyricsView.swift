@@ -548,7 +548,56 @@ enum LyricsFit {
 }
 
 /// how tall each row is, once it has been laid out
-private final class Tall { var of: [LyricLine.ID: CGFloat] = [:] }
+private final class Tall {
+    private var of: [LyricLine.ID: CGFloat] = [:]
+    /// the heights measured before a song's lines are shown, for the width of this screen
+    private static var known: [LyricLine.ID: CGFloat] = [:], width: CGFloat = 0
+    static func has(_ id: LyricLine.ID) -> Bool { width == UIScreen.main.bounds.width && known[id] != nil }
+    static func keep(_ id: LyricLine.ID, _ h: CGFloat) {
+        let w = UIScreen.main.bounds.width
+        if w != width || known.count > 3000 { known = [:]; width = w }
+        known[id] = h
+    }
+    subscript(_ id: LyricLine.ID) -> CGFloat? {
+        get { of[id] ?? (Self.has(id) ? Self.known[id] : nil) }
+        set {
+            #if DEBUG
+            if of[id] == nil, let k = self[id], let h = newValue, abs(k - h) > 0.01 { DebugLog.log("tall", "measured \(k), is \(h)") }
+            #endif
+            of[id] = newValue
+        }
+    }
+}
+
+/// Finds out how tall the next song's lines are while this one plays, a row at a time and unseen. When that song comes up only the lines
+/// near the sung one are laid out: all of them at once held the screen up in the middle of a join.
+struct LyricMeasure: View {
+    let song: Item, player: PlayerModel
+    @State private var line: LyricLine?
+    var body: some View {
+        ZStack { if let line {
+            LyricRow(ink: .white, line: line, size: 30, active: false, level: 0, playing: false, player: SongTime(song.id, player))
+                .frame(width: UIScreen.main.bounds.width - 82) // (the column leaves 46 on the right, and has 18 on both sides)
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { Tall.keep(line.id, $0) }
+                .id(line.id)
+        } }
+        .frame(width: 0, height: 0).hidden().allowsHitTesting(false).accessibilityHidden(true)
+        .task(id: song.id) {
+            // (not in the first moments of a song, when much else happens)
+            try? await Task.sleep(for: .seconds(4))
+            // (never an outside song's: asking for its lyrics puts it in the library)
+            guard !Task.isCancelled, !player.isOnline(song), let l = await LyricsStore.shared.load(song), l.contains(where: { $0.t != nil }) else { return }
+            for x in l where !Tall.has(x.id) {
+                while player.joining || Away.shared.on { try? await Task.sleep(for: .milliseconds(500)); if Task.isCancelled { return } }
+                line = x
+                try? await Task.sleep(for: .milliseconds(50))
+                if Task.isCancelled { return }
+            }
+            line = nil
+        }
+    }
+}
 
 private final class Slide {
     private var past: [(at: Double, y: CGFloat)] = []
@@ -646,6 +695,7 @@ struct LyricsView: View {
         let first = lines.firstIndex { !$0.brk } ?? 0
         let past = synced && idx > first && clock.fill != first
         let byHand = (browsing || !synced) && scrolled
+        let opens = synced && clock.sidx < 0 ? { let t = time.now; return lines.lastIndex { ($0.t ?? .infinity) <= t } ?? 0 }() : nil
         ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -666,7 +716,7 @@ struct LyricsView: View {
                             let near = i > idx && (i <= focus + 1 || (i <= focus + 2 && (l.t ?? 1e9) - (lines[focus].t ?? 0) <= 2.5))
                             Group {
                             // away from the sung line: only its height, as measured when it was first laid out
-                            if synced, far(i), let h = tall.of[l.id] { Color.clear.frame(height: h) } else {
+                            if synced, far(i) || unseenYet(i, first: opens), let h = tall[l.id] { Color.clear.frame(height: h) } else {
                             LyricRow(
                                 ink: ink, line: l, size: 30,
                                 active: isActive || filling || !synced,
@@ -688,7 +738,7 @@ struct LyricsView: View {
                                     player.seek(to: to); hold = .distantPast; Task { try? await Task.sleep(for: .milliseconds(60)); start() } } }
                             )
                             .equatable()
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall.of[l.id] = $0 }
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { tall[l.id] = $0 }
                             }
                             }
                             // culling: rows well away from the sung line are not drawn (no text, no blur), only kept for the layout.
@@ -849,7 +899,7 @@ struct LyricsView: View {
         let s = clock.sidx, i = clock.idx
         guard raised > 0.5, i >= 0, s > i, lines.indices.contains(s), tallness > 0, shown > 0 else { return s }
         let a = clock.fill >= 0 ? min(clock.fill, i) : i
-        let all = (a...s).reduce(CGFloat(0)) { $0 + (tall.of[lines[$1].id] ?? 0) } - 2 * LyricsFit.pad
+        let all = (a...s).reduce(CGFloat(0)) { $0 + (tall[lines[$1].id] ?? 0) } - 2 * LyricsFit.pad
         return all <= shown - tallness * 0.09 ? s : i
     }
     /// Over the small queue only a few lines are in view, and the column moves on to the next line a moment before the last one is sung out:
@@ -866,7 +916,7 @@ struct LyricsView: View {
     private func nudged(same: Bool, keep: Bool) -> CGFloat {
         let s = goal, i = clock.idx, h = tallness
         guard s >= 0, i >= 0, lines.indices.contains(max(s, i)), h > 0, shown > 0 else { return 0 }
-        return LyricsFit.shift(s: s, sung: i, fill: clock.fill, height: { tall.of[lines[$0].id] ?? 0 }, inset: topInset, h: h, rest: Self.rest, lift: Self.lift * max(0, h - 90), top: h * 0.09, bottom: shown, now: keep ? nudge : nil, same: same)
+        return LyricsFit.shift(s: s, sung: i, fill: clock.fill, height: { tall[lines[$0].id] ?? 0 }, inset: topInset, h: h, rest: Self.rest, lift: Self.lift * max(0, h - 90), top: h * 0.09, bottom: shown, now: keep ? nudge : nil, same: same)
     }
     /// The same for the first moments on the screen, over and over.
     private func rescue(_ proxy: ScrollViewProxy) {
@@ -881,6 +931,11 @@ struct LyricsView: View {
     }
 
     /// a row more than 8 lines above or 12 below the sung one (the screen shows about 4 above and 6 below)
+    /// before the clock has found its line: far from where the song is (`first`)
+    private func unseenYet(_ i: Int, first: Int?) -> Bool {
+        guard let first, !browsing, clock.sidx < 0 else { return false }
+        return i < first - 8 || i > first + 12
+    }
     private func far(_ i: Int) -> Bool {
         guard !browsing, clock.sidx >= 0 else { return false }
         return i < clock.sidx - 8 || i > clock.sidx + 12
