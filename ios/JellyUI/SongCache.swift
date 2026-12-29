@@ -52,7 +52,8 @@ enum DebugLog {
 /// to the one playing are fetched ahead of time. The oldest-used songs go first when the size limit is reached.
 final class SongCache {
     static let shared = SongCache()
-    private struct Entry: Codable { var size: Int; var at: Double }
+    /// `held`: a song the library lacks, fetched to be mixed and not heard yet: it isn't listed with the saved songs, and is gone at the next launch
+    private struct Entry: Codable { var size: Int; var at: Double; var held: Bool? }
     private var manifest: [String: Entry]
     private let dir: URL
     private let lock = NSLock()
@@ -75,7 +76,7 @@ final class SongCache {
         // songs can be fetched again: they are left out of iCloud and computer backups
         var rv = URLResourceValues(); rv.isExcludedFromBackup = true
         var d0 = dir; try? d0.setResourceValues(rv)
-        if let d = UserDefaults.standard.data(forKey: "songcache"), let m = try? JSONDecoder().decode([String: Entry].self, from: d) { manifest = m } else { manifest = [:] }
+        if let d = UserDefaults.standard.data(forKey: "songcache"), let m = try? JSONDecoder().decode([String: Entry].self, from: d) { manifest = m.filter { $0.value.held != true } } else { manifest = [:] }
         // the manifest and the folder agree: a file with no entry (the app quit before the save) is removed, an entry with no file is dropped
         let onDisk = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
         let ids = Set(onDisk.map { ($0 as NSString).deletingPathExtension })
@@ -182,7 +183,7 @@ final class SongCache {
     /// The songs on this device, the most recently played first (the ones whose details are known).
     func savedItems() -> [Item] {
         lock.lock(); defer { lock.unlock() }
-        return manifest.sorted { $0.value.at > $1.value.at }.compactMap { metas[$0.key] }
+        return manifest.filter { $0.value.held != true }.sorted { $0.value.at > $1.value.at }.compactMap { metas[$0.key] }
     }
 
     private var exts: [String: String] = Dictionary(uniqueKeysWithValues: (UserDefaults.standard.dictionary(forKey: "songexts") as? [String: String] ?? [:]).map { ($0.key, $0.value) })
@@ -342,7 +343,28 @@ final class SongCache {
     /// the song that plays, at once: it streams, and can't be put at an exact place (listening together)
     /// online songs the server has filed since: files like any other now, whatever the details kept here still say
     private var filed: Set<String> = []
-    func nowFiled(_ id: String) { lock.lock(); filed.insert(id); bad.remove(id); lock.unlock() }
+    func nowFiled(_ id: String) {
+        lock.lock(); filed.insert(id); bad.remove(id); held[id] = nil
+        if manifest[id]?.held != nil { manifest[id]?.held = nil; save() }
+        lock.unlock()
+    }
+    /// where the server keeps songs the library lacks, and how large they are
+    private var held: [String: (path: String, size: Int64)] = [:]
+    /// A song the library lacks, which the server has fetched to mix: saved from where it is kept, so that nothing is filed.
+    func hold(_ it: Item, _ path: String, size: Int64?) {
+        let s = Settings.shared
+        guard s.songCache, path.hasPrefix("/Monarth/"), let size else { return }
+        remember([it])
+        lock.lock()
+        // (thrown away and fetched again by the server it can be another file)
+        let same = manifest[it.id].map { $0.held != true || Int64($0.size) == size } ?? false
+        guard onWifi || !s.songCacheWifi, !filed.contains(it.id), !busy.contains(it.id), !bad.contains(it.id), !same else { lock.unlock(); return }
+        held[it.id] = (path, size)
+        running += 1
+        lock.unlock()
+        DebugLog.log("songcache", "an outside song is fetched, not filed")
+        download(it.id)
+    }
     private func isFile(_ it: Item) -> Bool { lock.lock(); defer { lock.unlock() }; return !it.isVirtual || filed.contains(it.id) }
 
     func fetch(_ it: Item) {
@@ -388,7 +410,8 @@ final class SongCache {
     private func download(_ id: String) {
         // a copy kept for later, not a play: the request says so, so the server doesn't file a Discover song for it;
         // `lib=1`: the library copy (tags, cover), never the bytes a just-saved online song was streamed as
-        guard let url = Api.keyed("/Audio/\(id)/stream", ["static": true, "lib": 1, "deviceId": Session.shared.deviceId, "prefetch": 1]) else { return }
+        lock.lock(); let kept = held[id]; lock.unlock()
+        guard let url = kept.map({ Api.keyed($0.path, [:]) }) ?? Api.keyed("/Audio/\(id)/stream", ["static": true, "lib": 1, "deviceId": Session.shared.deviceId, "prefetch": 1]) else { return }
         // read on the caller's thread (the main thread), not on the download's
         let limit = Settings.shared.songCacheMb * 1_048_576
         lock.lock()
@@ -415,7 +438,7 @@ final class SongCache {
             do { try FileManager.default.moveItem(at: tmp, to: dest) } catch { return }
             let size = (try? FileManager.default.attributesOfItem(atPath: dest.path)[.size] as? Int) ?? 0
             self.lock.lock()
-            self.manifest[id] = Entry(size: size, at: Date().timeIntervalSince1970)
+            self.manifest[id] = Entry(size: size, at: Date().timeIntervalSince1970, held: kept != nil && !self.filed.contains(id) ? true : nil)
             self.trim(limit: limit)
             self.save()
             let meta = self.metas[id]

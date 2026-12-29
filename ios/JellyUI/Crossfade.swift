@@ -32,6 +32,8 @@ struct MixPlan: Decodable {
     var stems: Bool?
     struct Low: Decodable { var clipBytes: Int64? }
     var sizeA: Int64?, sizeB: Int64?
+    /// where the file of a song lies that the server has fetched without putting it in the library
+    var heldA: String?, heldB: String?
 }
 
 /// A plan that can be played: every number is there and makes sense.
@@ -274,7 +276,7 @@ enum Mixes {
     }
     /// Asks the server whether it does: when the app is opened or signed in, and when the connection is back.
     static func look() async {
-        do { _ = try await Api.request("/Monarth/Mix/Keep", quiet: true, live: true, keep: false); await MainActor.run { supported = true; queues = true } }
+        do { _ = try await Api.request("/Monarth/Mix/Keep", quiet: true, live: true, keep: false); await MainActor.run { supported = true; queues = true; fetches = true } }
         catch let e as ApiError { if e.status == 404 { await MainActor.run { supported = false } } } catch {}
     }
     private static let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("mixes", isDirectory: true)
@@ -287,6 +289,8 @@ enum Mixes {
             init(from d: Decoder) throws { let c = try d.container(keyedBy: Keys.self); a = try c.decode(String.self, forKey: .a); b = try c.decode(String.self, forKey: .b); plan = try? MixPlan(from: d) }
         }
         var pairs: [Pair]
+        /// how many of the songs after the playing one are fetched when the library doesn't have them (nothing is filed). nil: an older server
+        var holds: Int?
         func plan(_ a: String, _ b: String) -> MixPlan? {
             func bare(_ s: String) -> String { s.replacingOccurrences(of: "-", with: "").lowercased() }
             return pairs.first { bare($0.a) == bare(a) && bare($0.b) == bare(b) }?.plan
@@ -294,11 +298,18 @@ enum Mixes {
     }
     /// false: an older server, asked for one pair at a time
     @MainActor static var queues = true
+    /// songs the library lacks are fetched and mixed without being filed (until the server is seen not to)
+    @MainActor static var holds: Bool { queues && fetches }
+    @MainActor private static var fetches = true
     /// Says which songs come next; nil: no answer. It takes the place of what this device said before.
     static func queue(_ ids: [String], at s: Double, paused: Bool) async -> Ahead? {
         guard await queues else { return nil }
-        do { return try JSONDecoder().decode(Ahead.self, from: try await Api.request("/Monarth/Mix/Queue", method: "PUT", body: ["ids": ids, "position": (s * 10).rounded() / 10, "paused": paused] as [String: Any], quiet: true)) }
-        catch let e as ApiError { if e.status == 404 || e.status == 405 { await MainActor.run { queues = false } }; return nil }
+        do {
+            let a = try JSONDecoder().decode(Ahead.self, from: try await Api.request("/Monarth/Mix/Queue", method: "PUT", body: ["ids": ids, "position": (s * 10).rounded() / 10, "paused": paused] as [String: Any], quiet: true))
+            if !ids.isEmpty { let on = (a.holds ?? 0) > 0; await MainActor.run { fetches = on } }
+            return a
+        }
+        catch let e as ApiError { if e.status == 400 { await MainActor.run { fetches = false } }; if e.status == 404 || e.status == 405 { await MainActor.run { queues = false } }; return nil }
         catch { return nil }
     }
 
