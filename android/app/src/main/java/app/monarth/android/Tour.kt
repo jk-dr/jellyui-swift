@@ -79,6 +79,9 @@ object Tour {
                 if (r == "queue") { delay(1500); openQueue = true }
             }
             "notifications" -> Notes.show()
+            // the log's tests: an app that is busy for longer than Android allows, and one short hold-up
+            "freeze" -> { DebugLog.log("tour", "freezes"); Thread.sleep(60_000) }
+            "holdup" -> { Nav.tab = RootTab.settings; delay(3000); Thread.sleep(700) }
             "edit-movie", "edit-show", "edit-episode", "edit-song", "edit-album" -> first(mapOf("movie" to "Movie", "show" to "Series", "episode" to "Episode", "song" to "Audio", "album" to "MusicAlbum").getValue(r.drop(5)))?.let { Editor.open(it.id) }
             else -> if (r.startsWith("play-")) Nav.play = PlayRequest(r.drop(5)) // an item's id
             else if (r.startsWith("tmdb-")) Nav.play = PlayRequest(tmdb = r.drop(5))

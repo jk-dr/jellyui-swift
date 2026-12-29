@@ -22,6 +22,8 @@ android {
         targetSdk = 36
         versionCode = 23
         versionName = "1.0.0"
+        // which version of the code this is (the log says it: the version's number stays the same)
+        buildConfigField("String", "COMMIT", "\"${runCatching { providers.exec { commandLine("git", "rev-parse", "--short=8", "HEAD") }.standardOutput.asText.get().trim() }.getOrDefault("")}\"")
         buildConfigField("boolean", "DOORS", "false") // the tests' own ways in (Tour)
     }
     signingConfigs {
