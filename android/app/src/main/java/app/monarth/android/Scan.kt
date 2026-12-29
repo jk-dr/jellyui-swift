@@ -77,7 +77,8 @@ fun Finder(camera: String, on: Boolean, read: (String) -> Unit) {
     val c = LocalContext.current; val activity = LocalActivity.current
     var allowed by remember { mutableStateOf(Scan.allowed(c)) }; var asked by remember { mutableStateOf(allowed) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed = it; asked = true }
-    LaunchedEffect(Unit) { if (!allowed) ask.launch(Manifest.permission.CAMERA) }
+    // (not while an invitation's link is looked up: it needs no camera)
+    LaunchedEffect(on) { if (on && !allowed && !asked) { kotlinx.coroutines.delay(200); ask.launch(Manifest.permission.CAMERA) } }
     LifecycleResumeEffect(Unit) { allowed = Scan.allowed(c); onPauseOrDispose { } }
     val shape = RoundedCornerShape(24.dp)
     if (!allowed && asked) {

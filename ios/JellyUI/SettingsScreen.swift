@@ -2463,6 +2463,8 @@ struct JoinSheet: View {
     /// the code last read: a picture held before the camera is read many times a second
     @State private var seen: (code: [String: String], at: Date)?
     @Environment(\.dismiss) private var dismiss
+    /// the camera is waiting for a code
+    private var asks: Bool { if case .typing = tog.stage { return !manual }; return false }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -2501,7 +2503,9 @@ struct JoinSheet: View {
         .frame(maxHeight: .infinity, alignment: .top)
         .presentationDetents([.height(tall)]).presentationDragIndicator(.visible).presentationBackground(Color(hex: 0x121214))
         .animation(.easeInOut(duration: 0.2), value: manual)
-        .task {
+        // (not while an invitation's link is looked up: it needs no camera)
+        .task(id: asks) {
+            guard asks, (try? await Task.sleep(for: .milliseconds(200))) != nil else { return }
             if camera == .notDetermined, AVCaptureDevice.default(for: .video) != nil { _ = await AVCaptureDevice.requestAccess(for: .video); camera = AVCaptureDevice.authorizationStatus(for: .video) }
         }
         .task { await tog.askDigits() }
