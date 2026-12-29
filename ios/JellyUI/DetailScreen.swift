@@ -944,7 +944,8 @@ private struct DetailHero: View {
 private struct ItemPreview: View {
     let id: String
     let start: Double
-    @State private var player = AVPlayer()
+    @State private var box = PlayerBox()
+    private var player: AVPlayer { box.player }
     @State private var shown = false
 
     var body: some View {

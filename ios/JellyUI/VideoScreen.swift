@@ -365,13 +365,17 @@ private enum VTray { case episodes, subs, speed, more, quality, cast, similar }
 private let SPEEDS: [Float] = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
 private func speedText(_ s: Float) -> String { String(format: "%g", s) + "x" }
 
+/// a view's player, made once (made with the view, there was a new one at each of its changes)
+final class PlayerBox { lazy var player = AVPlayer() }
+
 struct Stage: View {
     let pb: VideoModel
     var onExit: () -> Void
     private let settings = Settings.shared
     @Environment(Nav.self) private var nav
 
-    @State private var player = AVPlayer()
+    @State private var box = PlayerBox()
+    private var player: AVPlayer { box.player }
     @State private var layer: AVPlayerLayer?
     @State private var pip: AVPictureInPictureController?
     /// popped out with the button (not by leaving the app): it stays out when the app is opened again

@@ -559,6 +559,7 @@ struct NowPlaying: View {
             Color(hex: 0x0a0a0c)
             // the backdrop is there from the first frame (it came in late and faded up from black)
             BackdropView(cover: cover, playing: pm.lit, smooth: pm.smoothChange, pair: pair, tint: tint).allowsHitTesting(false)
+            if late, showLyrics, let n = pm.next, n.id != it?.id { LyricMeasure(song: n, player: pm) }
             if late, let g = Grain.image { Image(uiImage: g).resizable(resizingMode: .tile).allowsHitTesting(false) }
 
             // the lyrics column: 76 under the safe area, 222 above the bottom; the sung line rests in its middle
@@ -1279,13 +1280,15 @@ let SHARE_D = "M12 14.6V3.4M8.2 7l3.8-3.8L15.8 7M8 10.4H6.8a2 2 0 0 0-2 2v6.2a2 
 /// Where the song can be sent. Pink while it plays on other speakers.
 private struct ShareButton: View {
     let ink: Ink
-    @State private var away = ShareButton.elsewhere
-    @State private var picker = AVRoutePickerView()
+    @State private var away = false
+    /// (made once, when it is first shown: made with the button, there was a new one at every change of the screen)
+    fileprivate final class Picker { lazy var view = AVRoutePickerView() }
+    @State private var picker = Picker()
     private var waiting: Int { Invite.shared.waiting }
     private static var elsewhere: Bool { AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .airPlay } }
     var body: some View {
         Menu {
-            Button { RoutePicker.open(picker) } label: { Label("AirPlay", systemImage: "airplayaudio") }
+            Button { RoutePicker.open(picker.view) } label: { Label("AirPlay", systemImage: "airplayaudio") }
             if Together.shared.guest {
                 Button(role: .destructive) { Together.shared.leave() } label: { Label("Leave \(Together.shared.room?.name ?? "Invitation")", sym: "rectangle.portrait.and.arrow.right") }
             } else if Invite.shared.can {
@@ -1301,16 +1304,17 @@ private struct ShareButton: View {
                 .overlay(alignment: .topTrailing) { if waiting > 0 { Circle().fill(Color.pink).frame(width: 9, height: 9).offset(x: 3, y: -1) } } // somebody waits for an answer
                 .frame(width: 46, height: 46).contentShape(Rectangle())
         }
-        .background { RoutePicker(view: picker).frame(width: 46, height: 46).opacity(0.02).allowsHitTesting(false).accessibilityHidden(true) }
+        .background { RoutePicker(picker: picker).frame(width: 46, height: 46).opacity(0.02).allowsHitTesting(false).accessibilityHidden(true) }
         .accessibilityLabel("Share").accessibilityValue(waiting > 0 ? "\(waiting) waiting" : "")
+        .onAppear { away = Self.elsewhere }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification).receive(on: DispatchQueue.main)) { _ in away = Self.elsewhere }
     }
 }
 /// Apple's own list of places to play on (Apple TVs, HomePods, speakers, headphones). It opens only from its own button, which is kept
 /// unseen behind ours.
 private struct RoutePicker: UIViewRepresentable {
-    let view: AVRoutePickerView
-    func makeUIView(context: Context) -> AVRoutePickerView { view.backgroundColor = .clear; view.prioritizesVideoDevices = false; return view }
+    let picker: ShareButton.Picker
+    func makeUIView(context: Context) -> AVRoutePickerView { let view = picker.view; view.backgroundColor = .clear; view.prioritizesVideoDevices = false; return view }
     func updateUIView(_ v: AVRoutePickerView, context: Context) {}
     static func open(_ v: AVRoutePickerView) {
         let b = v.subviews.compactMap { $0 as? UIButton }.first
