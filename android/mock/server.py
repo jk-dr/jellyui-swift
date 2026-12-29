@@ -51,6 +51,8 @@ SWITCHES = {
     "inviteaway": False,   # the invitation belongs to another device of the account
     "invite": False,       # guests can be let into the queue (/Monarth/Invite)
     "mixahead": True,      # and are asked for several songs ahead (PUT /Monarth/Mix/Queue); off: a server that only answers for one pair
+    "holds": True,         # and the next two songs the library lacks are fetched and joined without being filed; off: an older server
+    "holdSec": 6,          # that long after they are first asked about
     "mix": True,           # songs can join (/Monarth/Mix); off: a server that doesn't know it
     "audioBps": 0,         # most bytes a second for songs, 0: no limit
     "videoBps": 0,         # the same for films
@@ -99,6 +101,7 @@ class State:
         self.looks = {}  # the playlists with a cover made of their songs, and which gradient
         self.pictures = OrderedDict()
         self.mixes = set()  # pairs of songs asked about once already
+        self.held = {}      # songs the library lacks, fetched to be joined: id -> when they are there
         self.pictureBytes = 0
         self.jobs = {}        # on-demand films: tmdb -> start time
         self.online = {}      # id -> song the library lacks
@@ -1817,13 +1820,37 @@ def _(h):
         raise Bad(404)
     b = h.json({}) or {}
     ids = b.get("ids")
-    if not isinstance(ids, list) or len(ids) > 5 or any(x not in S.lib.items for x in ids) or ids and not isinstance(b.get("position"), (int, float)):
+    if not isinstance(ids, list) or len(ids) > 5 or any(x not in S.lib.items and x not in S.online for x in ids) or ids and not isinstance(b.get("position"), (int, float)):
         raise Bad(400)
 
     class Told:
         ok = staticmethod(lambda x: x)
-    pairs = [dict(mix(Told, x, y), a=x, b=y) for x, y in zip(ids, ids[1:])]
-    h.ok({"v": 1, "ahead": 4, "retryIn": 2 if any(p["status"] == "pending" for p in pairs) else None, "pairs": pairs})
+    pairs, now = [], time.time()
+    for n, (x, y) in enumerate(zip(ids, ids[1:])):
+        out = [i for i in (x, y) if i not in S.lib.items]
+        if out and (not S.sw["holds"] or n > 1):
+            pairs.append({"v": 1, "status": "none", "reason": "not in the library", "a": x, "b": y})
+            continue
+        for i in out:
+            S.held.setdefault(i, now + S.sw["holdSec"])
+        there = all(S.held.get(i, 0) <= now for i in out)
+        p = dict(mix(Told, x, y) if there else {"v": 1, "status": "pending", "retryIn": 2}, a=x, b=y)
+        for i, k in ((x, "A"), (y, "B")):
+            if i in S.held and S.held[i] <= now:
+                p["held" + k] = "/Monarth/Mix/Held/" + i
+                p["size" + k] = os.path.getsize(os.path.join(ARGS.media, S.find(i)["_file"]))
+        pairs.append(p)
+    h.ok({"v": 1, "ahead": 4, **({"holds": 2} if S.sw["holds"] else {}), "retryIn": 2 if any(p["status"] == "pending" for p in pairs) else None, "pairs": pairs})
+
+
+@on("/Monarth/Mix/Held/{}")
+def _(h, i):
+    """a song fetched to be joined, not filed"""
+    i = norm(i)
+    if S.held.get(i, 9e12) > time.time():
+        raise Bad(404)
+    it = S.find(i)
+    h.file(it["_file"], MIME[it["_file"].rsplit(".", 1)[1]], song=True)
 
 
 @on("/Monarth/Mix/{}/{}")
@@ -1831,7 +1858,7 @@ def mix(h, a, b):
     """how two songs join: pending the first time, then the plan make_mix.py wrote beside their files"""
     if not S.sw["mix"]:
         raise Bad(404)
-    fa, fb = (re.sub(r"\D", "", ((S.lib.items.get(x) or {}).get("_file") or "").split(".")[0]) for x in (a, b))
+    fa, fb = (re.sub(r"\D", "", ((S.lib.items.get(x) or S.online.get(x) or {}).get("_file") or "").split(".")[0]) for x in (a, b))
     path = os.path.join(ARGS.media or "/none", "mix-%s-%s.json" % (fa, fb))
     if not os.path.isfile(path):
         return h.ok({"v": 1, "status": "none"})

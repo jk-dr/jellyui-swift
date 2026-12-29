@@ -35,7 +35,8 @@ object SavedMarks {
  *  playing are fetched ahead of time. The oldest-used songs go first when the size limit is reached. Safe from any thread. */
 object SongCache {
     class Stats(val count: Int, val bytes: Long)
-    @Serializable private data class Entry(val size: Long, val at: Long)
+    /** `held`: a song the library lacks, fetched to be joined and not heard yet: it isn't listed with the saved songs, and is gone at the next launch */
+    @Serializable private data class Entry(val size: Long, val at: Long, val held: Boolean = false)
 
     private val lock = Any()
     private val dir = File(App.ctx.filesDir, "songs").apply { mkdirs() }
@@ -65,6 +66,7 @@ object SongCache {
 
     init {
         // the manifest and the folder agree: a file with no entry (the app quit before the save) is removed, an entry with no file is dropped
+        manifest.values.removeAll { it.held }
         val files = dir.listFiles().orEmpty().filter { !it.name.startsWith(META) }
         val ids = files.map { it.nameWithoutExtension }.toSet()
         files.filter { it.nameWithoutExtension !in manifest }.forEach { it.delete() }
@@ -144,7 +146,7 @@ object SongCache {
     /** The songs on this phone, the most recently played first (the ones whose details are known). Not followed by itself: read
      *  SavedMarks.changes to be drawn again. */
     fun savedItems(): List<Item> = synchronized(lock) {
-        listed ?: manifest.entries.sortedByDescending { it.value.at }.mapNotNull { metas[it.key] }.also { listed = it }
+        listed ?: manifest.entries.filter { !it.value.held }.sortedByDescending { it.value.at }.mapNotNull { metas[it.key] }.also { listed = it }
     }
 
     // MARK: the files
@@ -181,7 +183,7 @@ object SongCache {
             exts[id] = ext(mime)
             val dest = file(id)
             if (!tmp.renameTo(dest)) return false
-            manifest[id] = Entry(dest.length(), System.currentTimeMillis())
+            manifest[id] = Entry(dest.length(), System.currentTimeMillis(), id in kept && id !in filed)
             listed = null
             gone = trim(Settings.songCacheMb * 1_048_576L)
         }
@@ -273,7 +275,25 @@ object SongCache {
     /** the song that plays, at once: it streams, and can't be put at an exact place (listening together) */
     /** online songs the server has filed since: files like any other now, whatever the details kept here still say */
     private val filed = mutableSetOf<String>()
-    fun nowFiled(id: String) { synchronized(lock) { filed += id; bad -= id } }
+    fun nowFiled(id: String) {
+        val mine = synchronized(lock) { filed += id; bad -= id; kept.remove(id); manifest[id]?.takeIf { it.held }?.let { manifest[id] = it.copy(held = false); listed = null; true } ?: false }
+        if (mine) { save(); SavedMarks.changed(listOf(id)) }
+    }
+    /** where the server keeps songs the library lacks, and how large they are */
+    private val kept = mutableMapOf<String, Mixes.Held>()
+    /** A song the library lacks, which the server has fetched to join: saved from where it is kept, so that nothing is filed. */
+    fun hold(i: Item, h: Mixes.Held) {
+        if (!enabled) return
+        remember(listOf(i))
+        synchronized(lock) {
+            // (thrown away and fetched again by the server it can be another file)
+            val same = manifest[i.id]?.let { !it.held || it.size == h.size } ?: false
+            if (same || !onWifi && Settings.songCacheWifi || i.id in filed || i.id in busy || i.id in bad) return
+            kept[i.id] = h; running++
+        }
+        DebugLog.log("songcache", "an outside song is fetched, not filed")
+        download(i.id)
+    }
     private fun isFile(i: Item) = !i.isVirtual || synchronized(lock) { i.id in filed }
 
     fun fetch(i: Item) {
@@ -337,7 +357,8 @@ object SongCache {
     private fun download(id: String) {
         // a copy kept for later, not a play: the request says so, so the server doesn't file a Discover song for it;
         // `lib=1`: the library copy (tags, cover), never the bytes a just-saved online song was streamed as
-        val url = Api.keyed("/Audio/$id/stream", mapOf("static" to true, "lib" to 1, "deviceId" to Session.deviceId, "prefetch" to 1))
+        val held = synchronized(lock) { kept[id] }
+        val url = if (held != null) Api.keyed(held.path, emptyMap()) else Api.keyed("/Audio/$id/stream", mapOf("static" to true, "lib" to 1, "deviceId" to Session.deviceId, "prefetch" to 1))
         if (url == null) { synchronized(lock) { running = maxOf(0, running - 1) }; return }
         val call = songClient.newCall(Request.Builder().url(url).header("Accept-Encoding", "identity").build())
         synchronized(lock) { busy[id] = call }

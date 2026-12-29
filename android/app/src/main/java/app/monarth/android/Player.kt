@@ -698,6 +698,7 @@ object PlayerModel {
     fun songSaved(id: String) {
         // the next song was going to be streamed, and nothing of it has come yet: from the phone, then
         prepared?.let { p -> if (p.it.id == id && p.file == null && (p.tee?.received ?: 0) == 0L && duration - now > 5) { dropPrepared(); prepareNext() } }
+        if (next?.id == id && prepared == null) needPrep() // (an outside song that couldn't be loaded ahead until now)
         if (current?.id != id) return
         val place = seekWhenSaved
         if (place == null && realign != id) return
@@ -1207,7 +1208,7 @@ object PlayerModel {
         val c = cur
         if (c != null && !c.shown) return // one is under way: it plays on
         val a = current; val b = next
-        val pair = if (a != null && b != null && (if (Together.on) Together.wantsMix(a, b) else Settings.crossfade) && Mixes.supported && repeatMode != "one" && c != null && !broke && !onTv && !isOnline(a) && !isOnline(b) && !albumOrder(a, b)) "${a.id}|${b.id}" else null
+        val pair = if (a != null && b != null && (if (Together.on) Together.wantsMix(a, b) else Settings.crossfade) && Mixes.supported && repeatMode != "one" && c != null && !broke && !onTv && !isOnline(a) && (!isOnline(b) || holds) && !albumOrder(a, b)) "${a.id}|${b.id}" else null
         if (pair == null) mixMark = null
         if (pair == mixPair) { if (pair != null && mixJob?.isActive != true && prepared?.join == null) Together.ready(a!!, b!!, null); return }
         val mark = mixMark
@@ -1221,7 +1222,7 @@ object PlayerModel {
     /** The songs whose joins are wanted, the playing one first: up to five, as far as the server has them. Empty: none are. */
     private fun mixIds(): List<String> {
         if (!Mixes.supported || repeatMode == "one" || cur == null || atEnd || broke || onTv || !(if (Together.on) Together.host && Together.mixing else Settings.crossfade)) return emptyList()
-        var l = queue.drop(index).take(5).takeWhile { !isOnline(it) }
+        var l = queue.drop(index).take(5).takeWhile { holds || !isOnline(it) }
         while (l.size > 1 && albumOrder(l[l.size - 2], l.last())) l = l.dropLast(1) // (never joined)
         return if (l.size > 1) l.map { it.id } else emptyList()
     }
@@ -1246,11 +1247,22 @@ object PlayerModel {
         }
     }
     private suspend fun sendMixes(ids: List<String>, paused: Boolean): Mixes.Ahead? {
-        val before = toldMixes; val mine = ToldMixes(ids, paused, now, clockMs())
+        val had = holds; val before = toldMixes; val mine = ToldMixes(ids, paused, now, clockMs())
         toldMixes = mine
         val a = Mixes.queue(ids, mine.place, paused)
-        if (a != null) aheadPlans = a else if (Mixes.queues && toldMixes === mine) toldMixes = before // (no answer: said again at the next change)
+        if (had && !holds) { DebugLog.log("mix", "this server doesn't fetch outside songs ahead"); mixSoon() }
+        if (a != null) { aheadPlans = a; take(a) } else if (Mixes.queues && toldMixes === mine) toldMixes = before // (no answer: said again at the next change)
         return a
+    }
+    /** The server fetches the next songs the library lacks to join them, without filing them (a room's are filed: every phone needs them). */
+    private val holds: Boolean get() = Mixes.holds && !Together.on
+    /** Those it has are saved on the phone, too. */
+    private fun take(a: Mixes.Ahead) {
+        if (!holds) return
+        for ((x, y) in queue.drop(index).take(3).zipWithNext()) if (isOnline(y)) {
+            val h = a.held(y.id)
+            if (h != null) SongCache.hold(y, h) else if (a.plan(x.id, y.id)?.first != null) onSaved(y.id) // (somebody has had it filed since)
+        }
     }
     /** The join of the playing song and the next, from the answer about the whole queue, or asked for by itself: an older server, or
      *  somebody listening along (only the host says what comes next). */
@@ -1323,16 +1335,22 @@ object PlayerModel {
         // (just before this pair is: the server takes the newest question first)
         while (now < 3.5 || !isPlaying) if (!wait(1.0)) return
         val c = queue.getOrNull(index + 2)
-        if (c == null || isOnline(c) || albumOrder(b, c)) return
+        val outside = c != null && isOnline(c)
+        if (c == null || outside && !holds || albumOrder(b, c)) return
         // (the server makes it from the queue it was told; asked about once more when this pair is settled)
         if (Mixes.queues && mixIds().take(3) == listOf(a.id, b.id, c.id)) {
             suspend fun here(): Boolean { val (j, again) = aheadPlans?.plan(b.id, c.id) ?: return false; if (j != null) Mixes.file(j); return j != null || again == 0.0 }
             while (Mixes.queues && aheadPlans?.plan(a.id, b.id).let { it == null || it.first == null && it.second != 0.0 }) if (!wait(2.0)) return
             if (Mixes.queues) {
-                if (here() || !wait(20.0)) return
-                sendMixes(mixIds(), !isPlaying && !wantsPlay)
-                if (mixPair != pair) return
-                if (Mixes.queues) { here(); return }
+                if (here()) return
+                // (one the server fetches first takes longer)
+                repeat(if (outside) 6 else 1) {
+                    if (!wait(20.0)) return
+                    sendMixes(mixIds(), !isPlaying && !wantsPlay)
+                    if (mixPair != pair) return
+                    if (Mixes.queues && here()) return
+                }
+                if (Mixes.queues) return
             }
         }
         repeat(60) {
@@ -1558,6 +1576,8 @@ object PlayerModel {
     fun isOnline(it: Item): Boolean = it.id !in savedOnline && (it.isVirtual || it.id in discoverIds)
     /** the playing song, when it started as the downloading stream (it keeps that to the end, even once saved) */
     private var onlineNow: String? = null
+    /** the same, when it plays from the copy that was fetched ahead */
+    private var heardNow: String? = null
 
     /** While an online song plays: asks every 2 s whether it is saved (4 min at most). Once it is, its details are fetched again and a
      *  seek the downloading file could not reach is done on the library copy. */
@@ -1567,8 +1587,16 @@ object PlayerModel {
         if (onlineNow != it.id) cutRetries = 0
         // a saved copy on the phone, or a song already in the library, is not the downloading stream
         onlineNow = if (isOnline(it) && SongCache.cached(it.id) == null) it.id else null
-        if (onlineNow == null) return
         val id = it.id
+        heardNow = null
+        if (onlineNow == null) {
+            // it plays from the copy the server fetched ahead: filed now that it is heard, not before
+            if (!isOnline(it)) return
+            heardNow = id
+            LyricsKnown.filing(id)
+            watchJob = App.main { while (!isPlaying) delay(1000); DebugLog.log("player", "an outside song is heard: filed now"); if (untilSaved(id)) onSaved(id) }
+            return
+        }
         LyricsKnown.filing(id)
         watchJob = App.main { if (untilSaved(id)) onSaved(id) }
     }
@@ -1590,7 +1618,7 @@ object PlayerModel {
     /** The next song isn't in the library yet: filed while this one plays, as only a file can be mixed, or be at an exact place on
      *  several phones. Only that one song, and only where it matters: nothing is filed that isn't about to be heard. */
     private fun fileNext() {
-        val n = next?.takeIf { isOnline(it) && Net.playable(it) && (Together.on || Settings.crossfade && Mixes.supported) && repeatMode != "one" }?.id
+        val n = next?.takeIf { isOnline(it) && Net.playable(it) && (Together.on || Settings.crossfade && Mixes.supported && !holds) && repeatMode != "one" }?.id
         if (filingId == n) return
         filingJob?.cancel(); filingId = n
         if (n == null) return
@@ -1604,13 +1632,13 @@ object PlayerModel {
     }
 
     /** a song the server is still taking in (online, just saved, or a Discover song): its lyrics may not be there yet */
-    fun isNewToServer(id: String): Boolean = onlineNow == id || id in savedOnline || id in discoverIds
+    fun isNewToServer(id: String): Boolean = onlineNow == id || heardNow == id || id in savedOnline || id in discoverIds
 
     /** The live connection says an online song was filed: as if Ensure had said so (its polling stops). */
     fun serverSaved(raw: String) {
         val id = listOfNotNull(current?.id, onlineNow).firstOrNull { Scores.norm(it) == Scores.norm(raw) } ?: queue.firstOrNull { Scores.norm(it.id) == Scores.norm(raw) }?.id ?: raw
         if (id in savedOnline) { App.main { Api.freshSong(id)?.let { applyFresh(listOf(it)) } }; return } // said again: the server has changed it since (a better cover)
-        if (onlineNow == id) watchJob?.cancel()
+        if (onlineNow == id || heardNow == id) watchJob?.cancel()
         onSaved(id)
     }
 

@@ -20,6 +20,15 @@ class CrossfadeTest {
         assertEquals(null to 7.0, a.plan("c2", "d3"))
         assertEquals(null to 0.0, a.plan("d3", "e4"))
         assertEquals(null, a.plan("e4", "f5"))
+        assertEquals(null, a.holds) // (an older server)
+    }
+    @Test fun `songs the server has fetched but not filed`() {
+        val a = Mixes.Ahead.read("""{"v":1,"holds":2,"pairs":[{"a":"a1","b":"B-2","status":"pending","retryIn":3,"heldB":"/Monarth/Mix/Held/b2","sizeB":720000},
+            {"a":"b2","b":"c3","status":"pending","retryIn":3,"heldA":"/Monarth/Mix/Held/b2","sizeA":720000},{"a":"c3","b":"d4","status":"none","heldB":"https://elsewhere/x","sizeB":5}]}""")!!
+        assertEquals(2, a.holds)
+        assertEquals(Mixes.Held("/Monarth/Mix/Held/b2", 720000), a.held("b2"))
+        assertEquals(null, a.held("c3")); assertEquals(null, a.held("d4"))
+        assertEquals(null to 3.0, a.plan("a1", "b2"))
     }
 
     private val ready = """{"v":1,"status":"ready","kind":"beat","key":"9f2c","clip":"/Monarth/Mix/Clip/9f2c.flac","clipBytes":6938534,"rate":48000,"clipLen":32.538,"outA":115.63,"joinB":31.538,"inB":30.01,

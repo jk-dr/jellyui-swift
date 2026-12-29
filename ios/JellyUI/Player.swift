@@ -691,6 +691,7 @@ final class PlayerModel {
             if current?.id == id, !onFile { DebugLog.log("together", "on from its saved copy"); Together.shared.again() }
             return
         }
+        if next?.id == id, prepared?.id != id { needPrep() } // (an outside song that couldn't be loaded ahead until now)
         guard realign == id else { return }
         realign = nil
         guard current?.id == id, !onFile, pendingStart == nil, let f = SongCache.shared.cached(id) else { return }
@@ -1194,7 +1195,7 @@ final class PlayerModel {
         fileNext(); tellMixes()
         if let r = riding, !r.shown { return } // one is under way: it plays on
         var pair: String?
-        if let x = current, let y = next, Together.shared.on ? Together.shared.wantsMix(x, y) : Settings.shared.crossfade, Mixes.supported, repeatMode != "one", let a = current, let b = next, !isOnline(a), !isOnline(b), currentAV != nil, !Self.albumOrder(a, b) { pair = a.id + "|" + b.id }
+        if let x = current, let y = next, Together.shared.on ? Together.shared.wantsMix(x, y) : Settings.shared.crossfade, Mixes.supported, repeatMode != "one", let a = current, let b = next, !isOnline(a), !isOnline(b) || holds, currentAV != nil, !Self.albumOrder(a, b) { pair = a.id + "|" + b.id }
         if pair == nil, mixMark != nil { mixMark = nil }
         if pair == mixPair { if let m = mix, let a = current { Together.shared.ready(a, m.b, m.join.key, out: m.join.outA) }; return }
         let mark = mixMark
@@ -1215,7 +1216,7 @@ final class PlayerModel {
     private func mixIds() -> [String] {
         guard Mixes.supported, repeatMode != "one", currentAV != nil, !atEnd, queue.indices.contains(index),
               Together.shared.on ? Together.shared.host && Together.shared.mixing : Settings.shared.crossfade else { return [] }
-        var l = Array(queue[index...].prefix(5).prefix { !isOnline($0) })
+        var l = Array(queue[index...].prefix(5).prefix { holds || !isOnline($0) })
         while l.count > 1, Self.albumOrder(l[l.count - 2], l[l.count - 1]) { l.removeLast() } // (never joined)
         return l.count > 1 ? l.map(\.id) : []
     }
@@ -1240,11 +1241,23 @@ final class PlayerModel {
         }
     }
     @discardableResult private func sendMixes(_ ids: [String], _ paused: Bool) async -> Mixes.Ahead? {
-        let at = now, before = toldMixes
+        let at = now, before = toldMixes, had = holds
         toldMixes = (ids, paused, at, Date())
         let a = await Mixes.queue(ids, at: at, paused: paused)
-        if let a { aheadPlans = a } else if Mixes.queues, toldMixes?.ids == ids { toldMixes = before } // (no answer: said again at the next change)
+        if had, !holds { DebugLog.log("mix", "this server doesn't fetch outside songs ahead"); mixSoon() }
+        if let a { aheadPlans = a; take(a) } else if Mixes.queues, toldMixes?.ids == ids { toldMixes = before } // (no answer: said again at the next change)
         return a
+    }
+    /// The server fetches the next songs the library lacks to mix them, without filing them (a room's are filed: every phone needs them)
+    private var holds: Bool { Mixes.holds && !Together.shared.on }
+    /// Those it has are saved on the phone, too.
+    private func take(_ a: Mixes.Ahead) {
+        guard holds else { return }
+        for (x, y) in zip(queue[index...], queue[index...].dropFirst()).prefix(2) where isOnline(y) {
+            guard let p = a.plan(x.id, y.id) else { continue }
+            if let path = p.heldB { SongCache.shared.hold(y, path, size: p.sizeB) }
+            else if p.status == "ready" { onSaved(y.id) } // (somebody has had it filed since)
+        }
     }
     /// The join of the playing song and the next, from the answer about the whole queue, or asked for by itself: an older server, or
     /// somebody listening along (only the host says what comes next).
@@ -1319,7 +1332,8 @@ final class PlayerModel {
         while now < 3.5 || !isPlaying { guard await wait(1) else { return } }
         guard queue.indices.contains(index + 2) else { return }
         let c = queue[index + 2]
-        guard !isOnline(c), !Self.albumOrder(b, c) else { return }
+        let outside = isOnline(c)
+        guard !outside || holds, !Self.albumOrder(b, c) else { return }
         // (the server makes it from the queue it was told; asked about once more when this pair is settled)
         if Mixes.queues, mixIds().starts(with: [a.id, b.id, c.id]) {
             func here() async -> Bool {
@@ -1330,10 +1344,14 @@ final class PlayerModel {
             while Mixes.queues, aheadPlans?.plan(a.id, b.id).map({ $0.status == "pending" }) ?? true { guard await wait(2) else { return } }
             if Mixes.queues {
                 if await here() { return }
-                guard await wait(20) else { return }
-                await sendMixes(mixIds(), !isPlaying && !wantsPlay)
-                guard !Task.isCancelled, mixPair == pair else { return }
-                if Mixes.queues { _ = await here(); return }
+                // (one the server fetches first takes longer)
+                for _ in 0..<(outside ? 6 : 1) {
+                    guard await wait(20) else { return }
+                    await sendMixes(mixIds(), !isPlaying && !wantsPlay)
+                    guard !Task.isCancelled, mixPair == pair else { return }
+                    if Mixes.queues, await here() { return }
+                }
+                if Mixes.queues { return }
             }
         }
         for _ in 0..<60 {
@@ -1697,6 +1715,8 @@ final class PlayerModel {
     func isOnline(_ it: Item) -> Bool { !savedOnline.contains(it.id) && (it.isVirtual || discoverIds.contains(it.id)) }
     /// the playing song, when it started as the downloading stream (it keeps that item to the end, even once saved)
     @ObservationIgnored private var onlineNow: String?
+    /// the same, when it plays from the copy that was fetched ahead
+    @ObservationIgnored private var heardNow: String?
 
     /// While an online song plays: asks every 2 s whether it is saved (4 min at most). Once it is, its details are fetched again
     /// and a seek the downloading file could not reach is done on the library copy.
@@ -1706,8 +1726,20 @@ final class PlayerModel {
         cutRetries = 0
         // a saved copy on the phone, or a song already in the library, is not the downloading stream
         onlineNow = isOnline(it) && SongCache.shared.cached(it.id) == nil ? it.id : nil
-        guard onlineNow != nil else { return }
         let id = it.id
+        heardNow = nil
+        guard onlineNow != nil else {
+            // it plays from the copy the server fetched ahead: filed now that it is heard, not before
+            guard isOnline(it) else { return }
+            heardNow = id
+            LyricsKnown.filing(id)
+            watchTask = Task { @MainActor [weak self] in
+                while let self, !self.isPlaying { try? await Task.sleep(for: .seconds(1)); if Task.isCancelled { return } }
+                DebugLog.log("player", "an outside song is heard: filed now")
+                if await Self.untilSaved(id), !Task.isCancelled { self?.onSaved(id) }
+            }
+            return
+        }
         LyricsKnown.filing(id)
         watchTask = Task { @MainActor [weak self] in if await Self.untilSaved(id), !Task.isCancelled { self?.onSaved(id) } }
     }
@@ -1730,7 +1762,7 @@ final class PlayerModel {
     /// The next song isn't in the library yet: filed while this one plays, as only a file can be mixed, or be at an exact place on
     /// several phones. Only that one song, and only where it matters: nothing is filed that isn't about to be heard.
     private func fileNext() {
-        let n = next.flatMap { isOnline($0) && Net.playable($0) && (Together.shared.on || Settings.shared.crossfade && Mixes.supported) && repeatMode != "one" ? $0.id : nil }
+        let n = next.flatMap { isOnline($0) && Net.playable($0) && (Together.shared.on || Settings.shared.crossfade && Mixes.supported && !holds) && repeatMode != "one" ? $0.id : nil }
         if filing?.id == n { return }
         filing?.task.cancel(); filing = nil
         guard let n else { return }
@@ -1745,7 +1777,7 @@ final class PlayerModel {
     }
 
     /// a song the server is still taking in (online, just saved, or a Discover song): its lyrics may not be there yet
-    func isNewToServer(_ id: String) -> Bool { onlineNow == id || savedOnline.contains(id) || discoverIds.contains(id) }
+    func isNewToServer(_ id: String) -> Bool { onlineNow == id || heardNow == id || savedOnline.contains(id) || discoverIds.contains(id) }
 
     /// The live connection says an online song was filed: as if Ensure had said so (its polling stops).
     func serverSaved(_ raw: String) {
@@ -1755,7 +1787,7 @@ final class PlayerModel {
             Task { [weak self] in if let fresh = await Api.freshSong(id) { await MainActor.run { self?.applyFresh([fresh]) } } }
             return
         }
-        if onlineNow == id { watchTask?.cancel() }
+        if onlineNow == id || heardNow == id { watchTask?.cancel() }
         onSaved(id)
     }
 

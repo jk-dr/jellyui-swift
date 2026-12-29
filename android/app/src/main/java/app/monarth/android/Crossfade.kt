@@ -263,7 +263,7 @@ object Mixes {
     /** Asks the server whether it does: each time the app comes to the front, and when the connection is back. */
     suspend fun look() {
         val now = try { Api.request("/Monarth/Mix/Keep", quiet = true, keep = false); true } catch (e: CancellationException) { throw e } catch (e: ApiError) { if (e.status == 404) false else return } catch (e: Exception) { return }
-        if (now) queues = true
+        if (now) { queues = true; fetches = true }
         if (now != supported) { supported = now; PlayerModel.needPrep() }
     }
     private val dir get() = File(App.ctx.cacheDir, "mixes")
@@ -271,19 +271,29 @@ object Mixes {
     /** false: an older server, asked for one pair at a time (PUT /Monarth/Mix/Queue isn't there) */
     var queues = true
         private set
-    /** The joins of the songs to come, made several songs ahead: each pair as `ask` answers it. */
-    class Ahead(private val pairs: List<Triple<String, String, Pair<MixJoin?, Double>>>) {
+    /** songs the library lacks are fetched and joined without being filed (until the server is seen not to) */
+    val holds: Boolean get() = queues && fetches
+    private var fetches = true
+    /** where the server keeps the file of a song it has fetched without filing it */
+    data class Held(val path: String, val size: Long)
+    /** The joins of the songs to come, made several songs ahead: each pair as `ask` answers it. `holds`: how many of the songs after the
+     *  playing one are fetched when the library lacks them; null: an older server. */
+    class Ahead(private val pairs: List<Triple<String, String, Pair<MixJoin?, Double>>>, val holds: Int? = null, private val kept: Map<String, Held> = emptyMap()) {
+        fun held(b: String): Held? = kept[bare(b)]
         fun plan(a: String, b: String) = pairs.firstOrNull { bare(it.first) == bare(a) && bare(it.second) == bare(b) }?.third
-        private fun bare(s: String) = s.replace("-", "").lowercase()
         companion object {
+            private fun bare(s: String) = s.replace("-", "").lowercase()
             fun read(text: String): Ahead? {
-                val l = (Json.parseToJsonElement(text) as? JsonObject)?.get("pairs") as? JsonArray ?: return null
+                val whole = Json.parseToJsonElement(text) as? JsonObject; val l = whole?.get("pairs") as? JsonArray ?: return null
+                val kept = mutableMapOf<String, Held>()
                 return Ahead(l.mapNotNull { p ->
                     val o = p as? JsonObject ?: return@mapNotNull null
                     fun s(k: String) = (o[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                    val path = s("heldB"); val size = (o["sizeB"] as? JsonPrimitive)?.longOrNull; val b = s("b")
+                    if (path != null && size != null && b != null && path.startsWith("/Monarth/")) kept[bare(b)] = Held(path, size)
                     // (a pair that can't be read is as good as not there)
                     try { Triple(s("a") ?: return@mapNotNull null, s("b") ?: return@mapNotNull null, MixJoin.read(o.toString())) } catch (e: IllegalArgumentException) { null }
-                })
+                }, (whole["holds"] as? JsonPrimitive)?.doubleOrNull?.toInt(), kept)
             }
         }
     }
@@ -292,9 +302,9 @@ object Mixes {
         if (!queues) return null
         return try {
             val got = Api.request("/Monarth/Mix/Queue", method = "PUT", body = mapOf("ids" to ids, "position" to Math.round(at * 10) / 10.0, "paused" to paused), quiet = true, keep = false)
-            withContext(Dispatchers.Default) { Ahead.read(String(got)) } // (up to four whole plans: not read on the main thread)
+            withContext(Dispatchers.Default) { Ahead.read(String(got)) }.also { if (it != null && ids.isNotEmpty()) fetches = (it.holds ?: 0) > 0 } // (up to four whole plans: not read on the main thread)
         }
-        catch (e: CancellationException) { throw e } catch (e: ApiError) { if (e.status == 404 || e.status == 405) queues = false; null } catch (e: Exception) { null }
+        catch (e: CancellationException) { throw e } catch (e: ApiError) { if (e.status == 404 || e.status == 405) queues = false; if (e.status == 400) fetches = false; null } catch (e: Exception) { null }
     }
 
     suspend fun ask(a: String, b: String): Pair<MixJoin?, Double> = try {
