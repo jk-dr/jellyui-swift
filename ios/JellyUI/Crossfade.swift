@@ -113,6 +113,7 @@ struct MixJoin {
             let k = Self.eased(slowShare(ts[i]))
             if i >= n - w { far = 1 }
             else if ts[i] < held { }
+            else if held > 0, a.isEmpty || b.isEmpty { far = 1 } // (when one of them is sung isn't known: the server's word for it)
             else if let c = chop, ts[i] >= c { if !caught || ts[i] >= starts { far = 1 } }
             else if a.isEmpty { far = max(far, k) }
             else if twos[i] == 0, share(ts[i]) < 0.5 { }
