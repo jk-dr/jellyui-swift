@@ -169,6 +169,7 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
             val k = eased(slowShare(t(i)))
             if (i >= n - w) far = 1.0
             else if (t(i) < held) Unit
+            else if (held > 0 && (a.isEmpty() || b.isEmpty())) far = 1.0 // (when one of them is sung isn't known: the server's word for it)
             else if (chop != null && t(i) >= chop) { if (!caught || t(i) >= starts) far = 1.0 }
             else if (a.isEmpty()) far = max(far, k)
             else if (twos[i] == 0.0 && share(t(i)) < 0.5) Unit

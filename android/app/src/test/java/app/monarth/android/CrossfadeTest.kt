@@ -222,4 +222,15 @@ class CrossfadeTest {
         assertArrayEquals(x, out.toShortArray())
         assertNotNull(j)
     }
+
+    /** the new singer comes in as soon as the old one is done, long before the middle of the join */
+    @Test fun `an early new singer changes the screen then`() {
+        val levels = listOf(listOf(0.0, 0.9, 0.1, 0.9, 0.0), listOf(12.4, 0.7, 0.3, 0.9, 0.0), listOf(12.5, 0.7, 0.3, 0.0, 0.9), listOf(27.0, 0.5, 0.5, 0.0, 0.9), listOf(32.0, 0.0, 1.0, 0.0, 1.0))
+        val sungA = listOf(0.0..111.0); val sungB = listOf(0.0..200.0)
+        for (e in listOf("kit", "turns", "riff", "breather", "duet")) for ((a, b) in listOf(sungA to sungB, emptyList<ClosedFloatingPointRange<Double>>() to sungB, sungA to emptyList(), emptyList<ClosedFloatingPointRange<Double>>() to emptyList())) {
+            val j = MixJoin("k", "/c", 44100, 33.0, 100.0, 32.0, 40.0, 12.5, emptyList(), 1, 1, listOf(0.0 to 100.0, 12.5 to 112.5), levels = levels, effect = e, solo = 12.5, stems = true)
+            val w = j.course(a, b); val what = "$e, ${a.size} ${b.size}"
+            assertEquals(what, 0.0, w.at(12.3), 0.02); assertEquals(what, 1.0, w.at(13.4), 0.02)
+        }
+    }
 }
