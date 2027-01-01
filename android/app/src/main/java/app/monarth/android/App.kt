@@ -10,9 +10,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 class App : Application() {
+    /** (before onCreate: Android can already be asking for a cover then, CoverProvider) */
+    override fun attachBaseContext(base: Context) { super.attachBaseContext(base); ctx = this }
     override fun onCreate() {
         super.onCreate()
-        ctx = this
         // always dark, whatever the phone is set to: the glass, the dialogs and the keyboard follow this
         getSystemService(UiModeManager::class.java).setApplicationNightMode(UiModeManager.MODE_NIGHT_YES)
         DebugLog.start()
