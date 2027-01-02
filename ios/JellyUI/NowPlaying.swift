@@ -1537,51 +1537,52 @@ private struct BarDot: View {
     }
 }
 
-/// The sound's quality and who the lyrics came from, each in its own capsule; closed, they are drops that ran together into one information sign.
+/// The sound's quality, who the lyrics came from and that the mix into the next song is ready, each in its own capsule; closed, they have
+/// collapsed into one information sign.
 private struct InfoTags: View {
-    let ink: Ink, tone: SoundTone?, by: String, open: Bool
+    let ink: Ink, tone: SoundTone?, by: String, ready: Bool, open: Bool, room: CGFloat
     let tap: () -> Void
     /// (the last words stay while their capsule goes)
-    @State private var words = ["", ""]
+    @State private var words = ["", "", "Mix Ready"]
     @State private var icon = "wave"
-    @State private var wide: [CGFloat] = [0, 0]
+    @State private var wide: [CGFloat] = [0, 0, 0]
 
     var body: some View {
         // around the words: the sides, the icon and the gap after it
         func full(_ i: Int, _ there: Bool) -> Double { there && wide[i] > 0 ? Double(wide[i]) + 49 : 0 }
-        return Drops(ink: ink, icon: icon, words: words, p: open ? 1 : 0, a: full(0, tone != nil), b: full(1, !by.isEmpty)) { wide[$0] = $1 }
+        return Drops(ink: ink, icons: [icon, "music.quarternote.3", "mix"], words: words, room: room, p: open ? 1 : 0, a: full(0, tone != nil), b: full(1, !by.isEmpty), c: full(2, ready)) { wide[$0] = $1 }
             .animation(.spring(duration: 0.65, bounce: 0.28), value: open).animation(.spring(duration: 0.5, bounce: 0.15), value: wide)
-            .animation(.spring(duration: 0.5, bounce: 0.15), value: tone == nil).animation(.spring(duration: 0.5, bounce: 0.15), value: by.isEmpty)
+            .animation(.spring(duration: 0.5, bounce: 0.15), value: [tone != nil, !by.isEmpty, ready])
             .contentShape(Rectangle().inset(by: -8)).onTapGesture(perform: tap)
             .onChange(of: tone, initial: true) { _, t in if let t { words[0] = t.text; icon = t.lossless ? "wave" : "wave.low" } }
             .onChange(of: by, initial: true) { _, b in if !b.isEmpty { words[1] = b } }
             .accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton)
-            .accessibilityLabel([tone.map { "Sound quality \($0.text)" }, by.isEmpty ? nil : "Lyrics from \(by)"].compactMap { $0 }.joined(separator: ", "))
+            .accessibilityLabel([tone.map { "Sound quality \($0.text)" }, by.isEmpty ? nil : "Lyrics from \(by)", ready ? "Mix Ready" : nil].compactMap { $0 }.joined(separator: ", "))
     }
 
-    /// `p`: 1 two capsules, 0 the information sign; between them both collapse straight into it, and it swallows what is in them.
-    /// `a`, `b`: how wide the capsules are (0: not there).
+    /// `p`: 1 the capsules, 0 the information sign; between them they collapse straight into it, and it swallows what is in them.
+    /// `a`, `b`, `c`: how wide the capsules are (0: not there).
     private struct Drops: View, @preconcurrency Animatable {
-        let ink: Ink, icon: String, words: [String]
-        var p: Double, a: Double, b: Double
+        let ink: Ink, icons: [String], words: [String], room: CGFloat
+        var p: Double, a: Double, b: Double, c: Double
         let measured: (Int, CGFloat) -> Void
-        var animatableData: AnimatablePair<Double, AnimatablePair<Double, Double>> {
-            get { .init(p, .init(a, b)) }
-            set { p = newValue.first; a = newValue.second.first; b = newValue.second.second }
+        var animatableData: AnimatablePair<Double, AnimatablePair<Double, AnimatablePair<Double, Double>>> {
+            get { .init(p, .init(a, .init(b, c))) }
+            set { p = newValue.first; a = newValue.second.first; b = newValue.second.second.first; c = newValue.second.second.second }
         }
         var body: some View {
-            let g = TagDrops(p: p, a: a, b: b)
+            let g = TagDrops(p: p, a: a, b: b, c: c, room: room)
             ZStack {
                 g.path(in: CGRect(x: 0, y: 0, width: g.width, height: TagDrops.H)).fill(ink.color(0.16))
-                ZStack(alignment: .leading) { tag(0, icon, g.inLeft, g); tag(1, "music.quarternote.3", g.inRight, g) }
-                    .frame(width: max(0, g.width), height: TagDrops.H, alignment: .leading)
+                ZStack(alignment: .leading) { ForEach(0..<3, id: \.self) { tag($0, g.inside[$0], g) } }
+                    .frame(width: g.width, height: TagDrops.H, alignment: .leading)
                     .mask { LinearGradient(stops: g.mask.map { .init(color: .black.opacity($0.1), location: $0.0) }, startPoint: .leading, endPoint: .trailing) }
                 Sym("info.circle", 17).foregroundStyle(ink.color()).opacity(g.one).scaleEffect(0.3 + 0.7 * g.one)
-            }.frame(width: max(0, g.width), height: TagDrops.H)
+            }.frame(width: g.width, height: TagDrops.H).scaleEffect(g.fit).frame(width: g.width * g.fit, height: TagDrops.H)
         }
-        private func tag(_ i: Int, _ icon: String, _ c: TagDrops.Content, _ g: TagDrops) -> some View {
+        private func tag(_ i: Int, _ c: TagDrops.Content, _ g: TagDrops) -> some View {
             ZStack(alignment: .leading) {
-                Sym(icon, 14).offset(x: 12)
+                Sym(icons[i], 14).offset(x: 12)
                 Text(words[i]).font(.q(13)).tracking(1.6).padding(.trailing, -1.6).heavy(0.9).lineLimit(1).fixedSize()
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { measured(i, $0) }.offset(x: 37)
             }.foregroundStyle(ink.color()).offset(x: c.start - c.from)
@@ -1591,37 +1592,49 @@ private struct InfoTags: View {
     }
 }
 
-/// Where the two capsules of `InfoTags` are, and their outline: side by side, or on the way into the sign in their middle, as one shape as
-/// soon as they touch. (The same sums as on Android: TagDrops.kt.) From the middle; `p`, `a` and `b` as above.
+/// Where the capsules of `InfoTags` are, and their outline: side by side, or on the way into the sign in their middle, as one shape as soon
+/// as they touch. (The same sums as on Android: TagDrops.kt.) From the middle; `p`, `a`, `b` and `c` as above, `room` how wide they may be.
 struct TagDrops {
     static let H = 29.0, gap = 6.0, soft = 12.0
-    struct Drop { var mid: Double, width: Double, there: Double }
+    struct Drop { var mid: Double, width: Double, there: Double; var from: Double { mid - width / 2 }; var to: Double { mid + width / 2 } }
     /// what is in a capsule: where it starts, what part of it shows, and how strongly
     struct Content { var start: Double, from: Double, to: Double, seen: Double }
-    let left: Drop, right: Drop, inLeft: Content, inRight: Content, width: Double, high: Double, neck: Double
-    /// how much is seen of the sign; where the tags part, and how far around it the sign swallows what is in them
+    let drops: [Drop], inside: [Content], width: Double, high: Double
+    /// two that are side by side, and how far the neck between them reaches
+    let necks: [(Int, Int, Double)]
+    /// how much is seen of the sign; where its middle is among the tags, and how far around it it swallows what is in them
     let one: Double, part: Double, hole: Double
+    /// how much smaller all of it is, to fit
+    let fit: Double
 
     static func ease(_ a: Double, _ b: Double, _ x: Double) -> Double { let t = max(0, min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t) }
 
-    init(p: Double, a: Double, b: Double) {
+    init(p: Double, a: Double, b: Double, c: Double = 0, room: Double = .infinity) {
         let H = Self.H, q = max(0, p), flat = max(0, -p) // (below 0: a spring's overshoot squashes the sign's drop)
-        let ta = min(1, a / H), tb = min(1, b / H), both = ta * tb
-        let all = a + b + Self.gap * both
-        func place(_ end: Double, _ w: Double, _ there: Double) -> Drop { Drop(mid: end * q, width: (H + (w - H) * q) * there + flat * H * 1.1, there: there) }
-        let l = place(-all / 2 + a / 2, max(a, H), ta), r = place(all / 2 - b / 2, max(b, H), tb)
-        left = l; right = r
+        let w = [max(0, a), max(0, b), max(0, c)], t = w.map { min(1, $0 / H) }
+        let ab = t[0] * t[1], bc = t[1] * t[2], ac = t[0] * t[2] * (1 - t[1])
+        let all = w[0] + w[1] + w[2] + Self.gap * (ab + bc + ac)
+        let ends = [-all / 2 + w[0] / 2, -all / 2 + w[0] + Self.gap * (ab + ac / 2) + w[1] / 2, all / 2 - w[2] / 2]
+        let d = (0..<3).map { i in Drop(mid: ends[i] * q, width: (H + (max(w[i], H) - H) * q) * t[i] + flat * H * 1.1, there: t[i]) }
+        drops = d
         high = H * (1 - min(0.3, flat * 0.9))
-        neck = 12 * (1 - Self.ease(0.72, 1, q)) * both
-        let x = (a - b) / 2 * q * both, l0 = l.mid - l.width / 2, l1 = l.mid + l.width / 2, r0 = r.mid - r.width / 2, r1 = r.mid + r.width / 2
-        part = x
-        width = ta + tb > 0 ? 2 * max(-(ta > 0 ? l0 : r0), tb > 0 ? r1 : l1) : 0
-        // each goes in with its capsule's outer end, the side next to the sign first; one alone fades where it is
-        let alone = Self.ease(0.3, 0.9, q)
-        inLeft = Content(start: l0 * both + (l.mid - a / 2) * (1 - both), from: l0, to: x + (l1 - x) * (1 - both), seen: ta * (both + (1 - both) * alone))
-        inRight = Content(start: (r1 - b) * both + (r.mid - b / 2) * (1 - both), from: x + (r0 - x) * (1 - both), to: r1, seen: tb * (both + (1 - both) * alone))
+        let reach = 12 * (1 - Self.ease(0.72, 1, q))
+        necks = [(0, 1, reach * ab), (1, 2, reach * bc), (0, 2, reach * ac)].filter { $0.2 > 0.1 }
+        width = 2 * max(0, d.filter { $0.there > 0 }.map { max(-$0.from, $0.to) }.max() ?? 0)
+        // where two of them part. Of two, the sign swallows there; of three, in the middle one
+        let x = [(d[0].to + d[1].from) / 2, (d[1].to + d[2].from) / 2], x02 = (d[0].to + d[2].from) / 2
+        part = x[0] * ab * (1 - t[2]) + x[1] * bc * (1 - t[0]) + x02 * ac
+        // the outer ones go in with their outer ends, the side next to the sign first; one in the middle, or alone, fades where it is
+        let still = Self.ease(0.4, 0.95, q)
+        inside = (0..<3).map { i in
+            let l = i == 0 ? 0 : i == 1 ? t[0] : 1 - (1 - t[0]) * (1 - t[1]), r = i == 2 ? 0 : i == 1 ? t[2] : 1 - (1 - t[1]) * (1 - t[2])
+            let first = r * (1 - l), last = l * (1 - r), mid = 1 - first - last, e = d[i]
+            return Content(start: e.from * first + (e.to - w[i]) * last + (e.mid - w[i] / 2) * mid,
+                           from: i == 0 ? e.from : e.from + (x[i - 1] - e.from) * l, to: i == 2 ? e.to : e.to + (x[i] - e.to) * r, seen: t[i] * (first + last + mid * still))
+        }
         hole = -Self.soft + (Self.soft + 18) * (1 - Self.ease(0.3, 1, q))
-        one = (1 - Self.ease(0.2, 0.7, q)) * min(1, ta + tb)
+        one = (1 - Self.ease(0.2, 0.7, q)) * min(1, t[0] + t[1] + t[2])
+        fit = 1 - (1 - min(1, room / max(1, all))) * min(1, q)
     }
 
     /// how strongly what is in them shows along the whole width (0...1): not at all at the sign, softly more away from it
@@ -1632,21 +1645,24 @@ struct TagDrops {
     }
 
     func path(in r: CGRect) -> Path {
-        func capsule(_ d: Drop) -> Path { Path(roundedRect: CGRect(x: r.midX + d.mid - d.width / 2, y: r.midY - high / 2, width: max(0, d.width), height: high), cornerRadius: high / 2, style: .circular) }
-        guard right.there > 0 else { return capsule(left) }
-        guard left.there > 0 else { return capsule(right) }
-        let R = high / 2, xa = left.mid + left.width / 2 - R, xb = right.mid - right.width / 2 + R, half = (xb - xa) / 2, far = R + neck
-        let both = capsule(left).union(capsule(right))
-        guard neck > 0.1, half > 0.5, half < far else { return both }
-        // a hollow on each side that touches both drops: round, `neck` its radius
-        let y = (far * far - half * half).squareRoot(), thin = y - neck
-        guard thin > 0.4 else { return both }
-        let m = r.midX + (xa + xb) / 2, tx = half * (1 - R / far), ty = y * R / far
-        let bridge = Path { b in
-            b.move(to: CGPoint(x: m - tx, y: r.midY - ty)); b.addQuadCurve(to: CGPoint(x: m + tx, y: r.midY - ty), control: CGPoint(x: m, y: r.midY - (2 * thin - ty)))
-            b.addLine(to: CGPoint(x: m + tx, y: r.midY + ty)); b.addQuadCurve(to: CGPoint(x: m - tx, y: r.midY + ty), control: CGPoint(x: m, y: r.midY + (2 * thin - ty))); b.closeSubpath()
+        var all = Path()
+        for d in drops where d.there > 0 {
+            let c = Path(roundedRect: CGRect(x: r.midX + d.from, y: r.midY - high / 2, width: max(0, d.width), height: high), cornerRadius: high / 2, style: .circular)
+            all = all.isEmpty ? c : all.union(c)
         }
-        return both.union(bridge)
+        for (i, j, neck) in necks {
+            let R = high / 2, half = (drops[j].from - drops[i].to) / 2 + R, far = R + neck
+            guard half > 0.5, half < far else { continue }
+            // a hollow on each side that touches both: round, `neck` its radius
+            let y = (far * far - half * half).squareRoot(), thin = y - neck
+            guard thin > 0.4 else { continue }
+            let m = r.midX + (drops[i].to + drops[j].from) / 2, tx = half * (1 - R / far), ty = y * R / far
+            all = all.union(Path { b in
+                b.move(to: CGPoint(x: m - tx, y: r.midY - ty)); b.addQuadCurve(to: CGPoint(x: m + tx, y: r.midY - ty), control: CGPoint(x: m, y: r.midY - (2 * thin - ty)))
+                b.addLine(to: CGPoint(x: m + tx, y: r.midY + ty)); b.addQuadCurve(to: CGPoint(x: m - tx, y: r.midY + ty), control: CGPoint(x: m, y: r.midY + (2 * thin - ty))); b.closeSubpath()
+            })
+        }
+        return all
     }
 }
 
@@ -1660,6 +1676,7 @@ struct PlayBar: View {
     /// the sound's and the lyrics' tags say it in words (else: icons), and how often that was asked for with a tap
     @State private var told = true
     @State private var taps = 0
+    @State private var barWide: CGFloat = 370
     @Environment(PlayerModel.self) private var pm
     // a drag that is cancelled (Control Center, a call) resets by itself
     @GestureState private var drag: Double?
@@ -1678,11 +1695,13 @@ struct PlayBar: View {
                         let shares = Together.shared.sharing, id = pm.current?.id, taking = id != nil && pm.taking == id
                         let more = (shares ? 1 : 0) + (pm.mixing ? 1 : 0) + (taking ? 1 : 0), asked = told && taps > 0
                         let tone = id.flatMap { pm.tones[$0] }, by = lyrics ? id.flatMap { LyricCredit.shared.by[$0] } ?? "" : ""
+                        // (while it is heard, "Mixing" says so)
+                        let ready = id != nil && pm.mixMark?.id == id && !pm.mixing
                         HStack(spacing: 6) {
-                            // what the sound is and whose lyrics these are: in words as the song starts, then the two run into one another and are
-                            // an information sign. A tap parts them again for a moment (the others make room)
-                            if tone != nil || !by.isEmpty {
-                                InfoTags(ink: ink, tone: tone, by: by, open: told && (more == 0 || asked)) { told = true; taps += 1 }
+                            // what the sound is, whose lyrics these are and that the next mix is ready: in words as the song starts, then they collapse
+                            // into an information sign. A tap parts them again for a moment (the others make room)
+                            if tone != nil || !by.isEmpty || ready {
+                                InfoTags(ink: ink, tone: tone, by: by, ready: ready, open: told && (more == 0 || asked), room: barWide - CGFloat(more) * 44) { told = true; taps += 1 }
                                     .transition(.opacity.combined(with: .scale(scale: 0.85)))
                             }
                             Group {
@@ -1695,15 +1714,16 @@ struct PlayBar: View {
                             .animation(.smooth(duration: 0.4), value: tone).animation(.smooth(duration: 0.4), value: by)
                             .onChange(of: id, initial: true) { _, id in told = true; taps = 0; if let id { LyricCredit.shared.load(id) } }
                             .onChange(of: by) { _, by in if !by.isEmpty { told = true } } // (found while the song plays)
+                            .onChange(of: ready) { _, r in if r { told = true } }
                             // five seconds of it playing, not of waiting for it
-                            .task(id: [id ?? "", by, "\(taps)", "\(pm.isPlaying)"]) {
+                            .task(id: [id ?? "", by, "\(taps)", "\(pm.isPlaying)", "\(ready)"]) {
                                 guard pm.isPlaying || taps > 0 else { return }
                                 try? await Task.sleep(for: .seconds(5)); if !Task.isCancelled { told = false; taps = 0 }
                             }
                             .offset(y: -25)
                     }
                 HStack { now; Spacer(minLength: 0); total }.padding(.horizontal, 6)
-            }
+            }.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barWide = $0 }
         }
     }
 
