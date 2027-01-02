@@ -234,6 +234,7 @@ object PlayerModel {
         override fun onTracksChanged(t: Tracks) {
             // a file with no sound this phone can play (ALAC): the player would run through it in silence
             if (quiet == 0 && !t.isEmpty && !t.isTypeSelected(C.TRACK_TYPE_AUDIO)) cur?.let { failed(it, null) }
+            else t.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }?.let { g -> made?.currentMediaItem?.mediaId?.let { k -> listOfNotNull(cur, prepared).firstOrNull { it.key == k }?.let { learn(it, g.getTrackFormat(0)) } } }
         }
         override fun onPlayerError(e: PlaybackException) { if (quiet == 0) cur?.let { failed(it, e) } }
         override fun onEvents(p: Player, e: Player.Events) { if (quiet == 0) changed() }
@@ -289,6 +290,23 @@ object PlayerModel {
     }
 
     /** What the player is doing changed: what the screens and the notification show. */
+    /** how good each song sounds, as it is played here (read from the sound itself, so a song the server converts says what is heard) */
+    val tones = androidx.compose.runtime.mutableStateMapOf<String, SoundTone>()
+    private fun learn(t: Track, f: androidx.media3.common.Format) {
+        // (out of a mix the sound is the clip's: the song's own is read from its file)
+        val id = t.it.id
+        App.main {
+            val x = if (t.join == null) f else withContext(Dispatchers.IO) { t.file?.let(SoundTone::of) } ?: return@main
+            // (not every file says its rate, and a stream only once it is saved: the file's size says it)
+            for (wait in listOf(0L, 3000, 8000, 20_000)) {
+                delay(wait)
+                val secs = t.it.seconds
+                val rate = x.averageBitrate.takeIf { it > 0 } ?: x.bitrate.takeIf { it > 0 } ?: withContext(Dispatchers.IO) { (t.file ?: SongCache.cached(id))?.length() }?.takeIf { secs > 1 }?.let { (it * 8 / secs).toInt() } ?: 0
+                SoundTone.of(x.sampleMimeType, x.sampleRate, rate)?.let { tones[id] = it; DebugLog.log("tone", "${it.text} (${x.sampleMimeType}, ${x.sampleRate}, $rate)"); return@main }
+            }
+        }
+    }
+
     private fun changed() {
         val p = made ?: return
         if (p.isPlaying) {
@@ -1966,5 +1984,30 @@ object Favs {
             Scores.like(it.id, was)
             if (PlayerModel.current?.id == it.id) PlayerModel.refreshLike(it)
         }
+    }
+}
+
+/** How good a song sounds, in a word or two: "Hi-Res Lossless" and "Lossless" where nothing was thrown away, "320 kbps" where something was. */
+data class SoundTone(val text: String, val lossless: Boolean) {
+    companion object {
+        /** null where it can't be said (a compressed song whose rate isn't known yet) */
+        fun of(mime: String?, hz: Int, rate: Int): SoundTone? {
+            // (more than a CD or a studio's 48 kHz, as Apple Music has it)
+            if (mime in listOf("audio/flac", "audio/alac", "audio/raw", "audio/wav")) return SoundTone(if (hz > 48_000) "Hi-Res Lossless" else "Lossless", true)
+            if (mime == null || rate < 8000) return null
+            // (a rate next to one of the usual ones is that one: what is measured is a little off)
+            val k = rate / 1000.0
+            return SoundTone("${listOf(64, 96, 128, 160, 192, 224, 256, 320).firstOrNull { kotlin.math.abs(it - k) <= it * 0.03 } ?: kotlin.math.round(k).toInt()} kbps", false)
+        }
+        /** the sound of a file */
+        fun of(f: java.io.File): androidx.media3.common.Format? = runCatching {
+            val m = android.media.MediaExtractor()
+            try {
+                m.setDataSource(f.path)
+                (0 until m.trackCount).map { m.getTrackFormat(it) }.firstOrNull { it.getString(android.media.MediaFormat.KEY_MIME)?.startsWith("audio/") == true }?.let {
+                    androidx.media3.common.Format.Builder().setSampleMimeType(it.getString(android.media.MediaFormat.KEY_MIME)).setSampleRate(it.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE)).build()
+                }
+            } finally { m.release() }
+        }.getOrNull()
     }
 }

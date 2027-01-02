@@ -2181,9 +2181,12 @@ def _(h, i):
         return h.ok({"blocked": True, "version": v})
     if v == "none" or (it["Id"] in S.online and it["Id"] not in S.lib.items):
         raise Bad(404)
+    # (who the lyrics came from: every fourth song's nobody knows)
+    by = ["", "LRCLIB", "Uploaded", "Musixmatch"][num(it["Id"]) % 4]
+    by = {"X_Lyrics_Provider": by} if by else {}
     if (h.headers.get("If-None-Match") or "").strip('W/"') == v.strip('W/"'):
-        return h.send(304, ETag='"%s"' % v)
-    h.ok({"version": v, "lines": S.lib.ttml(it["Id"], it["_lyrics"])}, ETag='"%s"' % v, X_Lyrics_Version=v)
+        return h.send(304, ETag='"%s"' % v, **by)
+    h.ok({"version": v, "lines": S.lib.ttml(it["Id"], it["_lyrics"])}, ETag='"%s"' % v, X_Lyrics_Version=v, **by)
 
 
 @on("/Monarth/LyricVersions", "POST")

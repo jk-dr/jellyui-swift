@@ -121,6 +121,8 @@ object Ic {
     val lyrics: ImageVector by lazy { glyph("lyrics", "M7 3.5h10a4 4 0 0 1 4 4v6a4 4 0 0 1-4 4h-5.2l-3.7 3.1c-.5.42-1.1.1-1.1-.5v-2.6a4 4 0 0 1-4-4v-6a4 4 0 0 1 4-4zM7.4 8.8h9.2M7.4 12.3h5", "", "") }
     val mix: ImageVector by lazy { glyph("mix", "M3 12a5.7 5.7 0 1 0 11.4 0a5.7 5.7 0 1 0 -11.4 0zM9.6 12a5.7 5.7 0 1 0 11.4 0a5.7 5.7 0 1 0 -11.4 0z", "M12 7.6a5.7 5.7 0 0 1 0 8.8a5.7 5.7 0 0 1 0-8.8z", "") }
     val radio: ImageVector by lazy { glyph("radio", "M8.1 15.9a5.5 5.5 0 0 1 0-7.8M15.9 8.1a5.5 5.5 0 0 1 0 7.8M5 19a9.9 9.9 0 0 1 0-14M19 5a9.9 9.9 0 0 1 0 14", "M11.1 12a0.9 0.9 0 1 0 1.8 0a0.9 0.9 0 1 0 -1.8 0z", "") }
+    val wave: ImageVector by lazy { glyph("wave", "M4 10.2v3.6M8 6.5v11M12 3.5v17M16 7.5v9M20 10.2v3.6", "", "") }
+    val waveLow: ImageVector by lazy { glyph("waveLow", "M6 10.5v3M12 7.5v9M18 10.5v3", "", "") }
     val volume: ImageVector by lazy { glyph("volume", "M15.5 9a4.2 4.2 0 0 1 0 6M18.3 6.2a8.2 8.2 0 0 1 0 11.6", "M11.5 5.4v13.2a.8.8 0 0 1-1.35.58L6.6 16H4.5A1.5 1.5 0 0 1 3 14.5v-5A1.5 1.5 0 0 1 4.5 8h2.1l3.55-3.18a.8.8 0 0 1 1.35.58z", "") }
     val speakers: ImageVector by lazy { glyph("speakers", "M9.5 3h5a3.5 3.5 0 0 1 3.5 3.5v11a3.5 3.5 0 0 1 -3.5 3.5h-5a3.5 3.5 0 0 1 -3.5 -3.5v-11a3.5 3.5 0 0 1 3.5 -3.5zM9 14.3a3 3 0 1 0 6 0a3 3 0 1 0 -6 0zM12 7.2h.01", "", "") }
     /** by name (Icon) */
@@ -240,6 +242,8 @@ object Ic {
         "lyrics" -> lyrics
         "mix" -> mix
         "radio" -> radio
+        "wave" -> wave
+        "waveLow" -> waveLow
         "volume" -> volume
         "speakers" -> speakers
         else -> null

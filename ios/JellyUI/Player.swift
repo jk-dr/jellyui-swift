@@ -1317,6 +1317,7 @@ final class PlayerModel {
         guard realign == nil, let av = currentAV, let m = await Mix(a: a.id, b: b, join: j, clip: clip, file: fb, eqA: eq(a.id), eqB: eq(b.id)), alive(), currentAV === av else { return }
         if riding == nil {
             guard await sound(of: av) != nil, alive(), currentAV === av else { return }
+            learn(b.id, file: fb)
         }
         while m.item.status == .unknown { guard await wait(0.1) else { return } }
         guard m.item.status == .readyToPlay, realign == nil, j.outA - now > 1 else { m.close(); return }
@@ -1686,12 +1687,32 @@ final class PlayerModel {
         let k = ObjectIdentifier(av)
         if let s = sounds[k] { return s }
         guard let t = try? await av.asset.loadTracks(withMediaType: .audio).first else { return nil }
+        if av === currentAV, riding?.item !== av, let c = current { learn(c.id, t) } else if av === prepared?.item, let p = prepared { learn(p.id, t) }
         if let s = sounds[k] { return s }
         guard av === currentAV || av === prepared?.item else { return nil }
         let s = ItemSound(t, eq(av === currentAV ? current?.id : prepared?.id)); sounds[k] = s
         if av === currentAV, av.status == .readyToPlay, player.rate > 0 { DebugLog.log("eq", "late: the song was already playing") }
         av.audioMix = s.mix
         return s
+    }
+    /// what each song's sound is, as it is played here (read from the sound itself, so a song the server converts says what is heard)
+    private(set) var tones: [String: SoundTone] = [:]
+    private func learn(_ id: String, _ t: AVAssetTrack) {
+        Task { @MainActor in
+            guard let (f, said) = try? await t.load(.formatDescriptions, .estimatedDataRate), let d = f.first else { return }
+            var rate = Double(said)
+            // (an MP3 doesn't always say its rate, and a stream only once it has been read: the saved file's size says it)
+            for wait in [0.0, 3, 8, 20] where rate < 8000 {
+                if wait > 0 { if SoundTone(d, rate: 0) != nil { break }; try? await Task.sleep(for: .seconds(wait)) }
+                if let u = SongCache.shared.cached(id), let n = (try? u.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, let s = try? await AVURLAsset(url: u).load(.duration).seconds, s > 1 { rate = Double(n) * 8 / s }
+            }
+            DebugLog.log("tone", "said \(Int(said)), taken as \(Int(rate))")
+            if let x = SoundTone(d, rate: rate), tones[id] != x { tones[id] = x }
+        }
+    }
+    /// a song that comes in by a mix is never opened by itself: read from its file
+    private func learn(_ id: String, file: URL) {
+        if tones[id] == nil { Task { @MainActor in if let t = try? await AVURLAsset(url: file).loadTracks(withMediaType: .audio).first { learn(id, t) } } }
     }
     private func fadeOut(_ av: AVPlayerItem, at t: Double?) {
         if let r = riding { r.fade(at: t) } else if let s = sounds[ObjectIdentifier(av)] { s.eq.fade(at: t.map { $0 + Mix.swap }) }
@@ -2266,5 +2287,23 @@ final class Favs {
             Scores.shared.like(it.id, was)
             if pm.current?.id == it.id { pm.refreshLike(it) }
         }
+    }
+}
+
+/// How good a song sounds, in a word or two: "Hi-Res Lossless" and "Lossless" where nothing was thrown away, "320 kbps" where something was.
+struct SoundTone: Equatable {
+    let text: String
+    let lossless: Bool
+
+    /// nil where it can't be said (a compressed song whose rate isn't known yet)
+    init?(_ f: CMFormatDescription, rate: Double) {
+        guard let d = CMAudioFormatDescriptionGetStreamBasicDescription(f)?.pointee else { return nil }
+        lossless = [kAudioFormatFLAC, kAudioFormatAppleLossless, kAudioFormatLinearPCM].contains(d.mFormatID)
+        // (more than a CD or a studio's 48 kHz, as Apple Music has it)
+        if lossless { text = d.mSampleRate > 48_000 ? "Hi-Res Lossless" : "Lossless"; return }
+        guard rate >= 8000 else { return nil }
+        // (a rate next to one of the usual ones is that one: what is measured is a little off)
+        let k = rate / 1000
+        text = "\([64, 96, 128, 160, 192, 224, 256, 320].first { abs($0 - k) <= $0 * 0.03 }.map { Int($0) } ?? Int(k.rounded())) kbps"
     }
 }

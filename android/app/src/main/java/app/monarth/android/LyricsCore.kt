@@ -301,6 +301,11 @@ object LyricsStore {
     /** GET /Monarth/Ttml/{id}, sending the version kept on the phone: 304 when it is still current. */
     private suspend fun words(id: String, have: String?): Words {
         val (h, d) = ask("/Monarth/Ttml/$id", have?.takeIf { it.startsWith("w-") }) ?: return Words.Failed
+        // who the lyrics came from, when the server knows (said with every answer, so that the ones kept here get it too)
+        if (h.code == 200 || h.code == 304 || h.code == 404) {
+            val by = h.header("X-Lyrics-Provider")?.trim() ?: ""
+            LyricsDisk.credit(id, by); withContext(Dispatchers.Main) { LyricCredit.by[id] = by }
+        }
         return when (h.code) {
             304 -> Words.Same
             404 -> Words.None
@@ -362,6 +367,12 @@ object LyricsStore {
 
 /** Lyrics kept on the phone (the server's answer as it came) with their version, so a song played before shows its lyrics at once,
  *  offline too. They live in the cache folder: Android may clear them when the phone is short of space, and they are fetched again. */
+object LyricCredit {
+    /** who the lyrics came from, by song: for the name over the player's bar ("" for nobody known) */
+    val by = androidx.compose.runtime.mutableStateMapOf<String, String>()
+    suspend fun load(id: String) { if (by[id] == null) { val s = withContext(Dispatchers.IO) { LyricsDisk.provider(id) }; if (by[id] == null) by[id] = s } }
+}
+
 object LyricsDisk {
     /** version: "w-…" (word timings), "none" (line lyrics only), "blocked", or null for a copy with no version */
     class Saved(val data: ByteArray?, val ttml: Boolean, val version: String?) { val blocked: Boolean get() = version == "blocked" }
@@ -369,6 +380,10 @@ object LyricsDisk {
     private val dir: File by lazy { File(App.ctx.cacheDir, "Lyrics").apply { mkdirs() } }
     private fun file(id: String, ttml: Boolean) = File(dir, id + if (ttml) ".ttml.json" else ".jf.json")
     private fun vfile(id: String) = File(dir, "$id.v")
+    private fun pfile(id: String) = File(dir, "$id.p")
+    /** who a song's lyrics came from ("" for not known) */
+    fun provider(id: String): String = runCatching { pfile(id).readText() }.getOrDefault("")
+    fun credit(id: String, by: String) { if (by.isEmpty()) pfile(id).delete() else put(pfile(id), by.toByteArray()) }
     private fun put(f: File, d: ByteArray) { runCatching { dir.mkdirs(); val t = File(f.path + ".tmp"); t.writeBytes(d); if (!t.renameTo(f)) t.delete() } }
 
     fun size(): Long = Disk.size(dir)
@@ -382,9 +397,9 @@ object LyricsDisk {
     }
     fun write(id: String, d: ByteArray, ttml: Boolean, version: String) { put(file(id, ttml), d); file(id, !ttml).delete(); put(vfile(id), version.toByteArray()) }
     fun block(id: String) { remove(id); put(vfile(id), "blocked".toByteArray()) }
-    fun remove(id: String) { file(id, true).delete(); file(id, false).delete(); vfile(id).delete() }
+    fun remove(id: String) { file(id, true).delete(); file(id, false).delete(); vfile(id).delete(); pfile(id).delete() }
     /** every song with something kept, and its version (null for a copy with none) */
-    fun allVersions(): Map<String, String?> = (dir.list() ?: emptyArray()).map { it.substringBefore('.') }.distinct().associateWith { version(it) }
+    fun allVersions(): Map<String, String?> = (dir.list() ?: emptyArray()).filter { !it.endsWith(".p") }.map { it.substringBefore('.') }.distinct().associateWith { version(it) }
 }
 
 // MARK: - Live connection

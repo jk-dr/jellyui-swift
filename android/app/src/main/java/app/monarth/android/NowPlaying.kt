@@ -870,7 +870,7 @@ private fun Controls(st: FullState, it: Item?, noLyrics: Boolean, full: Boolean,
                 Row(horizontalArrangement = Arrangement.spacedBy(if (Mixes.supported) 6.dp else 20.dp)) { if (Mixes.supported) Cell { dj() }; Cell { lyrics() }; Cell { queue() }; Cell { ShareButton(ink, !full) } }
             }
         }
-        if (!PlayerModel.awaiting) PlayBar(PlayerModel.duration, { st.look.ink }, Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp).padding(bottom = ((if (plan.row) 75 else 131) + foot).dp))
+        if (!PlayerModel.awaiting) PlayBar(PlayerModel.duration, { st.look.ink }, Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp).padding(bottom = ((if (plan.row) 75 else 131) + foot).dp), lyrics = st.canLyrics)
     }
 }
 /** a turntable (its deck, a record and the arm), as lines and filled; and an arrow up out of a box. (What is left out of a filled one is
@@ -977,7 +977,7 @@ private fun Modifier.shimmer(on: () -> Float, at: () -> Float): Modifier =
 /** The bar across the whole width, the time so far and the length of the song under its two ends. Dragging scrubs and the song seeks
  *  on release. */
 @Composable
-fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier) {
+fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier, /** they are on the screen: who they came from is said too */ lyrics: Boolean = false) {
     var drag by remember { mutableStateOf<Float?>(null) }
     val now = remember { mutableDoubleStateOf(PlayerModel.now) }
     val playing = PlayerModel.isPlaying
@@ -1004,6 +1004,18 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier) {
     // while two songs run into one another: its name over the bar
     val mix = animateFloatAsState(if (PlayerModel.mixing) 1f else 0f, tween(400), label = "mix")
     val share = animateFloatAsState(if (Together.sharing) 1f else 0f, tween(400), label = "share")
+    // what the sound is and whose lyrics these are: always there, and only their icons where there is no room for the words
+    // (the last words stay while they fade out)
+    val id = PlayerModel.current?.id
+    LaunchedEffect(id) { if (id != null) LyricCredit.load(id) }
+    val toneNow = PlayerModel.tones[id]; val byNow = if (lyrics) LyricCredit.by[id].orEmpty() else ""
+    val tone = remember { mutableStateOf(toneNow) }; val by = remember { mutableStateOf(byNow) }
+    androidx.compose.runtime.SideEffect { if (toneNow != null) tone.value = toneNow; if (byNow.isNotEmpty()) by.value = byNow }
+    val toneIn = animateFloatAsState(if (toneNow != null) 1f else 0f, tween(400), label = "tone")
+    val byIn = animateFloatAsState(if (byNow.isNotEmpty()) 1f else 0f, tween(400), label = "by")
+    val more = (if (PlayerModel.mixing) 1 else 0) + (if (Together.sharing) 1 else 0)
+    val toneWords = animateFloatAsState(if (more > 1) 0f else 1f, tween(400), label = "toneWords")
+    val byWords = animateFloatAsState(if (more > 0) 0f else 1f, tween(400), label = "byWords")
     val light = remember { mutableStateOf(0f) }
     LaunchedEffect(PlayerModel.mixing) { while (PlayerModel.mixing) androidx.compose.runtime.withFrameNanos { light.value = (it % 1_900_000_000L) / 1.9e9f * 1.8f - 0.4f } }
     // and the dot flashes softly: a little fainter and a little larger, and back
@@ -1013,11 +1025,12 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier) {
         if (PlayerModel.mixing && playing) { val t0 = androidx.compose.runtime.withFrameNanos { it }; while (true) androidx.compose.runtime.withFrameNanos { flash.value = 0.5f * (1 - kotlin.math.cos((it - t0) / 1e9 * 2 * Math.PI).toFloat()) } }
     }
     Column(modifier.fillMaxWidth()) {
-        // (alone each is in the middle; the second one fades in as the first moves aside for it)
-        if (mix.value > 0 || share.value > 0) Box(Modifier.fillMaxWidth().height(0.dp).wrapContentHeight(Alignment.Top, unbounded = true), Alignment.TopCenter) {
+        // (together they are in the middle; one more fades in as the others move aside for it)
+        if (mix.value > 0 || share.value > 0 || toneIn.value > 0 || byIn.value > 0) Box(Modifier.fillMaxWidth().height(0.dp).wrapContentHeight(Alignment.Top, unbounded = true), Alignment.TopCenter) {
             Row(Modifier.offset(y = (-25).dp)) {
-                BarLabel(Ic.people, "Sharing", ink, { share.value }, { 0f }, { 0f })
-                Spacer(Modifier.width((6 * minOf(mix.value, share.value)).dp))
+                BarLabel(if (tone.value?.lossless == true) Ic.wave else Ic.waveLow, tone.value?.text.orEmpty(), ink, { toneIn.value }, words = { toneWords.value }, says = "Sound quality")
+                BarLabel(Ic.lyrics, by.value, ink, { byIn.value }, words = { byWords.value }, says = "Lyrics from")
+                BarLabel(Ic.people, "Sharing", ink, { share.value })
                 BarLabel(Ic.mix, "Mixing", ink, { mix.value }, { mix.value }, { light.value })
             }
         }
@@ -1080,12 +1093,13 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier) {
 
 /** What goes on, over the bar: it takes room as it fades in, and gives it back as it fades out. */
 @Composable
-private fun BarLabel(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String, ink: () -> Ink, shown: () -> Float, lit: () -> Float, light: () -> Float) {
+private fun BarLabel(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String, ink: () -> Ink, shown: () -> Float, lit: () -> Float = { 0f }, light: () -> Float = { 0f }, /** 0: only the icon */ words: () -> Float = { 1f }, says: String? = null) {
     if (shown() <= 0) return
-    Box(Modifier.layout { m, c -> val p = m.measure(c); val w = (p.width * shown()).toInt(); layout(w, p.height) { p.place((w - p.width) / 2, 0) } }.graphicsLayer { alpha = shown(); scaleX = 0.85f + 0.15f * shown(); scaleY = scaleX }) {
-        Row(Modifier.background(ink().color(0.16), CircleShape).padding(start = 11.dp, end = 11.dp, top = 5.dp, bottom = 5.dp).shimmer(lit, light), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+    Box(Modifier.semantics(mergeDescendants = true) { if (says != null) contentDescription = "$says $text" }
+        .layout { m, c -> val p = m.measure(c); val w = (p.width * shown()).toInt(); layout(w, p.height) { p.place((w - p.width) / 2, 0) } }.padding(horizontal = 3.dp).graphicsLayer { alpha = shown(); scaleX = 0.85f + 0.15f * shown(); scaleY = scaleX }) {
+        Row(Modifier.background(ink().color(0.16), CircleShape).padding(start = 11.dp, end = 11.dp, top = 5.dp, bottom = 5.dp).shimmer(lit, light), verticalAlignment = Alignment.CenterVertically) {
             Sym(icon, 16, ink().color())
-            Txt(text, q(13, ink().color()).copy(letterSpacing = 1.6.sp), Modifier.heavy(0.9f))
+            if (words() > 0) Txt(text, q(13, ink().color()).copy(letterSpacing = 1.6.sp), Modifier.layout { m, c -> val p = m.measure(c); layout((p.width * words()).toInt(), p.height) { p.place(0, 0) } }.graphicsLayer { alpha = words() }.padding(start = 6.dp).heavy(0.9f))
         }
     }
 }
