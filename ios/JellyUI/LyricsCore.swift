@@ -334,6 +334,12 @@ actor LyricsStore {
         r.setValue(Session.shared.authHeader(), forHTTPHeaderField: "Authorization")
         if let have, have.hasPrefix("w-") { r.setValue("\"\(have)\"", forHTTPHeaderField: "If-None-Match") }
         guard let (d, resp) = try? await Api.session.data(for: r), let h = resp as? HTTPURLResponse else { return .failed }
+        // who the lyrics came from, when the server knows (said with every answer, so that the ones kept here get it too)
+        if [200, 304, 404].contains(h.statusCode) {
+            let by = h.value(forHTTPHeaderField: "X-Lyrics-Provider")?.trimmingCharacters(in: .whitespaces) ?? ""
+            LyricsDisk.credit(id, by)
+            await MainActor.run { LyricCredit.shared.by[id] = by }
+        }
         switch h.statusCode {
         case 304: return .same
         case 404: return .none
@@ -414,6 +420,14 @@ actor LyricsStore {
     }
 }
 
+/// Who the lyrics came from, by song: for the name over the player's bar.
+@MainActor @Observable final class LyricCredit {
+    static let shared = LyricCredit()
+    /// "" for a song whose lyrics come from nobody known
+    fileprivate(set) var by: [String: String] = [:]
+    func load(_ id: String) { if by[id] == nil { by[id] = LyricsDisk.provider(id) } }
+}
+
 /// Lyrics kept on the phone (the server's answer as it came) with their version, so a song played before shows its lyrics at
 /// once, offline too. They live in Caches: the system may clear them when the phone is short of space, and they are fetched again.
 enum LyricsDisk {
@@ -432,6 +446,13 @@ enum LyricsDisk {
     }()
     private static func file(_ id: String, ttml: Bool) -> URL { dir.appendingPathComponent(id + (ttml ? ".ttml.json" : ".jf.json")) }
     private static func vfile(_ id: String) -> URL { dir.appendingPathComponent(id + ".v") }
+    private static func pfile(_ id: String) -> URL { dir.appendingPathComponent(id + ".p") }
+
+    /// who a song's lyrics came from ("" for not known)
+    static func provider(_ id: String) -> String { (try? String(contentsOf: pfile(id), encoding: .utf8)) ?? "" }
+    static func credit(_ id: String, _ by: String) {
+        if by.isEmpty { try? FileManager.default.removeItem(at: pfile(id)) } else { try? by.write(to: pfile(id), atomically: true, encoding: .utf8) }
+    }
 
     static func size() -> Int64 { Disk.size(dir) }
     static func clear() { Disk.empty(dir) }
@@ -457,14 +478,14 @@ enum LyricsDisk {
         try? "blocked".write(to: vfile(id), atomically: true, encoding: .utf8)
     }
     static func remove(_ id: String) {
-        for u in [file(id, ttml: true), file(id, ttml: false), vfile(id)] { try? FileManager.default.removeItem(at: u) }
+        for u in [file(id, ttml: true), file(id, ttml: false), vfile(id), pfile(id)] { try? FileManager.default.removeItem(at: u) }
     }
     /// every song with something kept, and its version (nil for a copy from before versions)
     static func allVersions() -> [String: String?] {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return [:] }
         var out: [String: String?] = [:]
         for n in names {
-            guard let dot = n.firstIndex(of: ".") else { continue }
+            guard let dot = n.firstIndex(of: "."), !n.hasSuffix(".p") else { continue }
             let id = String(n[..<dot])
             if out[id] == nil { out[id] = .some(version(id)) }
         }

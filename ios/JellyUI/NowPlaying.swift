@@ -1139,7 +1139,7 @@ struct NowPlaying: View {
             .padding(.bottom, 14).contentShape(Rectangle()).simultaneousGesture(zone(H)).padding(.bottom, 4 + bottom)
             // no contentShape here: the padding below the bar is part of this view, and a shape over it swallowed every tap on the buttons under it
             // no layout animation inside the bar: the sheet's opening animation slid the times in from the top-left corner
-            PlayBar(duration: pm.duration, ink: ink).geometryGroup().padding(.horizontal, 16).padding(.bottom, 131 + bottom)
+            PlayBar(duration: pm.duration, ink: ink, lyrics: showsLyrics).geometryGroup().padding(.horizontal, 16).padding(.bottom, 131 + bottom)
                 .opacity(pm.awaiting ? 0 : 1).animation(.easeInOut(duration: 0.5), value: pm.awaiting).allowsHitTesting(!pm.awaiting)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
@@ -1542,6 +1542,8 @@ struct PlayBar: View {
     let duration: Double
     let ink: Ink
     var compact = false
+    /// the lyrics are on the screen: who they came from is said too
+    var lyrics = false
     @Environment(PlayerModel.self) private var pm
     // a drag that is cancelled (Control Center, a call) resets by itself
     @GestureState private var drag: Double?
@@ -1556,13 +1558,19 @@ struct PlayBar: View {
                 bar
                     // while two songs run into one another: its name over the bar
                     .overlay(alignment: .top) {
-                        // (alone each is in the middle; the second one fades in as the first moves aside for it)
-                        let shares = Together.shared.sharing
+                        // (together they are in the middle; one more fades in as the others move aside for it)
+                        let shares = Together.shared.sharing, more = (shares ? 1 : 0) + (pm.mixing ? 1 : 0)
+                        let tone = pm.current.flatMap { pm.tones[$0.id] }, by = lyrics ? pm.current.flatMap { LyricCredit.shared.by[$0.id] } ?? "" : ""
                         HStack(spacing: 6) {
+                            // what the sound is and whose lyrics these are: always there, and only their icons where there is no room for the words
+                            if let tone { label(tone.lossless ? "wave" : "wave.low", tone.text, short: more > 1, says: "Sound quality").transition(.opacity.combined(with: .scale(scale: 0.85))) }
+                            if !by.isEmpty { label("music.quarternote.3", by, short: more > 0, says: "Lyrics from").transition(.opacity.combined(with: .scale(scale: 0.85))) }
                             if shares { label("person.2", "Sharing").transition(.opacity.combined(with: .scale(scale: 0.85))) }
                             if pm.mixing { label("mix", "Mixing", lit: true).transition(.opacity.combined(with: .scale(scale: 0.85))) }
                         }.fixedSize()
                             .animation(.smooth(duration: 0.4), value: pm.mixing).animation(.smooth(duration: 0.4), value: shares)
+                            .animation(.smooth(duration: 0.4), value: tone).animation(.smooth(duration: 0.4), value: by)
+                            .onChange(of: pm.current?.id, initial: true) { _, id in if let id { LyricCredit.shared.load(id) } }
                             .offset(y: -25).allowsHitTesting(false)
                     }
                 HStack { now; Spacer(minLength: 0); total }.padding(.horizontal, 6)
@@ -1570,11 +1578,11 @@ struct PlayBar: View {
         }
     }
 
-    private func label(_ icon: String, _ text: String, lit: Bool = false) -> some View {
+    private func label(_ icon: String, _ text: String, lit: Bool = false, short: Bool = false, says: String? = nil) -> some View {
         HStack(spacing: 6) {
             Sym(icon, 14)
-            Text(text).font(.q(13)).tracking(1.6).padding(.trailing, -1.6).heavy(0.9)
-        }.foregroundStyle(ink.color()).shimmer(lit).padding(.horizontal, 12).padding(.vertical, 5).background(ink.color(0.16), in: Capsule())
+            if !short { Text(text).font(.q(13)).tracking(1.6).padding(.trailing, -1.6).heavy(0.9).lineLimit(1).contentTransition(.opacity).transition(.opacity) }
+        }.accessibilityElement(children: .ignore).accessibilityLabel(says.map { "\($0) \(text)" } ?? text).foregroundStyle(ink.color()).shimmer(lit).padding(.horizontal, 12).padding(.vertical, 5).background(ink.color(0.16), in: Capsule())
     }
 
     /// where on a bar this wide the songs run into one another: at least wide enough to be seen, and a mix that is ending ends where it does
