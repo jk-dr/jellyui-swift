@@ -199,6 +199,22 @@ class CrossfadeTest {
         lead = null; at = 22.5; c.step(); assertTrue(c.sidx >= 4 && c.sidx <= w)
         at = 29.0; c.step(); assertEquals(6, c.sidx)
     }
+    @Test fun `no line comes once the singer has gone`() {
+        val lines = (0 until 8).map { LyricLine("line $it", 10.0 + it * 3, words = listOf(LyricWord(10.0 + it * 3, 11.0 + it * 3, "line"))) }
+        var at = 14.0; var hush: Double? = 18.9
+        val c = LyricsClock({ at }, { true }, { 0.0 }, hush = { hush })
+        c.set(lines); assertEquals(1, c.idx)
+        at = 16.5; c.step(); assertEquals(2, c.idx) // (he still sings: as always)
+        for (t in listOf(18.3, 18.9, 19.0, 25.0)) { at = t; c.step(); assertEquals("$t", 2, c.idx); assertEquals("$t", 2, c.sidx) }
+        hush = null; c.step(); assertEquals(5, c.idx)
+    }
+    @Test fun `when the first singer is silent`() {
+        fun read(more: String) = MixJoin.read(ready.dropLast(1) + ",$more}").first!!
+        val late = read(""""effect":"leads","solo":9.5"""); val early = read(""""effect":"leads","solo":9.5,"quietA":2.1""")
+        assertEquals(late.first(9.5), late.hush!!, 1e-9); assertEquals(early.first(2.1), early.hush!!, 1e-9)
+        assertEquals(late.hush!!, read(""""effect":"leads","solo":9.5,"quietA":null""").hush!!, 1e-9)
+        assertEquals(null, read(""""effect":"layers"""").hush)
+    }
     @Test fun `finds a place`() {
         val x = noise(9000)
         assertEquals(1234, align(x.copyOfRange(2468, 2468 + 4096), x, 5000, 0))

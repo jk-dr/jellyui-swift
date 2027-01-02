@@ -355,7 +355,7 @@ fun LyricsView(lines: List<LyricLine>, song: String?, modifier: Modifier = Modif
 
     val time = remember { SongTime(song) }
     val now = remember { { System.nanoTime() / 1e9 } }
-    val clock = remember { LyricsClock({ time.ahead }, { time.isPlaying }, now, { if (time.mixing) 0.04 else 0.25 }, { time.loop }, { time.lead }) }
+    val clock = remember { LyricsClock({ time.ahead }, { time.isPlaying }, now, { if (time.mixing) 0.04 else 0.25 }, { time.loop }, { time.lead }, { time.hush }) }
     // the sung line now, before the first frame: the screen opens at it
     remember(lines) { clock.set(lines) }
     /** The line the column rests at: the clock's, a moment ahead of the singing. Over the small queue, if what is still sung and that line

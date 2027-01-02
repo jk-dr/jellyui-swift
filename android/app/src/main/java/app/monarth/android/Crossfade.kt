@@ -47,7 +47,8 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
     /** what the server did to run them into one another: an id for the log, and words to show as they are (missing in older clips) */ val effect: String? = null, val effectLabel: String? = null,
     /** from this second of the clip on the first song's voice is taken out, and only the second one's is heard */ val solo: Double? = null,
     /** and one that sounds the same as the full one, for Wi-Fi */ val high: Boolean = false,
-    /** the songs hand over their instruments one after another: the second one's play long before its voice is heard */ val stems: Boolean = false) {
+    /** the songs hand over their instruments one after another: the second one's play long before its voice is heard */ val stems: Boolean = false,
+    /** the clip second from which the first song's voice is silent for good, where that is well before `solo` */ private val quietA: Double? = null) {
     /** from this second of the clip on; the bar in the song's seconds */
     class Loop(val clip: Double, val from: Double, val to: Double)
     /** clip seconds to the second song's seconds */
@@ -211,6 +212,9 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
     }
     /** The first song's place as the bar and the clock show it: it goes on while the song is chopped up */
     fun steadyFirst(t: Double) = if (chop != null && t > chop) first(chop) + t - chop else first(t)
+    /** The first song's place from which its voice is heard no more: its lines stay as they are then. Its music goes on, and with it the
+     *  clock, so its words ran on unsung, for up to 14 seconds. (Null: not said.) */
+    val hush: Double? get() { val q = listOfNotNull(quietA, solo).minOrNull() ?: return null; return mapA.filter { it.first <= q }.fold(first(q)) { m, p -> max(m, p.second) } }
     /** where each song's words are at `t`: the first stops or is gone after its last point. The second runs up to the place it really
      *  starts from, so its words are ready there */
     fun wordsFirst(t: Double) = first(if (mapA.size > 1) min(t, mapA.last().first) else t)
@@ -255,7 +259,7 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
             val stems = (o["stems"] as? JsonPrimitive)?.booleanOrNull ?: (s("effect") in handing)
             return MixJoin(key, clip, rate, len, outA, joinB, inB, sw, points, a, b, mapA, o["low"] is JsonObject, loop, levels, s("effect"), s("effectLabel")?.takeIf { it.isNotEmpty() },
                 // (older plans don't say when, but in these two it is where the second song comes in)
-                (o["solo"] as? JsonPrimitive)?.doubleOrNull ?: sw.takeIf { stems || s("effect") == "early" || s("effect") == "voiceswap" }, o["high"] is JsonObject, stems) to 0.0
+                (o["solo"] as? JsonPrimitive)?.doubleOrNull ?: sw.takeIf { stems || s("effect") == "early" || s("effect") == "voiceswap" }, o["high"] is JsonObject, stems, n("quietA")?.takeIf { it >= 0 }) to 0.0
         }
     }
 }

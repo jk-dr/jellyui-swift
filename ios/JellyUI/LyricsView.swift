@@ -18,10 +18,15 @@ final class SongTime {
     private var shown: Bool { song == nil || player.current?.id == song }
     /// (in a join both songs go on, whichever is the one on the screen)
     private var on: Bool { shown || (player.blend.map { $0.a.id == song || $0.b.id == song } ?? false) }
-    var now: Double { if let t = player.blendPlace(song, 0) { last = t } else if shown { last = player.now }; return last }
+    var now: Double { if let t = player.blendPlace(song, 0) { last = t } else if shown { last = player.now }; return min(last, still) }
     private var lastAhead: Double?
     /// the place the words are shown for: a moment ahead of what is heard
-    var ahead: Double { if let t = player.blendPlace(song, Lyr.ahead) { lastAhead = t } else if shown { lastAhead = player.ahead(Lyr.ahead) }; return lastAhead ?? last + Lyr.ahead }
+    var ahead: Double { if let t = player.blendPlace(song, Lyr.ahead) { lastAhead = t } else if shown { lastAhead = player.ahead(Lyr.ahead) }; return min(lastAhead ?? last + Lyr.ahead, still) }
+    private var lastHush: Double?
+    /// in a join: the place from which its singer is silent; it stays so for the lines as they go
+    var hush: Double? { if let h = player.hush(song) { lastHush = h } else if shown { lastHush = nil }; return lastHush }
+    /// (the last word is filled, no other begins)
+    private var still: Double { hush.map { $0 + 0.1 } ?? .infinity }
     /// two songs run into one another: the time can jump back without anyone skipping
     var mixing: Bool { on && player.joining }
     var loop: (from: Double, to: Double, on: Bool)? { shown ? player.loop(Lyr.ahead) : nil }
@@ -99,6 +104,8 @@ final class LyricsClock {
         }
         if pin != nil { wait = nil }
         if let w = wait { if s >= w { wait = nil } else { s = w } }
+        // the singer has gone: no line after the last one he sang comes, also while this one is still being sung
+        if pin == nil, let h = player.hush { let k = Lyr.indexAt(sung, h - 0.05); i = min(i, k); s = min(s, k) }
         let moved = i != idx
         if i != idx { let j = i < idx || i > idx + 1; if j != jumped { jumped = j }; idx = i }
         if s != sidx { sidx = s }

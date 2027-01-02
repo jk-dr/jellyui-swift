@@ -256,6 +256,8 @@ object PlayerModel {
         val (j, t) = clipAt(Lyr.ahead) ?: return null
         return if (t < j.starts) j.second(j.starts) else null
     }
+    /** the place in this song from which its singer is silent in the join under way (null: sung on) */
+    fun hush(song: String?): Double? = blended?.takeIf { song != null && it.a.id == song && it.b.id != song && cur?.join === it.join }?.join?.hush
     /** the bar of this song that repeats in the join under way, and whether it is going round (`d` seconds from now) */
     fun loop(d: Double): Pair<MixJoin.Loop, Boolean>? {
         val c = cur ?: return null; val p = made ?: return null; val l = c.join?.loop ?: return null
@@ -1658,7 +1660,18 @@ object PlayerModel {
     /** Songs in the queue said to have no lyrics may have got them while nothing was listening (the app was closed or away): asked
      *  in one go, for those coming up. */
     fun recheckNoLyrics() {
-        val ids = queue.drop(maxOf(0, index)).take(100).filter { LyricsKnown.none(it) }.map { it.id }.distinct()
+        askLyrics(queue.drop(maxOf(0, index)).take(100).filter { LyricsKnown.none(it) }.map { it.id }.distinct())
+    }
+    private val lyricsAsked = HashMap<String, Long>()
+    /** The same for one song as it starts, or its screen is opened: lyrics are also added to songs long in the library, and the message
+     *  that says so reaches only an app that is open. */
+    fun recheckNoLyrics(it: Item) {
+        val now = System.nanoTime() / 1_000_000_000
+        if (!Net.online || isNewToServer(it.id) || now - (lyricsAsked[it.id] ?: -1000L) <= 60) return
+        lyricsAsked[it.id] = now
+        askLyrics(listOf(it.id))
+    }
+    private fun askLyrics(ids: List<String>) {
         if (ids.isEmpty()) return
         App.main {
             val r = attempt { Api.get<ItemsResult>("/Items", mapOf("userId" to Api.uid, "Ids" to ids.joinToString(","), "EnableUserData" to false), quiet = true) } ?: return@main

@@ -20,7 +20,10 @@ class SongTime(private val song: String?) {
     private val on: Boolean get() = shown || PlayerModel.blend?.let { it.a.id == song || it.b.id == song } == true
     private var lastAhead: Double? = null
     /** the place the words are shown for: a moment ahead of what is heard */
-    val ahead: Double get() { val t = PlayerModel.blendPlace(song, Lyr.ahead); if (t != null) lastAhead = t else if (shown) lastAhead = PlayerModel.ahead(Lyr.ahead); return lastAhead ?: (last + Lyr.ahead) }
+    val ahead: Double get() { val t = PlayerModel.blendPlace(song, Lyr.ahead); if (t != null) lastAhead = t else if (shown) lastAhead = PlayerModel.ahead(Lyr.ahead); return minOf(lastAhead ?: (last + Lyr.ahead), (hush ?: Double.MAX_VALUE) + 0.1) } // (the last word is filled, no other begins)
+    private var lastHush: Double? = null
+    /** in a join: the place from which its singer is silent; it stays so for the lines as they go */
+    val hush: Double? get() { val h = PlayerModel.hush(song); if (h != null) lastHush = h else if (shown) lastHush = null; return lastHush }
     /** two songs run into one another: the time can jump back without anyone skipping */
     val mixing: Boolean get() = on && PlayerModel.joining
     val loop: Pair<MixJoin.Loop, Boolean>? get() = if (shown) PlayerModel.loop(Lyr.ahead) else null
@@ -34,7 +37,8 @@ class SongTime(private val song: String?) {
  *  `at`: the place the words are shown for, `wall`: any clock in seconds, `most`: the longest it may sleep. */
 class LyricsClock(private val at: () -> Double, private val playing: () -> Boolean, private val wall: () -> Double, private val most: () -> Double = { 0.25 },
     /** the bar that repeats in a join, and whether it is going round */ private val loop: () -> Pair<MixJoin.Loop, Boolean>? = { null },
-    /** a song coming in cut up: where it will really play on from */ private val lead: () -> Double? = { null }) {
+    /** a song coming in cut up: where it will really play on from */ private val lead: () -> Double? = { null },
+    /** the place from which the singer is silent in a join */ private val hush: () -> Double? = { null }) {
     var idx by mutableIntStateOf(-1); private set
     var sidx by mutableIntStateOf(-1); private set
     /** a line before the sung one whose last words are still filling: it stays lit, full size, until they are sung */
@@ -85,6 +89,8 @@ class LyricsClock(private val at: () -> Double, private val playing: () -> Boole
             wait = if (k in ends.indices && ends[k].isFinite() && ends[k] <= p + 0.1 && k + 1 < sung.size) k + 1 else k
         } else wait = null
         wait?.let { w -> if (s >= w) wait = null else s = w }
+        // the singer has gone: no line after the last one he sang comes, also while this one is still being sung
+        if (pin == null) hush()?.let { h -> val k = Lyr.indexAt(sung, h - 0.05); i = minOf(i, k); s = minOf(s, k) }
         val moved = i != idx
         if (moved) { jumped = i < idx || i > idx + 1; idx = i }
         if (s != sidx) sidx = s

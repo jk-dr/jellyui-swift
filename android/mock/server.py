@@ -69,6 +69,7 @@ SWITCHES = {
     "lateLyricsSec": 10,   # "Late Words" gets its lyrics this long after it starts playing
     "scores": {},          # what the person makes of songs, by id (0 to 100; 40.5 is where one starts)
     "longnames": None,     # true: every song's name and artist is too long for its place
+    "worded": [],          # these get them (back), and nobody is told
     "wordless": [],        # these songs (by number) lose their lyrics, until a reset
     "building": False,     # Discover music says it is still being put together
     "seed": None,          # a number makes "random" lists the same each time
@@ -687,6 +688,8 @@ class H(BaseHTTPRequestHandler):
                     it["_was"].setdefault("Artists", it["Artists"]); it["Artists"] = [x + ", His Entire Travelling Orchestra and Every Last One of Their Friends" for x in it["_was"]["Artists"]] if o["longnames"] else it["_was"]["Artists"]
             for n in o.get("wordless") or []:
                 S.lib.items[mk(KIND["song"], int(n))].update(_lyrics="none", HasLyrics=False)
+            for n in o.get("worded") or []:
+                S.lib.items[mk(KIND["song"], int(n))].update(_lyrics="words", HasLyrics=True)
             if o.get("down") or o.get("live") is False:
                 for s in list(S.sockets):
                     try:
@@ -1902,6 +1905,9 @@ def mix(h, a, b):
         plan["map"] = [[5, "B", plan["inB"] - plan["joinB"] + 5]]
         plan["effect"], plan["effectLabel"] = "throw", "Snare throw"
         plan["levels"] = [[0, 1, 0, 1, 0], [3, 1, 0, 1, 0], [3.1, 1, 0, 0, 0], [4.9, 0.6, 0, 0, 0], [5, 0, 1, 0, 1], [plan["joinB"], 0, 1, 0, 1]]
+    if kind == "leads":  # the first one's singer stops at 2.1 s, long before the second one's comes in
+        plan["effect"], plan["effectLabel"], plan["stems"], plan["solo"], plan["quietA"] = "leads", "Drummer leads", True, 7, 2.1
+        plan["levels"] = [[0, 1, 0, 1, 0], [2, 0.9, 0.3, 1, 0], [6.9, 0.6, 0.7, 1, 0], [7, 0.3, 0.9, 0, 1], [plan["joinB"], 0, 1, 0, 1]]
     if kind == "early":  # the second one's voice over the first one's music, both said to be loud
         plan["effect"], plan["effectLabel"], plan["solo"] = "early", "Voice first 32", 2
         plan["levels"] = [[0, 1, 0, 1, 0], [2, 0.6, 0.4, 0.8, 0.8], [8, 0.4, 0.6, 0.8, 0.8], [plan["joinB"], 0, 1, 0, 1]]

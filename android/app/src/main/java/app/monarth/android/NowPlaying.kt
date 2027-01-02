@@ -374,9 +374,9 @@ class FullState(private val scope: CoroutineScope, first: Item?) : FullStage {
         // lines loaded ahead (the next song's always are) go up at once; otherwise the last song's go and the new ones load
         // (a new song's remembered "none" isn't trusted: its lyrics may be on their way)
         if (it == null) { lines = emptyList(); loading = false; return }
-        LyricsMemo[it.id]?.let { m -> if (m.isNotEmpty() || !PlayerModel.isNewToServer(it.id)) { lines = m; loading = false; lyricsFor = it.id; return } }
-        // a song the server says has no lyrics: straight to its cover, nothing asked
-        if (LyricsKnown.none(it) && withContext(Dispatchers.IO) { LyricsStore.savedLines(it) } == null) { if (it.id == PlayerModel.current?.id) { lines = emptyList(); loading = false; lyricsFor = it.id; offline = false }; return }
+        LyricsMemo[it.id]?.let { m -> if (m.isNotEmpty() || !PlayerModel.isNewToServer(it.id)) { lines = m; loading = false; lyricsFor = it.id; if (m.isEmpty()) PlayerModel.recheckNoLyrics(it); return } }
+        // a song the server says has no lyrics: straight to its cover (and asked whether it has got some since)
+        if (LyricsKnown.none(it) && withContext(Dispatchers.IO) { LyricsStore.savedLines(it) } == null) { if (it.id == PlayerModel.current?.id) { lines = emptyList(); loading = false; lyricsFor = it.id; offline = false; PlayerModel.recheckNoLyrics(it) }; return }
         lines = emptyList(); loading = true; lyricsFor = it.id; offline = false
         // an answer for a song that is no longer the current one must not overwrite the new song's lyrics
         fun gone() = it.id != PlayerModel.current?.id

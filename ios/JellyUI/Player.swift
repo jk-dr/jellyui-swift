@@ -1184,6 +1184,11 @@ final class PlayerModel {
         let t = r.item.currentTime().seconds
         return t.isFinite && t + Lyr.ahead < r.join.starts ? r.join.second(r.join.starts) : nil
     }
+    /// the place in this song from which its singer is silent in the join under way (nil: sung on)
+    func hush(_ song: String?) -> Double? {
+        guard let r = riding, let song, r.a == song, r.b.id != song else { return nil }
+        return r.join.hush
+    }
     /// the bar of this song that repeats in the join under way, and whether it is going round (`d` seconds from now)
     func loop(_ d: Double) -> (from: Double, to: Double, on: Bool)? {
         guard let r = riding, !r.shown, let l = r.join.loop, seekTarget == nil else { return nil }
@@ -1794,6 +1799,7 @@ final class PlayerModel {
     }
 
     /// The server says a song has lyrics now, or has none: kept with the song, and the lyrics screen looks again.
+    @ObservationIgnored private var lyricsAsked: [String: Date] = [:]
     func lyricsTold(_ raw: String, _ has: Bool) {
         let id = queue.first { Scores.norm($0.id) == Scores.norm(raw) }?.id ?? raw
         LyricsKnown.tell(id, has)
@@ -1809,7 +1815,16 @@ final class PlayerModel {
     /// Songs in the queue said to have no lyrics may have got them while nothing was listening (the app was closed or away):
     /// asked in one go, for those coming up.
     func recheckNoLyrics() {
-        let ids = Array(Set(queue.dropFirst(index).prefix(100).filter { LyricsKnown.none($0) }.map(\.id)))
+        askLyrics(Array(Set(queue.dropFirst(index).prefix(100).filter { LyricsKnown.none($0) }.map(\.id))))
+    }
+    /// The same for one song as it starts, or its screen is opened: lyrics are also added to songs long in the library, and the message
+    /// that says so reaches only an app that is open.
+    func recheckNoLyrics(_ it: Item) {
+        guard Net.shared.online, !isNewToServer(it.id), Date().timeIntervalSince(lyricsAsked[it.id] ?? .distantPast) > 60 else { return }
+        lyricsAsked[it.id] = Date()
+        askLyrics([it.id])
+    }
+    private func askLyrics(_ ids: [String]) {
         guard !ids.isEmpty else { return }
         Task { [weak self] in
             let r: ItemsResult? = try? await Api.get("/Items", ["userId": Api.uid, "Ids": ids.joined(separator: ","), "EnableUserData": false], quiet: true)
