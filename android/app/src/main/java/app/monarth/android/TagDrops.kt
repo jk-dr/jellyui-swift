@@ -4,15 +4,17 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathOperation
+import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
-/** Where the capsules of `InfoTags` are, and their outline: side by side, or on the way into the sign in their middle, as one shape as soon
- *  as they touch. (The same sums as on the iPhone: TagDrops in NowPlaying.swift.) From the middle, in dp. `p`: 1 the capsules, 0 the information
- *  sign; between them they collapse straight into it, and it swallows what is in them. `a`, `b`, `c`: how wide they are (0: not there), `room` how wide they may be. */
-class TagDrops(p: Float, a: Float, b: Float, c: Float = 0f, room: Float = Float.MAX_VALUE) {
+/** Where the capsules of `InfoTags` are, and their outline: side by side, or on the way into the sign in their middle, flowing into one
+ *  another like jelly. (The same sums as on the iPhone: TagDrops in NowPlaying.swift.) From the middle, in dp. `p`: 1 the capsules, 0 the information
+ *  sign; between them they collapse straight into it, and it swallows what is in them. `a`, `b`, `c`: how wide they are (0: not there), `room` how wide they may be,
+ *  `loose` how far one of them is from having its size (0..1). */
+class TagDrops(p: Float, a: Float, b: Float, c: Float = 0f, room: Float = Float.MAX_VALUE, loose: Float = 0f) {
     class Drop(val mid: Float, val width: Float, val there: Float) { val from get() = mid - width / 2; val to get() = mid + width / 2 }
     /** what is in a capsule: where it starts, what part of it shows, and how strongly */
     class Content(val start: Float, val from: Float, val to: Float, val seen: Float, /** how softly it ends at the two sides, where it goes under its neighbours */ val soft0: Float, val soft1: Float) {
@@ -23,24 +25,25 @@ class TagDrops(p: Float, a: Float, b: Float, c: Float = 0f, room: Float = Float.
         }
     }
     val drops: List<Drop>; val inside: List<Content>; val width: Float; val high: Float
-    /** two that are side by side, and how far the neck between them reaches */
-    val necks: List<Triple<Int, Int, Float>>
+    /** from how far away they flow together, and how wide the sign's drop is squashed (1: round) */
+    val flow: Float; val across: Float
     /** how much is seen of the sign; where its middle is among the tags, and how far around it it swallows what is in them */
     val one: Float; val part: Float; val hole: Float
     /** how much smaller all of it is, to fit */
     val fit: Float
 
     init {
-        val q = max(0f, p); val flat = max(0f, -p) // (below 0: a spring's overshoot squashes the sign's drop)
+        // (a spring's overshoot: below 0 they have run into one another and are pressed upwards, over 1 they are a little too long, and thinner)
+        val over = max(0f, p - 1); val q = p.coerceIn(0f, 1f) + 0.35f * over; val press = min(0.25f, 1.6f * max(0f, -p))
+        val apart = ease(0f, 0.3f, q) * (1 - ease(0.7f, 1f, q))
         val w = listOf(max(0f, a), max(0f, b), max(0f, c)); val t = w.map { min(1f, it / H) }
         val ab = t[0] * t[1]; val bc = t[1] * t[2]; val ac = t[0] * t[2] * (1 - t[1])
         val all = w[0] + w[1] + w[2] + GAP * (ab + bc + ac)
         val ends = listOf(-all / 2 + w[0] / 2, -all / 2 + w[0] + GAP * (ab + ac / 2) + w[1] / 2, all / 2 - w[2] / 2)
-        val d = List(3) { i -> Drop(ends[i] * q, (H + (max(w[i], H) - H) * q) * t[i] + flat * H * 1.1f, t[i]) }
+        val d = List(3) { i -> Drop(ends[i] * q, (H * (1 - press) + (max(w[i], H) - H) * q) * t[i], t[i]) }
         drops = d
-        high = H * (1 - min(0.3f, flat * 0.9f))
-        val reach = 12 * (1 - ease(0.72f, 1f, q))
-        necks = listOf(Triple(0, 1, reach * ab), Triple(1, 2, reach * bc), Triple(0, 2, reach * ac)).filter { it.third > 0.1f }
+        high = H * (1 + press - min(0.2f, 1.2f * over) - 0.06f * apart); across = 1 - press
+        flow = 28 * max(apart, min(1f, loose))
         width = 2 * max(0f, d.filter { it.there > 0 }.maxOfOrNull { max(-it.from, it.to) } ?: 0f)
         // where two of them part. Of two, the sign swallows there; of three, in the middle one
         val x = listOf((d[0].to + d[1].from) / 2, (d[1].to + d[2].from) / 2)
@@ -66,30 +69,48 @@ class TagDrops(p: Float, a: Float, b: Float, c: Float = 0f, room: Float = Float.
             .map { it / width to ((kotlin.math.abs(it - c - part) - hole) / SOFT).coerceIn(0f, 1f) }
     }
 
-    /** half the height of a neck at its thinnest; 0: none (apart, or one shape already) */
-    fun thin(n: Triple<Int, Int, Float>): Float {
-        val half = half(n); val far = high / 2 + n.third
-        if (half <= 0.5f || half >= far) return 0f
-        return (sqrt(far * far - half * half) - n.third).let { if (it > 0.4f) it else 0f }
+    /** half the height of the outline at `x`; 0: nothing there. Every capsule draws the others' edges towards it (a smooth smallest distance),
+     *  so that they reach for one another, and bulge where they have run together. */
+    fun half(x: Float): Float {
+        val r = high / 2
+        fun far(y: Float): Float {
+            var s = Float.MAX_VALUE
+            for (d in drops) {
+                if (d.there <= 0) continue
+                // (a drop that is just coming is small and round)
+                val t = r * d.there; val c = min(d.width / 2, t); val u = abs(x - d.mid) - (d.width / 2 - c); val v = y - (t - c)
+                val e = sqrt(max(u, 0f) * max(u, 0f) + max(v, 0f) * max(v, 0f)) + min(max(u, v), 0f) - c
+                val h = if (flow > 0 && s < Float.MAX_VALUE) max(0f, flow - abs(s - e)) / flow else 0f
+                s = min(s, e) - h * h * h * flow / 6
+            }
+            return s
+        }
+        if (far(0f) >= 0) return 0f
+        var a = 0f; var b = r + flow
+        repeat(14) { val m = (a + b) / 2; if (far(m) < 0) a = m else b = m }
+        return a
     }
-    private fun half(n: Triple<Int, Int, Float>) = (drops[n.second].from - drops[n.first].to + high) / 2
 
     /** the outline around (x, y), `d` pixels to a dp */
-    fun path(x: Float, y: Float, d: Float): Path {
-        var all: Path? = null
-        fun add(p: Path) { all = all?.let { Path.combine(PathOperation.Union, it, p) } ?: p }
-        for (c in drops) if (c.there > 0) add(Path().apply { addRoundRect(RoundRect(Rect(x + c.from * d, y - high / 2 * d, x + c.to * d, y + high / 2 * d), CornerRadius(high / 2 * d))) })
-        for (n in necks) {
-            val t = thin(n); if (t <= 0) continue
-            // a hollow on each side that touches both: round, `neck` its radius
-            val r = high / 2; val far = r + n.third
-            val m = x + (drops[n.first].to + drops[n.second].from) / 2 * d; val tx = half(n) * (1 - r / far) * d; val ty = (t + n.third) * r / far * d; val deep = 2 * t * d - ty
-            add(Path().apply {
-                moveTo(m - tx, y - ty); quadraticTo(m, y - deep, m + tx, y - ty)
-                lineTo(m + tx, y + ty); quadraticTo(m, y + deep, m - tx, y + ty); close()
-            })
+    fun path(x: Float, y: Float, d: Float): Path = Path().apply {
+        val there = drops.filter { it.there > 0 }
+        if (flow < 0.1f) {
+            for (c in there) addRoundRect(RoundRect(Rect(x + c.from * d, y - high / 2 * c.there * d, x + c.to * d, y + high / 2 * c.there * d), CornerRadius(min(high, c.width) / 2 * d)))
+            return@apply
         }
-        return all ?: Path()
+        // those that hang together are one outline
+        val groups = mutableListOf<MutableList<Drop>>()
+        for (c in there) { val l = groups.lastOrNull()?.last(); if (l != null && half((l.to + c.from) / 2) > 0) groups.last() += c else groups += mutableListOf(c) }
+        for (g in groups) {
+            fun end(inside: Float, outside: Float): Float { var a = inside; var b = outside; repeat(14) { val m = (a + b) / 2; if (half(m) > 0) a = m else b = m }; return a }
+            val l = end(g.first().mid, g.first().from - flow); val e = end(g.last().mid, g.last().to + flow); val n = 150
+            // (closer together at the round ends)
+            val xs = FloatArray(n + 1) { k -> (l + e) / 2 - (e - l) / 2 * cos(Math.PI * k / n).toFloat() }; val ys = FloatArray(n + 1) { k -> if (k == 0 || k == n) 0f else half(xs[k]) }
+            moveTo(x + l * d, y)
+            for (k in 1..n) lineTo(x + xs[k] * d, y - ys[k] * d)
+            for (k in n - 1 downTo 1) lineTo(x + xs[k] * d, y + ys[k] * d)
+            close()
+        }
     }
 
     companion object {

@@ -1106,14 +1106,14 @@ private fun InfoTags(ink: () -> Ink, tone: SoundTone?, by: String, ready: Boolea
     val sound = remember { mutableStateOf(tone) }; val who = remember { mutableStateOf(by) }
     androidx.compose.runtime.SideEffect { if (tone != null) sound.value = tone; if (by.isNotEmpty()) who.value = by }
     val wide = remember { androidx.compose.runtime.mutableStateListOf(0f, 0f, 0f) }
-    // (the iPhone's springs: 0.65 s with a bounce of 0.28, 0.5 s with one of 0.15)
-    val p = animateFloatAsState(if (open) 1f else 0f, spring(0.72f, 93.4f, 0.001f), label = "open")
+    // (slow and springy: they move like jelly. The iPhone's springs: 0.9 s with a bounce of 0.4, 0.8 s with one of 0.3)
+    val p = animateFloatAsState(if (open) 1f else 0f, spring(0.6f, 48.7f, 0.001f), label = "open")
     // around the words: the sides, the icon and the gap after it
-    val a = animateFloatAsState(if (tone != null && wide[0] > 0) wide[0] + 47.4f else 0f, spring(0.85f, 158f), label = "sound")
-    val b = animateFloatAsState(if (by.isNotEmpty() && wide[1] > 0) wide[1] + 47.4f else 0f, spring(0.85f, 158f), label = "who")
-    val c = animateFloatAsState(if (ready && wide[2] > 0) wide[2] + 47.4f else 0f, spring(0.85f, 158f), label = "ready")
+    val a = animateFloatAsState(if (tone != null && wide[0] > 0) wide[0] + 47.4f else 0f, spring(0.7f, 61.7f), label = "sound")
+    val b = animateFloatAsState(if (by.isNotEmpty() && wide[1] > 0) wide[1] + 47.4f else 0f, spring(0.7f, 61.7f), label = "who")
+    val c = animateFloatAsState(if (ready && wide[2] > 0) wide[2] + 47.4f else 0f, spring(0.7f, 61.7f), label = "ready")
     fun grown(n: Int) = (if (n == 0) a else if (n == 1) b else c).value / max(1f, wide[n] + 47.4f)
-    val drops = remember { derivedStateOf { TagDrops(p.value, a.value, b.value, c.value, room()) } }
+    val drops = remember { derivedStateOf { TagDrops(p.value, a.value, b.value, c.value, room(), (0..2).maxOf { n -> min(1f, max(0f, grown(n) * (wide[n] + 47.4f)) / TagDrops.H) * max(0f, 1 - grown(n)) }) } }
     val said = listOfNotNull(tone?.let { "Sound quality ${it.text}" }, by.ifEmpty { null }?.let { "Lyrics from $it" }, if (ready) "Mix Ready" else null).joinToString(", ")
     val press = androidx.compose.runtime.rememberUpdatedState(tap); val dense = LocalDensity.current.density
     Box(Modifier.clearAndSetSemantics { if (said.isNotEmpty()) contentDescription = said }
@@ -1146,7 +1146,7 @@ private fun InfoTags(ink: () -> Ink, tone: SoundTone?, by: String, ready: Boolea
         }) {
             tag(0, if (sound.value?.lossless == true) Ic.wave else Ic.waveLow, sound.value?.text.orEmpty()); tag(1, Ic.lyrics, who.value); tag(2, Ic.mix, "Mix Ready")
         }
-        Sym(Ic.info, 19, ink().color(), Modifier.align(Alignment.Center).wrapContentSize(unbounded = true).graphicsLayer { val o = drops.value.one; alpha = o; scaleX = 0.3f + 0.7f * o; scaleY = scaleX })
+        Sym(Ic.info, 19, ink().color(), Modifier.align(Alignment.Center).wrapContentSize(unbounded = true).graphicsLayer { val o = drops.value.one; alpha = o; val k = 0.3f + 0.7f * o; scaleX = k * (1 + 0.6f * (drops.value.across - 1)); scaleY = k * (1 + 0.6f * (drops.value.high / TagDrops.H - 1)) })
     }
 }
 
