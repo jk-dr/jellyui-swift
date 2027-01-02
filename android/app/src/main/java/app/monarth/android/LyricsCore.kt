@@ -304,7 +304,7 @@ object LyricsStore {
         // who the lyrics came from, when the server knows (said with every answer, so that the ones kept here get it too)
         if (h.code == 200 || h.code == 304 || h.code == 404) {
             val by = h.header("X-Lyrics-Provider")?.trim() ?: ""
-            LyricsDisk.credit(id, by); withContext(Dispatchers.Main) { LyricCredit.by[id] = by }
+            LyricsDisk.credit(id, by)
         }
         return when (h.code) {
             304 -> Words.Same
@@ -321,7 +321,12 @@ object LyricsStore {
 
     /** Asks the server and keeps its answer on the phone with its version. null when the server couldn't be reached (what was kept
      *  is then used as it is). `changed` says whether what is kept changed. */
-    private suspend fun fromServer(it: Item, saved: LyricsDisk.Saved?): Answer? = withContext(Dispatchers.IO) {
+    private suspend fun fromServer(it: Item, saved: LyricsDisk.Saved?): Answer? {
+        val r = answer(it, saved); val by = withContext(Dispatchers.IO) { LyricsDisk.provider(it.id) }
+        withContext(Dispatchers.Main) { if (LyricCredit.by[it.id] != by) { LyricCredit.by[it.id] = by; DebugLog.log("lyrics", "by ${by.ifEmpty { "nobody known" }}") } }
+        return r
+    }
+    private suspend fun answer(it: Item, saved: LyricsDisk.Saved?): Answer? = withContext(Dispatchers.IO) {
         when (val w = words(it.id, saved?.version)) {
             Words.Failed -> null
             Words.Same -> saved?.data?.let { d -> Answer(parse(d, saved.ttml, it.seconds), false) }
@@ -381,8 +386,12 @@ object LyricsDisk {
     private fun file(id: String, ttml: Boolean) = File(dir, id + if (ttml) ".ttml.json" else ".jf.json")
     private fun vfile(id: String) = File(dir, "$id.v")
     private fun pfile(id: String) = File(dir, "$id.p")
-    /** who a song's lyrics came from ("" for not known) */
-    fun provider(id: String): String = runCatching { pfile(id).readText() }.getOrDefault("")
+    /** who a song's lyrics came from ("" for not known): Monarth where its server timed the words, whoever wrote them down
+     *  (an uploaded file may have brought its own timing) */
+    fun provider(id: String): String {
+        val by = runCatching { pfile(id).readText() }.getOrDefault("")
+        return if (by != "Uploaded" && version(id)?.startsWith("w-") == true) "Monarth" else by
+    }
     fun credit(id: String, by: String) { if (by.isEmpty()) pfile(id).delete() else put(pfile(id), by.toByteArray()) }
     private fun put(f: File, d: ByteArray) { runCatching { dir.mkdirs(); val t = File(f.path + ".tmp"); t.writeBytes(d); if (!t.renameTo(f)) t.delete() } }
 

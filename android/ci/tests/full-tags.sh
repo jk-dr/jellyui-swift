@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
-# The tags over the full screen's bar: how good the sound is, and who the lyrics came from (said by the server, kept for the next time,
-# and gone when the server no longer says it). They make room for "Mixing".
+# The tags over the full screen's bar: how good the sound is, and who the lyrics came from (the server says it, and it is kept for the
+# next time; Monarth where it timed the words itself). They make room for "Mixing".
 . "$(dirname "$0")/../lib.sh"
 . "$(dirname "$0")/../player.sh"
 . "$(dirname "$0")/../full.sh"
 fresh
-full 5 9 5 4
+full 5 9 5
 wait_log "tone. [0-9]+ kbps .*mp"
-shot kbps-and-provider
+wait_log "lyrics. by Monarth"
+shot kbps-and-monarth
 assert_no_crash
-full 5 5 4
+full 5 5 7
 wait_log "tone. Lossless .*flac"
 shot lossless
 assert_no_crash
 full 5 4 9
-sleep 2; shot nobody-known
-kept() { adb shell run-as "$PKG" cat "cache/Lyrics/$(song 9).p" 2>/dev/null; }
+wait_log "lyrics. by LRCLIB"
+sleep 1; shot line-by-line
+kept() { adb shell run-as "$PKG" cat "cache/Lyrics/$(song 4).p" 2>/dev/null; }
 [ "$(kept)" = LRCLIB ] || fail "the provider was not kept: $(kept)"
 server_set '{"levels":"leads"}'
 full 8 4 9 3
