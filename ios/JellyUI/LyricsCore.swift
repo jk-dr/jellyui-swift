@@ -338,7 +338,6 @@ actor LyricsStore {
         if [200, 304, 404].contains(h.statusCode) {
             let by = h.value(forHTTPHeaderField: "X-Lyrics-Provider")?.trimmingCharacters(in: .whitespaces) ?? ""
             LyricsDisk.credit(id, by)
-            await MainActor.run { LyricCredit.shared.by[id] = by }
         }
         switch h.statusCode {
         case 304: return .same
@@ -356,6 +355,11 @@ actor LyricsStore {
     /// Asks the server and keeps its answer on the phone with its version. nil when the server couldn't be reached
     /// (what was kept is then used as it is). `changed` says whether what is kept changed.
     private static func fromServer(_ it: Item, saved: LyricsDisk.Saved?) async -> (lines: [LyricLine]?, changed: Bool)? {
+        let r = await answer(it, saved: saved), by = LyricsDisk.provider(it.id)
+        await MainActor.run { if LyricCredit.shared.by[it.id] != by { LyricCredit.shared.by[it.id] = by; DebugLog.log("lyrics", "by \(by.isEmpty ? "nobody known" : by)") } }
+        return r
+    }
+    private static func answer(_ it: Item, saved: LyricsDisk.Saved?) async -> (lines: [LyricLine]?, changed: Bool)? {
         let duration = it.seconds
         switch await words(it.id, have: saved?.version) {
         case .failed:
@@ -448,8 +452,12 @@ enum LyricsDisk {
     private static func vfile(_ id: String) -> URL { dir.appendingPathComponent(id + ".v") }
     private static func pfile(_ id: String) -> URL { dir.appendingPathComponent(id + ".p") }
 
-    /// who a song's lyrics came from ("" for not known)
-    static func provider(_ id: String) -> String { (try? String(contentsOf: pfile(id), encoding: .utf8)) ?? "" }
+    /// who a song's lyrics came from ("" for not known): Monarth where its server timed the words, whoever wrote them down
+    /// (an uploaded file may have brought its own timing)
+    static func provider(_ id: String) -> String {
+        let by = (try? String(contentsOf: pfile(id), encoding: .utf8)) ?? ""
+        return by != "Uploaded" && version(id)?.hasPrefix("w-") == true ? "Monarth" : by
+    }
     static func credit(_ id: String, _ by: String) {
         if by.isEmpty { try? FileManager.default.removeItem(at: pfile(id)) } else { try? by.write(to: pfile(id), atomically: true, encoding: .utf8) }
     }
