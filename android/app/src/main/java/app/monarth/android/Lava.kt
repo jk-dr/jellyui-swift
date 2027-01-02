@@ -113,7 +113,7 @@ object Lava {
             // and never so luminous that near-white text is hard to read on it (as the eye sees it: a full red or orange glared)
             fun lin(v: Float) = maxOf(0f, v).pow(2.2f)
             val seen = 0.2126f * lin(y.r) + 0.7152f * lin(y.g) + 0.0722f * lin(y.b)
-            val most = 0.20f - 0.10f * minOf(1f, y.sat / 0.5f)
+            val most = 0.085f - 0.015f * minOf(1f, y.sat / 0.5f)
             if (seen > most) y *= (most / seen).pow(1 / 2.2f)
             y
         }

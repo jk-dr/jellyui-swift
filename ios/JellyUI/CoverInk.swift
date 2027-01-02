@@ -144,13 +144,16 @@ enum CoverInk {
         var o = ink
         func seen(_ a: Double) -> Double { relLum((o.r * a + bg.0 * (1 - a), o.g * a + bg.1 * (1 - a), o.b * a + bg.2 * (1 - a))) + 0.05 }
         // the sung words first: clear of the backdrop themselves
-        for _ in 0..<12 where seen(o.a) / bgL < 7.5 {
-            if o.a < 1 { o.a = min(1, o.a + 0.08) } else { o.r += (255 - o.r) * 0.3; o.g += (255 - o.g) * 0.3; o.b += (255 - o.b) * 0.3 }
+        // (made paler four times at most: something of the cover's tint stays)
+        var paler = 0
+        for _ in 0..<12 where seen(o.a) / bgL < 12 {
+            if o.a < 1 { o.a = min(1, o.a + 0.08) } else if paler < 4 { paler += 1; o.r += (255 - o.r) * 0.3; o.g += (255 - o.g) * 0.3; o.b += (255 - o.b) * 0.3 }
         }
         let sung = seen(o.a), clear = sung / bgL
-        // then the unsung ones, that much fainter (a little more on a dark backdrop, which has the room), but never lost in it
-        let want = max(sung / (3.9 * pow(max(1, clear / 7.5), 0.2)), bgL * 1.75)
-        var lo = 0.1, hi = 0.8
+        // then the unsung ones, far fainter (words are lit to the moment they are sung, and that has to be seen at a glance: over five
+        // times as bright on every cover), but never lost in the backdrop
+        let want = max(sung / (7 * pow(max(1, clear / 12), 0.2)), bgL * 1.5)
+        var lo = 0.04, hi = 0.8
         for _ in 0..<12 { let m = (lo + hi) / 2; if seen(o.a * m) < want { lo = m } else { hi = m } }
         o.dim = lo
         return o

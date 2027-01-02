@@ -85,6 +85,7 @@ object Plugin {
                     /** "259M plays"; not there until the server knows it */ val playsText: String? = null) {
         val playable: Boolean get() = status == "ok" && id != null
         val instant: Boolean get() = ready == "instant" || inLibrary == true
+        val fetching: Boolean get() = ready == "fetching" && playable && inLibrary != true
         val art: String? get() = artwork ?: catalogArtwork
         /** the song as the player knows it */
         val item: Item? get() = if (!playable || id == null) null else Item(id = id, name = title, type = "Audio", artists = artists ?: artist?.let { listOf(it) }, album = album, albumId = albumId ?: id, productionYear = year,

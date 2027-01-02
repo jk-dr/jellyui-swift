@@ -141,10 +141,24 @@ class LyricsTest {
     @Test fun inksFitTheirBackdrop() {
         fun on(r: Float, g: Float, b: Float) = CoverInk.fit(Ink(Rgb(204.0, 247.0, 247.0), 0.7), Lava.palette(FloatArray(108) { listOf(r, g, b)[it % 3] })).let { listOf(it.c.r, it.c.g, it.c.b, it.a, it.dim) }
         fun same(want: List<Double>, got: List<Double>) = want.zip(got).forEach { (a, b) -> assertEquals(a, b, 2e-3) }
-        same(listOf(204.0, 247.0, 247.0, 1.0, 0.293115234375), on(0.9f, 0.5f, 0.1f))
-        same(listOf(204.0, 247.0, 247.0, 0.7, 0.36420898437500004), on(0.04f, 0.03f, 0.05f))
-        same(listOf(252.05995149, 254.53881592000002, 254.53881592000002, 1.0, 0.24987792968750006), on(0.6f, 0.6f, 0.62f))
-        same(listOf(240.0, 0.95, 0.34199218750000004), CoverLook.monarth.ink.let { listOf(it.c.r, it.a, it.dim) })
+        same(listOf(242.7549, 253.07920000000001, 253.07920000000001, 1.0, 0.14390625), on(0.9f, 0.5f, 0.1f))
+        same(listOf(204.0, 247.0, 247.0, 0.8599999999999999, 0.23500976562500003), on(0.04f, 0.03f, 0.05f))
+        same(listOf(242.7549, 253.07920000000001, 253.07920000000001, 1.0, 0.140380859375), on(0.6f, 0.6f, 0.62f))
+        same(listOf(251.3985, 1.0, 0.190849609375), CoverLook.monarth.ink.let { listOf(it.c.r, it.a, it.dim) })
+    }
+
+    /** on plain covers of every colour, from pale to black, the sung words are at least 5.5 times as bright as the others, which can still be seen */
+    @Test fun sungWordsStandOutOnEveryCover() {
+        for (h in 0 until 360 step 30) for (sat in listOf(0f, 0.4f, 1f)) for (v in listOf(0.05f, 0.3f, 0.6f, 1f)) {
+            fun f(n: Float): Float { val k = (n + h / 60f) % 6; return v - v * sat * maxOf(0f, minOf(k, 4 - k, 1f)) }
+            val c = listOf(f(5f), f(3f), f(1f)); val p = Lava.palette(FloatArray(108) { c[it % 3] })
+            val i = CoverInk.fit(CoverInk.inkFor(Rgb(c[0] * 255.0, c[1] * 255.0, c[2] * 255.0)), p)
+            // the backdrop's usual colour: the first shape's, at the strength it mostly has
+            val bg = Rgb(p[3] * 204.0, p[4] * 204.0, p[5] * 204.0)
+            fun seen(a: Double) = CoverInk.relLum(bg.to(i.c, a)) + 0.05
+            assertTrue("$h $sat $v: ${seen(i.a) / seen(i.a * i.dim)}", seen(i.a) / seen(i.a * i.dim) >= 5.5)
+            assertTrue("$h $sat $v: lost in the backdrop", seen(i.a * i.dim) / seen(0.0) >= 1.3)
+        }
     }
 
     @Test fun aPictureShrinksByAverage() {

@@ -185,11 +185,14 @@ object CoverInk {
         var c = ink.c; var a = ink.a
         fun seen(x: Double) = relLum(bg.to(c, x)) + 0.05
         // the sung words first: clear of the backdrop themselves
-        for (i in 0 until 12) { if (seen(a) / bgL >= 7.5) break; if (a < 1) a = minOf(1.0, a + 0.08) else c = c.to(Rgb(255.0, 255.0, 255.0), 0.3) }
+        // (made paler four times at most: something of the cover's tint stays)
+        var paler = 0
+        for (i in 0 until 12) { if (seen(a) / bgL >= 12 || paler == 4) break; if (a < 1) a = minOf(1.0, a + 0.08) else { paler++; c = c.to(Rgb(255.0, 255.0, 255.0), 0.3) } }
         val sung = seen(a)
-        // then the unsung ones, that much fainter (a little more on a dark backdrop, which has the room), but never lost in it
-        val want = maxOf(sung / (3.9 * maxOf(1.0, sung / bgL / 7.5).pow(0.2)), bgL * 1.75)
-        var lo = 0.1; var hi = 0.8
+        // then the unsung ones, far fainter (words are lit to the moment they are sung, and that has to be seen at a glance: over five
+        // times as bright on every cover), but never lost in the backdrop
+        val want = maxOf(sung / (7 * maxOf(1.0, sung / bgL / 12).pow(0.2)), bgL * 1.5)
+        var lo = 0.04; var hi = 0.8
         repeat(12) { val m = (lo + hi) / 2; if (seen(a * m) < want) lo = m else hi = m }
         return Ink(c, a, lo)
     }

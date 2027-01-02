@@ -119,7 +119,7 @@ enum Lava {
             // and never so luminous that near-white text is hard to read on it (as the eye sees it: a full red or orange glared)
             func lin(_ v: Float) -> Float { pow(max(0, v), 2.2) }
             let seen = 0.2126 * lin(y.r) + 0.7152 * lin(y.g) + 0.0722 * lin(y.b)
-            let strong = min(1, sat(y) / 0.5), most = 0.20 - 0.10 * strong
+            let strong = min(1, sat(y) / 0.5), most = 0.085 - 0.015 * strong
             if seen > most { y = scale(y, pow(most / seen, 1 / 2.2)) }
             return y
         }

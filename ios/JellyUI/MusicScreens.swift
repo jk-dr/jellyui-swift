@@ -1474,7 +1474,7 @@ struct DiscoverTile: View {
                 .frame(width: size, height: size)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay(alignment: .topTrailing) {
-                    if !ready { ProgressView().controlSize(.small).tint(.white).padding(8) }
+                    if !ready { ProgressView().controlSize(.small).tint(.white).padding(8) } else if song.fetching { FetchMark() }
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {

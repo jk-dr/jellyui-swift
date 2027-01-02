@@ -1600,6 +1600,8 @@ object PlayerModel {
     private var onlineNow: String? = null
     /** the same, when it plays from the copy that was fetched ahead */
     private var heardNow: String? = null
+    /** the playing song, while the server downloads it into the library: said over the bar */
+    var taking by mutableStateOf<String?>(null); private set
 
     /** While an online song plays: asks every 2 s whether it is saved (4 min at most). Once it is, its details are fetched again and a
      *  seek the downloading file could not reach is done on the library copy. */
@@ -1611,16 +1613,18 @@ object PlayerModel {
         onlineNow = if (isOnline(it) && SongCache.cached(it.id) == null) it.id else null
         val id = it.id
         heardNow = null
+        taking = if (isOnline(it)) id else null
+        suspend fun take() { if (untilSaved(id)) onSaved(id) else if (taking == id) taking = null }
         if (onlineNow == null) {
             // it plays from the copy the server fetched ahead: filed now that it is heard, not before
             if (!isOnline(it)) return
             heardNow = id
             LyricsKnown.filing(id)
-            watchJob = App.main { while (!isPlaying) delay(1000); DebugLog.log("player", "an outside song is heard: filed now"); if (untilSaved(id)) onSaved(id) }
+            watchJob = App.main { while (!isPlaying) delay(1000); DebugLog.log("player", "an outside song is heard: filed now"); take() }
             return
         }
         LyricsKnown.filing(id)
-        watchJob = App.main { if (untilSaved(id)) onSaved(id) }
+        watchJob = App.main { take() }
     }
 
     /** Asks the server for the song until it is filed. False: it isn't an online song, or it can't be had. */
@@ -1699,6 +1703,7 @@ object PlayerModel {
 
     private fun onSaved(id: String) {
         savedOnline += id
+        if (taking == id) taking = null
         SongCache.nowFiled(id)
         LyricsKnown.filing(id)
         LyricsChanged.post(id) // the lyrics screen asks again at once

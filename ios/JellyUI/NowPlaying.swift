@@ -1537,6 +1537,108 @@ private struct BarDot: View {
     }
 }
 
+/// The sound's quality and who the lyrics came from, each in its own capsule; closed, they are drops that ran together into one information sign.
+private struct InfoTags: View {
+    let ink: Ink, tone: SoundTone?, by: String, open: Bool
+    let tap: () -> Void
+    /// (the last words stay while their capsule goes)
+    @State private var words = ["", ""]
+    @State private var icon = "wave"
+    @State private var wide: [CGFloat] = [0, 0]
+
+    var body: some View {
+        // around the words: the sides, the icon and the gap after it
+        func full(_ i: Int, _ there: Bool) -> Double { there && wide[i] > 0 ? Double(wide[i]) + 49 : 0 }
+        return Drops(ink: ink, icon: icon, words: words, p: open ? 1 : 0, a: full(0, tone != nil), b: full(1, !by.isEmpty)) { wide[$0] = $1 }
+            .animation(.spring(duration: 0.65, bounce: 0.28), value: open).animation(.spring(duration: 0.5, bounce: 0.15), value: wide)
+            .animation(.spring(duration: 0.5, bounce: 0.15), value: tone == nil).animation(.spring(duration: 0.5, bounce: 0.15), value: by.isEmpty)
+            .contentShape(Rectangle().inset(by: -8)).onTapGesture(perform: tap)
+            .onChange(of: tone, initial: true) { _, t in if let t { words[0] = t.text; icon = t.lossless ? "wave" : "wave.low" } }
+            .onChange(of: by, initial: true) { _, b in if !b.isEmpty { words[1] = b } }
+            .accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton)
+            .accessibilityLabel([tone.map { "Sound quality \($0.text)" }, by.isEmpty ? nil : "Lyrics from \(by)"].compactMap { $0 }.joined(separator: ", "))
+    }
+
+    /// `p`: 1 two capsules, 0 one drop; between them they draw in to drops, then run into one another (a spring's overshoot squashes the
+    /// one drop). `a`, `b`: how wide the capsules are (0: not there).
+    private struct Drops: View, @preconcurrency Animatable {
+        let ink: Ink, icon: String, words: [String]
+        var p: Double, a: Double, b: Double
+        let measured: (Int, CGFloat) -> Void
+        var animatableData: AnimatablePair<Double, AnimatablePair<Double, Double>> {
+            get { .init(p, .init(a, b)) }
+            set { p = newValue.first; a = newValue.second.first; b = newValue.second.second }
+        }
+        var body: some View {
+            let g = TagDrops(p: p, a: a, b: b)
+            ZStack {
+                g.path(in: CGRect(x: 0, y: 0, width: g.width, height: TagDrops.H)).fill(ink.color(0.16))
+                tag(0, icon, g.left); tag(1, "music.quarternote.3", g.right)
+                Sym("info.circle", 17).foregroundStyle(ink.color()).opacity(g.one).scaleEffect(0.6 + 0.4 * g.one)
+            }.frame(width: max(0, g.width), height: TagDrops.H)
+        }
+        private func tag(_ i: Int, _ icon: String, _ d: TagDrops.Drop) -> some View {
+            let g = TagDrops(p: p, a: a, b: b), x = d.mid - d.width / 2
+            return ZStack(alignment: .leading) {
+                Sym(icon, 14).foregroundStyle(ink.color()).opacity(d.there * g.icons).offset(x: x + 5 + 7 * g.grown)
+                Text(words[i]).font(.q(13)).tracking(1.6).padding(.trailing, -1.6).heavy(0.9).lineLimit(1).fixedSize().foregroundStyle(ink.color())
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { measured(i, $0) }
+                    // (never out of its capsule: cut where that ends)
+                    .frame(width: max(0, d.width - 37 - 6), alignment: .leading).clipped()
+                    .opacity(d.there * g.texts).offset(x: x + 37)
+            }.frame(width: 0, alignment: .leading)
+        }
+    }
+}
+
+/// Where the two drops of `InfoTags` are, and their outline: two capsules, with a neck between them while they are about to touch.
+/// (The same sums as on Android: TagDrops in NowPlaying.kt.) From the middle; `p`, `a` and `b` as above.
+struct TagDrops {
+    static let H = 29.0, gap = 6.0
+    struct Drop { var mid: Double, width: Double, there: Double }
+    let left: Drop, right: Drop, width: Double, high: Double, neck: Double
+    /// how much is seen of the information sign, of the two icons, and of the words
+    let one: Double, icons: Double, texts: Double, grown: Double
+
+    static func ease(_ a: Double, _ b: Double, _ x: Double) -> Double { let t = max(0, min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t) }
+
+    init(p: Double, a: Double, b: Double) {
+        let H = Self.H, q = max(0, p), flat = max(0, -p)
+        let ta = min(1, a / H), tb = min(1, b / H), both = ta * tb
+        let all = a + b + Self.gap * both
+        // first they draw in to drops, a little apart; then those meet
+        let out = (q - 0.45) / 0.55, near = 26 * both
+        func place(_ end: Double, _ w: Double, _ side: Double, _ there: Double) -> Drop {
+            let mid = q < 0.45 ? side * near * q / 0.45 : side * near + (end - side * near) * out
+            return Drop(mid: mid, width: (q < 0.45 ? H : H + (w - H) * out) * there + flat * H * 1.1, there: there)
+        }
+        left = place(-all / 2 + a / 2, max(a, H), -1, ta); right = place(all / 2 - b / 2, max(b, H), 1, tb)
+        high = H * (1 - min(0.3, flat * 0.9))
+        neck = 12 * (1 - Self.ease(0.45, 0.72, q)) * both
+        let l = ta > 0 ? left.mid - left.width / 2 : right.mid - right.width / 2, r = tb > 0 ? right.mid + right.width / 2 : left.mid + left.width / 2
+        width = 2 * max(-l, r)
+        one = 1 - Self.ease(0.02, 0.26, q); icons = Self.ease(0.14, 0.38, q); texts = Self.ease(0.66, 0.98, q); grown = max(0, out)
+    }
+
+    func path(in r: CGRect) -> Path {
+        func capsule(_ d: Drop) -> Path { Path(roundedRect: CGRect(x: r.midX + d.mid - d.width / 2, y: r.midY - high / 2, width: max(0, d.width), height: high), cornerRadius: high / 2, style: .circular) }
+        guard right.there > 0 else { return capsule(left) }
+        guard left.there > 0 else { return capsule(right) }
+        let R = high / 2, xa = left.mid + left.width / 2 - R, xb = right.mid - right.width / 2 + R, half = (xb - xa) / 2, far = R + neck
+        let both = capsule(left).union(capsule(right))
+        guard neck > 0.1, half > 0.5, half < far else { return both }
+        // a hollow on each side that touches both drops: round, `neck` its radius
+        let y = (far * far - half * half).squareRoot(), thin = y - neck
+        guard thin > 0.4 else { return both }
+        let m = r.midX + (xa + xb) / 2, tx = half * (1 - R / far), ty = y * R / far
+        let bridge = Path { b in
+            b.move(to: CGPoint(x: m - tx, y: r.midY - ty)); b.addQuadCurve(to: CGPoint(x: m + tx, y: r.midY - ty), control: CGPoint(x: m, y: r.midY - (2 * thin - ty)))
+            b.addLine(to: CGPoint(x: m + tx, y: r.midY + ty)); b.addQuadCurve(to: CGPoint(x: m - tx, y: r.midY + ty), control: CGPoint(x: m, y: r.midY + (2 * thin - ty))); b.closeSubpath()
+        }
+        return both.union(bridge)
+    }
+}
+
 /// The web's bar: the time so far, the bar, the length of the song. It fills a frame at a time; dragging scrubs and the song seeks on release.
 struct PlayBar: View {
     let duration: Double
@@ -1544,6 +1646,9 @@ struct PlayBar: View {
     var compact = false
     /// the lyrics are on the screen: who they came from is said too
     var lyrics = false
+    /// the sound's and the lyrics' tags say it in words (else: icons), and how often that was asked for with a tap
+    @State private var told = true
+    @State private var taps = 0
     @Environment(PlayerModel.self) private var pm
     // a drag that is cancelled (Control Center, a call) resets by itself
     @GestureState private var drag: Double?
@@ -1559,19 +1664,32 @@ struct PlayBar: View {
                     // while two songs run into one another: its name over the bar
                     .overlay(alignment: .top) {
                         // (together they are in the middle; one more fades in as the others move aside for it)
-                        let shares = Together.shared.sharing, more = (shares ? 1 : 0) + (pm.mixing ? 1 : 0)
-                        let tone = pm.current.flatMap { pm.tones[$0.id] }, by = lyrics ? pm.current.flatMap { LyricCredit.shared.by[$0.id] } ?? "" : ""
+                        let shares = Together.shared.sharing, id = pm.current?.id, taking = id != nil && pm.taking == id
+                        let more = (shares ? 1 : 0) + (pm.mixing ? 1 : 0) + (taking ? 1 : 0), asked = told && taps > 0
+                        let tone = id.flatMap { pm.tones[$0] }, by = lyrics ? id.flatMap { LyricCredit.shared.by[$0] } ?? "" : ""
                         HStack(spacing: 6) {
-                            // what the sound is and whose lyrics these are: always there, and only their icons where there is no room for the words
-                            if let tone { label(tone.lossless ? "wave" : "wave.low", tone.text, short: more > 1, says: "Sound quality").transition(.opacity.combined(with: .scale(scale: 0.85))) }
-                            if !by.isEmpty { label("music.quarternote.3", by, short: more > 0, says: "Lyrics from").transition(.opacity.combined(with: .scale(scale: 0.85))) }
-                            if shares { label("person.2", "Sharing").transition(.opacity.combined(with: .scale(scale: 0.85))) }
-                            if pm.mixing { label("mix", "Mixing", lit: true).transition(.opacity.combined(with: .scale(scale: 0.85))) }
+                            // what the sound is and whose lyrics these are: in words as the song starts, then the two run into one another and are
+                            // an information sign. A tap parts them again for a moment (the others make room)
+                            if tone != nil || !by.isEmpty {
+                                InfoTags(ink: ink, tone: tone, by: by, open: told && (more == 0 || asked)) { told = true; taps += 1 }
+                                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                            }
+                            Group {
+                                if taking { label("arrow.down.to.line", "Downloading", lit: true, short: asked || more > 1).transition(.opacity.combined(with: .scale(scale: 0.85))) }
+                                if shares { label("person.2", "Sharing", short: asked).transition(.opacity.combined(with: .scale(scale: 0.85))) }
+                                if pm.mixing { label("mix", "Mixing", lit: true, short: asked).transition(.opacity.combined(with: .scale(scale: 0.85))) }
+                            }.allowsHitTesting(false)
                         }.fixedSize()
-                            .animation(.smooth(duration: 0.4), value: pm.mixing).animation(.smooth(duration: 0.4), value: shares)
+                            .animation(.smooth(duration: 0.4), value: more).animation(.smooth(duration: 0.4), value: told).animation(.smooth(duration: 0.4), value: taps)
                             .animation(.smooth(duration: 0.4), value: tone).animation(.smooth(duration: 0.4), value: by)
-                            .onChange(of: pm.current?.id, initial: true) { _, id in if let id { LyricCredit.shared.load(id) } }
-                            .offset(y: -25).allowsHitTesting(false)
+                            .onChange(of: id, initial: true) { _, id in told = true; taps = 0; if let id { LyricCredit.shared.load(id) } }
+                            .onChange(of: by) { _, by in if !by.isEmpty { told = true } } // (found while the song plays)
+                            // five seconds of it playing, not of waiting for it
+                            .task(id: [id ?? "", by, "\(taps)", "\(pm.isPlaying)"]) {
+                                guard pm.isPlaying || taps > 0 else { return }
+                                try? await Task.sleep(for: .seconds(5)); if !Task.isCancelled { told = false; taps = 0 }
+                            }
+                            .offset(y: -25)
                     }
                 HStack { now; Spacer(minLength: 0); total }.padding(.horizontal, 6)
             }

@@ -40,6 +40,7 @@ import androidx.compose.foundation.MarqueeSpacing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -1004,20 +1005,23 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier, /**
     // while two songs run into one another: its name over the bar
     val mix = animateFloatAsState(if (PlayerModel.mixing) 1f else 0f, tween(400), label = "mix")
     val share = animateFloatAsState(if (Together.sharing) 1f else 0f, tween(400), label = "share")
-    // what the sound is and whose lyrics these are: always there, and only their icons where there is no room for the words
-    // (the last words stay while they fade out)
     val id = PlayerModel.current?.id
     LaunchedEffect(id) { if (id != null) LyricCredit.load(id) }
     val toneNow = PlayerModel.tones[id]; val byNow = if (lyrics) LyricCredit.by[id].orEmpty() else ""
-    val tone = remember { mutableStateOf(toneNow) }; val by = remember { mutableStateOf(byNow) }
-    androidx.compose.runtime.SideEffect { if (toneNow != null) tone.value = toneNow; if (byNow.isNotEmpty()) by.value = byNow }
-    val toneIn = animateFloatAsState(if (toneNow != null) 1f else 0f, tween(400), label = "tone")
-    val byIn = animateFloatAsState(if (byNow.isNotEmpty()) 1f else 0f, tween(400), label = "by")
-    val more = (if (PlayerModel.mixing) 1 else 0) + (if (Together.sharing) 1 else 0)
-    val toneWords = animateFloatAsState(if (more > 1) 0f else 1f, tween(400), label = "toneWords")
-    val byWords = animateFloatAsState(if (more > 0) 0f else 1f, tween(400), label = "byWords")
+    val taking = id != null && PlayerModel.taking == id
+    val take = animateFloatAsState(if (taking) 1f else 0f, tween(400), label = "take")
+    val more = (if (PlayerModel.mixing) 1 else 0) + (if (Together.sharing) 1 else 0) + (if (taking) 1 else 0)
+    // what the sound is and whose lyrics these are: in words as the song starts, then the two run into one another and are an information
+    // sign. A tap parts them again for a moment (the others make room)
+    var told by remember(id) { mutableStateOf(true) }; var taps by remember(id) { mutableIntStateOf(0) }
+    val asked = told && taps > 0
+    LaunchedEffect(byNow) { if (byNow.isNotEmpty()) told = true } // (found while the song plays)
+    // (five seconds of it playing, not of waiting for it)
+    LaunchedEffect(id, byNow, taps, playing) { if (playing || taps > 0) { delay(5000); told = false; taps = 0 } }
+    val takeWords = animateFloatAsState(if (asked || more > 1) 0f else 1f, tween(400), label = "takeWords")
+    val restWords = animateFloatAsState(if (asked) 0f else 1f, tween(400), label = "restWords")
     val light = remember { mutableStateOf(0f) }
-    LaunchedEffect(PlayerModel.mixing) { while (PlayerModel.mixing) androidx.compose.runtime.withFrameNanos { light.value = (it % 1_900_000_000L) / 1.9e9f * 1.8f - 0.4f } }
+    LaunchedEffect(PlayerModel.mixing, PlayerModel.taking) { while (PlayerModel.mixing || PlayerModel.taking != null) androidx.compose.runtime.withFrameNanos { light.value = (it % 1_900_000_000L) / 1.9e9f * 1.8f - 0.4f } }
     // and the dot flashes softly: a little fainter and a little larger, and back
     val flash = remember { mutableStateOf(0f) }
     LaunchedEffect(PlayerModel.mixing, playing) {
@@ -1026,12 +1030,12 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier, /**
     }
     Column(modifier.fillMaxWidth()) {
         // (together they are in the middle; one more fades in as the others move aside for it)
-        if (mix.value > 0 || share.value > 0 || toneIn.value > 0 || byIn.value > 0) Box(Modifier.fillMaxWidth().height(0.dp).wrapContentHeight(Alignment.Top, unbounded = true), Alignment.TopCenter) {
+        Box(Modifier.fillMaxWidth().height(0.dp).wrapContentHeight(Alignment.Top, unbounded = true), Alignment.TopCenter) {
             Row(Modifier.offset(y = (-25).dp)) {
-                BarLabel(if (tone.value?.lossless == true) Ic.wave else Ic.waveLow, tone.value?.text.orEmpty(), ink, { toneIn.value }, words = { toneWords.value }, says = "Sound quality")
-                BarLabel(Ic.lyrics, by.value, ink, { byIn.value }, words = { byWords.value }, says = "Lyrics from")
-                BarLabel(Ic.people, "Sharing", ink, { share.value })
-                BarLabel(Ic.mix, "Mixing", ink, { mix.value }, { mix.value }, { light.value })
+                InfoTags(ink, toneNow, byNow, told && (more == 0 || asked)) { told = true; taps++ }
+                BarLabel(Ic.download, "Downloading", ink, { take.value }, { take.value }, { light.value }, { takeWords.value })
+                BarLabel(Ic.people, "Sharing", ink, { share.value }, words = { restWords.value })
+                BarLabel(Ic.mix, "Mixing", ink, { mix.value }, { mix.value }, { light.value }, { restWords.value })
             }
         }
         Box(Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 6.dp)
@@ -1092,6 +1096,45 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier, /**
 }
 
 /** What goes on, over the bar: it takes room as it fades in, and gives it back as it fades out. */
+@Composable
+private fun InfoTags(ink: () -> Ink, tone: SoundTone?, by: String, open: Boolean, tap: () -> Unit) {
+    // (the last words stay while their capsule goes)
+    val sound = remember { mutableStateOf(tone) }; val who = remember { mutableStateOf(by) }
+    androidx.compose.runtime.SideEffect { if (tone != null) sound.value = tone; if (by.isNotEmpty()) who.value = by }
+    val wide = remember { mutableStateOf(0f to 0f) }
+    // (the iPhone's springs: 0.65 s with a bounce of 0.28, 0.5 s with one of 0.15)
+    val p = animateFloatAsState(if (open) 1f else 0f, spring(0.72f, 93.4f, 0.001f), label = "open")
+    // around the words: the sides, the icon and the gap after it
+    val a = animateFloatAsState(if (tone != null && wide.value.first > 0) wide.value.first + 47.4f else 0f, spring(0.85f, 158f), label = "sound")
+    val b = animateFloatAsState(if (by.isNotEmpty() && wide.value.second > 0) wide.value.second + 47.4f else 0f, spring(0.85f, 158f), label = "who")
+    val drops = remember { derivedStateOf { TagDrops(p.value, max(0f, a.value), max(0f, b.value)) } }
+    val said = listOfNotNull(tone?.let { "Sound quality ${it.text}" }, by.ifEmpty { null }?.let { "Lyrics from $it" }).joinToString(", ")
+    val press = androidx.compose.runtime.rememberUpdatedState(tap); val dense = LocalDensity.current.density
+    Box(Modifier.clearAndSetSemantics { if (said.isNotEmpty()) contentDescription = said }
+        .pointerInput(Unit) { detectTapGestures { press.value() } }
+        .layout { m, _ ->
+            val g = drops.value; val side = (3 * min(1f, g.left.there + g.right.there)).dp.roundToPx()
+            val w = g.width.dp.roundToPx(); val h = TagDrops.H.dp.roundToPx(); val c = m.measure(androidx.compose.ui.unit.Constraints.fixed(w, h))
+            layout(w + 2 * side, h) { c.place(side, 0) }
+        }
+        .drawBehind { val g = drops.value; if (g.width > 0) drawPath(g.path(size.width / 2, size.height / 2, density), ink().color(0.16)) }) {
+        @Composable
+        fun tag(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String, drop: TagDrops.() -> TagDrops.Drop, measured: (Float) -> Unit) {
+            fun at() = drops.value.let { g -> g.width / 2 + g.drop().mid - g.drop().width / 2 }
+            Sym(icon, 16, ink().color(), Modifier.align(Alignment.CenterStart).offset { androidx.compose.ui.unit.IntOffset((at() + 4 + 7 * drops.value.grown).dp.roundToPx(), 0) }.graphicsLayer { alpha = drops.value.let { it.drop().there * it.icons } })
+            Txt(text, q(13, ink().color()).copy(letterSpacing = 1.6.sp), Modifier.align(Alignment.CenterStart).offset { androidx.compose.ui.unit.IntOffset((at() + 37).dp.roundToPx(), 0) }
+                .graphicsLayer { alpha = drops.value.let { it.drop().there * it.texts } }
+                // (never out of its capsule: cut where that ends)
+                .clipToBounds().layout { m, _ -> val t = m.measure(androidx.compose.ui.unit.Constraints()); layout(min(t.width, max(0f, drops.value.drop().width - 43).dp.roundToPx()), t.height) { t.place(0, 0) } }
+                .onSizeChanged { measured(it.width / dense) }, 1)
+        }
+        tag(if (sound.value?.lossless == true) Ic.wave else Ic.waveLow, sound.value?.text.orEmpty(), { left }) { wide.value = it to wide.value.second }
+        tag(Ic.lyrics, who.value, { right }) { wide.value = wide.value.first to it }
+        Sym(Ic.info, 19, ink().color(), Modifier.align(Alignment.Center).wrapContentSize(unbounded = true).graphicsLayer { val o = drops.value.let { it.one * min(1f, it.left.there + it.right.there) }; alpha = o; scaleX = 0.6f + 0.4f * o; scaleY = scaleX })
+    }
+}
+
+/** A name over the bar: its icon and a word, in a capsule. */
 @Composable
 private fun BarLabel(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String, ink: () -> Ink, shown: () -> Float, lit: () -> Float = { 0f }, light: () -> Float = { 0f }, /** 0: only the icon */ words: () -> Float = { 1f }, says: String? = null) {
     if (shown() <= 0) return

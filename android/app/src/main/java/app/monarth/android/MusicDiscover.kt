@@ -249,13 +249,17 @@ private fun DiscoverTile(song: DSong, preview: DiscoverPreview, modifier: Modifi
     Column(modifier.alpha(if (ready) 1f else 0.5f).tap(long = { menu = true }) { if (ready) play() }.width(150.dp)) {
         Box {
             DiscoverArt(song.art, 150.dp, 12.dp, preview.key == song.key)
-            if (!ready) Box(Modifier.align(Alignment.TopEnd).padding(8.dp)) { Spinner(Color.White, 16.dp) }
+            if (!ready) Box(Modifier.align(Alignment.TopEnd).padding(8.dp)) { Spinner(Color.White, 16.dp) } else if (song.fetching) FetchMark(Modifier.align(Alignment.TopEnd))
             DiscoverMenu(menu, { menu = false }, song.reason, song, preview, play, dismiss)
         }
         TileWords(song.title ?: "", "", before = if (song.explicit == true) ({ Explicit() }) else null)
         DiscoverLine(song, 11, hex(0x9A9AA0), Modifier.padding(horizontal = 2.dp).padding(top = 2.dp))
     }
 }
+
+/** On a Discover song's cover while the server downloads it. */
+@Composable
+private fun FetchMark(modifier: Modifier) = Box(modifier.named("Downloading").padding(5.dp).size(22.dp).background(Color.Black.copy(alpha = 0.6f), CircleShape), Alignment.Center) { Sym(Ic.download, 14, Color.White) }
 
 /** Under a Discover song's title: its artist, and how often it is played. A long artist is cut, never the count. */
 @Composable
@@ -297,7 +301,7 @@ private fun DiscoverListRow(song: DSong, preview: DiscoverPreview, play: () -> U
     LaunchedEffect(song.key, song.ready) { DiscoverWarm.saw(song) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).alpha(if (ready) 1f else 0.5f).tap(long = { menu = true }) { if (ready) play() }.padding(vertical = 6.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-            DiscoverArt(song.art, 56.dp, 8.dp, preview.key == song.key, 26f)
+            Box { DiscoverArt(song.art, 56.dp, 8.dp, preview.key == song.key, 26f); if (song.fetching) FetchMark(Modifier.align(Alignment.BottomEnd)) }
             Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) { if (song.explicit == true) Explicit(); Txt(song.title ?: "", q(16, hex(0xD4D4D4)), lines = 1) }
                 DiscoverLine(song, 14, DimText)
@@ -351,7 +355,7 @@ private fun DiscoverSongRow(song: DSong, number: Int?, preview: DiscoverPreview,
                 Txt(sub, q(12, DimText), lines = 1)
             }
             // still being found: a spinner on the row (it is not dimmed)
-            if (song.inLibrary == true) Txt("In library", q(11, DimText)) else if (!ready) Spinner(Pink, 16.dp) else if (previewing && number != null) Sym(Ic.volume, 17, Pink)
+            if (song.inLibrary == true) Txt("In library", q(11, DimText)) else if (!ready) Spinner(Pink, 16.dp) else if (song.fetching) Sym(Ic.download, 17, DimText) else if (previewing && number != null) Sym(Ic.volume, 17, Pink)
         }
         Box(Modifier.align(Alignment.BottomEnd).padding(end = 28.dp)) { DiscoverMenu(menu, { menu = false }, null, song, preview, play) }
     }
