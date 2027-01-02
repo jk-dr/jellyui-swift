@@ -530,6 +530,8 @@ struct QuickRow: View {
     let it: Item
     let index: Int
     let width: CGFloat
+    /// the line under the title; the artists when there is none
+    var line: String?
     var onPlay: (Int) -> Void
 
     var body: some View {
@@ -546,7 +548,7 @@ struct QuickRow: View {
                     .savedEdge(it.id, radius: 8)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(n.t).font(.q(16)).foregroundStyle(Color(hex: 0xd4d4d4)).lineLimit(1)
-                        Text(it.artistLine).font(.q(14)).foregroundStyle(Color.dimText).lineLimit(1)
+                        Text(line ?? it.artistLine).font(.q(14)).foregroundStyle(Color.dimText).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -567,6 +569,10 @@ struct QuickRow: View {
 struct RowColumns: View {
     let songs: [Item]
     let colW: CGFloat
+    /// the line under a song's title, when it isn't its artists
+    var line: ((Item) -> String)?
+    /// asks for the songs after these, when there are any: placeholders at the end call it as they come into view
+    var loadMore: (() -> Void)?
     var onPlay: (Int) -> Void
     @State private var pos = ScrollPosition(edge: .leading)
     @Environment(\.rowsReset) private var reset
@@ -578,10 +584,20 @@ struct RowColumns: View {
                 ForEach(0..<cols, id: \.self) { c in
                     VStack(spacing: 8) {
                         ForEach(c * 5..<min(c * 5 + 5, songs.count), id: \.self) { i in
-                            QuickRow(it: songs[i], index: i, width: colW, onPlay: onPlay)
+                            QuickRow(it: songs[i], index: i, width: colW, line: line?(songs[i]), onPlay: onPlay)
+                        }
+                        // the last column part-filled while more are coming: its empty places are placeholders too
+                        if let loadMore, c == cols - 1, songs.count % 5 != 0 {
+                            ForEach(0..<(5 - songs.count % 5), id: \.self) { _ in waiting }.onAppear(perform: loadMore)
                         }
                     }
                     .frame(width: colW, alignment: .top)
+                }
+                if let loadMore {
+                    VStack(spacing: 8) { ForEach(0..<5, id: \.self) { _ in waiting } }
+                        .frame(width: colW, alignment: .top)
+                        .onAppear(perform: loadMore)
+                        .id("after \(songs.count)") // new after each piece, so that it asks again if it is still in view
                 }
             }
             .scrollTargetLayout()
@@ -591,6 +607,15 @@ struct RowColumns: View {
         // a refresh of the page brings the row back to its first column
         .scrollPosition($pos)
         .onChange(of: reset) { _, _ in withAnimation(.easeOut(duration: 0.35)) { pos.scrollTo(edge: .leading) } }
+    }
+
+    private var waiting: some View {
+        HStack(spacing: 14) {
+            Skeleton(width: 56, height: 56, radius: 8)
+            VStack(alignment: .leading, spacing: 8) { Skeleton(width: 150, height: 13, radius: 4); Skeleton(width: 100, height: 11, radius: 4) }
+            Spacer()
+        }
+        .padding(.vertical, 6)
     }
 }
 
@@ -874,6 +899,7 @@ enum QueueSource: Codable {
     case enjoy([String]) // You'll Enjoy: the ranked songs still to come
     case downloads(Int) // Recently downloaded: how far down the list we are
     case radio(String, Int) // from this song or artist; how many it has given
+    case artist(TopPlace) // an artist's top songs, from this place on
 }
 
 /// Gives a queue its next songs as it runs low. A Music row carries its own list on (You'll Enjoy down the server's ranking,
@@ -910,8 +936,133 @@ enum QueueSource: Codable {
             guard let r = try? await Api.songs(["SortBy": "DateCreated", "SortOrder": "Descending", "StartIndex": at, "Limit": 50]) else { return [] }
             source = .downloads(at + r.items.count)
             if !r.items.isEmpty { return r.items }
+        case .artist(var place):
+            // down the list, and then it is over (as an album is): no random songs after an artist's own
+            guard Net.shared.online else { return [] }
+            let have = Set(PlayerModel.shared.queue.map(\.id))
+            while place.more {
+                guard let got = try? await place.next() else { return [] }
+                source = .artist(place)
+                let new = got.items.filter { !have.contains($0.id) }
+                if !new.isEmpty { return new }
+            }
+            return []
         }
         return await Api.randomSongs(50)
+    }
+}
+
+// MARK: - An artist's top songs
+
+/// A piece of an artist's songs, most played first (GET /YtSearch/Artist/{id}/TopSongs): the whole catalogue, not only the library's.
+struct TopPiece: Decodable {
+    /// says which ordering a piece belongs to, so that the next ones carry on in the same one
+    struct Turn: Decodable {
+        var text: String
+        init(from d: Decoder) throws {
+            let c = try d.singleValueContainer()
+            if let s = try? c.decode(String.self) { text = s } else { text = String(try c.decode(Int64.self)) }
+        }
+    }
+    var items: [Item]
+    var total: Int?
+    var more: Bool?
+    var complete: Bool?
+    var turn: Turn?
+}
+
+/// How far down an artist's top songs someone is.
+struct TopPlace: Codable {
+    let artist: String
+    var at = 0
+    var turn: String?
+    var more = true
+    static let step = 30
+
+    private var path: String { "/YtSearch/Artist/\(artist)/TopSongs" }
+    private var query: [String: Any?] { ["offset": at, "limit": Self.step, "turn": turn] }
+
+    /// what the first piece was last time, kept on the phone
+    func saved() -> TopPiece? { Api.saved(path, query) }
+
+    /// counted on by what was asked for, not by what came: a piece can be shorter
+    mutating func passed(_ p: TopPiece) { at += Self.step; more = p.more ?? false; turn = p.turn?.text ?? turn }
+
+    mutating func next() async throws -> TopPiece {
+        // (only the first piece is kept on the phone: the others' addresses are never the same again)
+        let d = try await Api.request(path, query: query, quiet: true, live: true, keep: at == 0)
+        let p = try jellyDecoder.decode(TopPiece.self, from: d)
+        passed(p)
+        return p
+    }
+}
+
+/// An artist's top songs as their page shows them: the first ones, and more as the row is scrolled.
+@MainActor @Observable final class TopSongs {
+    private(set) var songs: [Item] = []
+    private(set) var total = 0
+    private(set) var complete = true
+    /// the server has answered, now or last time
+    private(set) var known = false
+    /// it couldn't: the library's own songs stand in
+    private(set) var failed = false
+    private var place: TopPlace
+    private var fresh = false
+    private var busy = false
+
+    init(_ artist: String) {
+        place = TopPlace(artist: artist)
+        if let p = place.saved() { take(p); place.passed(p) }
+    }
+
+    var more: Bool { fresh && place.more }
+    /// a queue started here carries on with the songs after these
+    var rest: QueueMore? { place.more && known ? QueueMore(.artist(place)) : nil }
+    /// "312+ songs" while the server is still counting
+    var count: String { total < 1 ? "" : total == 1 && complete ? "1 song" : "\(total.formatted())\(complete ? "" : "+") songs" }
+
+    private func take(_ p: TopPiece) {
+        var have = Set(songs.map(\.id))
+        songs += p.items.filter { have.insert($0.id).inserted }
+        total = p.total ?? songs.count; complete = p.complete ?? true; known = true
+    }
+
+    func open() async {
+        guard !fresh, !busy else { return }
+        guard Net.shared.online else { songs = songs.filter { SongCache.shared.isSaved($0.id) }; failed = songs.isEmpty; return }
+        busy = true; failed = false
+        defer { busy = false }
+        var first = TopPlace(artist: place.artist)
+        do {
+            let p = try await first.next()
+            songs = []; take(p); place = first; fresh = true
+        } catch { if !Task.isCancelled { failed = songs.isEmpty } }
+    }
+
+    func loadMore() {
+        guard more, !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            while place.more {
+                var ahead = place
+                guard let p = try? await ahead.next() else { return }
+                let n = songs.count
+                place = ahead
+                take(p)
+                if songs.count > n { return }
+            }
+        }
+    }
+
+    func drop(_ id: String) { songs.removeAll { $0.id == id } }
+    func change(_ it: Item) { for i in songs.indices where songs[i].id == it.id { var new = it; new.playsText = songs[i].playsText; songs[i] = new } }
+
+    /// "259M plays", and the artists after it when there are others than the one whose page it is
+    static func line(_ it: Item, artist: Item?) -> String {
+        let names = it.artists ?? []
+        let alone = names.isEmpty || names.count == 1 && names[0].compare(artist?.title ?? "", options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+        return [it.playsText, alone && it.playsText != nil ? nil : it.artistLine].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " • ")
     }
 }
 
@@ -933,6 +1084,7 @@ struct ListScreen: View {
     @State private var error: String?
     @State private var fav: Bool?
     @State private var mine = false // a playlist this account may change
+    @State private var top: TopSongs? // an artist's most played songs; `songs` are then the library's, which stand in for them
     @Environment(\.dismiss) private var dismiss
 
     private static let albumQ = { (id: String) -> [String: Any?] in ["AlbumIds": id, "SortBy": "ParentIndexNumber,IndexNumber,SortName"] }
@@ -964,6 +1116,7 @@ struct ListScreen: View {
             case .playlist: s = (Api.saved("/Playlists/\(id)/Items", ["userId": Api.uid, "Fields": "RunTimeTicks,AlbumArtist"]) as ItemsResult?)?.items ?? []
             }
         }
+        _top = State(initialValue: kind == .artist ? TopSongs(id) : nil)
         _head = State(initialValue: h); _songs = State(initialValue: s); _albums = State(initialValue: a)
     }
 
@@ -1033,11 +1186,11 @@ struct ListScreen: View {
                     if kind == .artist {
                         HStack(spacing: 10) {
                             playButton
-                            roundButton("queueAdd", "Add all to queue") { songs.forEach { pm.enqueueLast($0) } }
-                            AddToPlaylistMenu(songs: songs) {
+                            roundButton("queueAdd", "Add all to queue") { pm.addToQueue(allSongs) }
+                            AddToPlaylistMenu(songs: allSongs) {
                                 Icon(name: "playlist", size: 20, color: .pink).frame(width: 44, height: 44).background(Color.surfaceHi, in: Circle())
                             }
-                            .disabled(songs.isEmpty).accessibilityLabel("Add all to playlist")
+                            .disabled(allSongs.isEmpty).accessibilityLabel("Add all to playlist")
                             Button { Task { await Plugin.startRadio(id) } } label: {
                                 Sym("arrow.clockwise", 18).foregroundStyle(Color.pink)
                                     .frame(width: 44, height: 44).background(Color.surfaceHi, in: Circle())
@@ -1060,13 +1213,16 @@ struct ListScreen: View {
                 }
                 .padding(.horizontal, 16).padding(.top, 82) // the picture sits 29 under the search bar, as on the web
             }
-            if kind == .artist && !albums.isEmpty {
-                H2("Albums").padding(.top, -6)
-                HRow(height: MusicTile.height(), pad: 28) { ForEach(albums) { MusicTile(it: $0) } }.padding(.top, 19) // a row that scrolls sideways, as on Music
-                H2("Songs").padding(.top, -6)
+            if kind == .artist, head != nil {
+                topRow(width - 56)
+                if !albums.isEmpty {
+                    H2("Albums").padding(.top, -6)
+                    HRow(height: MusicTile.height(), pad: 28) { ForEach(albums) { MusicTile(it: $0) } }.padding(.top, 19) // a row that scrolls sideways, as on Music
+                }
             }
             Color.clear.frame(height: 16)
-            if songs.isEmpty {
+            if kind == .artist { EmptyView() } // its songs are the row above
+            else if songs.isEmpty {
                 if head == nil { EmptyView() } // the page skeleton above stands for everything
                 else if loading || error != nil {
                     LoadGate(failed: error != nil, retry: { await load() }) { SongColumnSkeleton().padding(.top, 8) }
@@ -1088,7 +1244,7 @@ struct ListScreen: View {
                 }
             }
             // two placeholder rows under the library's songs while the rest are looked for online
-            if lookingMore && !songs.isEmpty {
+            if lookingMore && !songs.isEmpty && kind != .artist {
                 VStack(spacing: 0) {
                     ForEach(0..<2, id: \.self) { i in
                         HStack(spacing: 14) {
@@ -1105,18 +1261,56 @@ struct ListScreen: View {
                 .transition(.opacity)
             }
         }
-        .task { await load(); await lookForMore() }
+        .task {
+            async let ranked: Void? = top?.open()
+            await load()
+            _ = await ranked
+            // an artist's songs that are only online are among the top songs already
+            if top == nil || top?.failed == true { await lookForMore() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .songDeleted)) { n in
             guard let id = n.object as? String else { return }
-            withAnimation(.easeOut(duration: 0.2)) { songs.removeAll { $0.id == id } }
+            withAnimation(.easeOut(duration: 0.2)) { songs.removeAll { $0.id == id }; top?.drop(id) }
         }
         .onReceive(NotificationCenter.default.publisher(for: .playlistChanged)) { n in
             guard kind == .playlist, n.object as? String == id else { return }
             if n.userInfo?["gone"] as? Bool == true { dismiss() } else { Task { await load() } }
         }
         .onEdited { it in
-            songs.replaceEdited(it); albums.replaceEdited(it)
+            songs.replaceEdited(it); albums.replaceEdited(it); top?.change(it)
             if it.id == head?.id { Task { await load() } }
+        }
+    }
+
+    /// the songs shown: an artist's are the top ones once they are known, and the library's while the server can't say
+    private var shown: [Item] { top.map { $0.songs.isEmpty ? songs : $0.songs } ?? songs }
+    /// for adding all of them somewhere: the ones on the page, and the rest of the library's
+    private var allSongs: [Item] {
+        let have = Set(shown.map(\.id))
+        return shown + songs.filter { !have.contains($0.id) }
+    }
+
+    private func playShown(_ i: Int) {
+        pm.play(shown, at: i, more: (top?.songs.isEmpty ?? true) ? nil : top?.rest)
+    }
+
+    /// "Top Songs", in columns of five as You'll Enjoy is
+    @ViewBuilder private func topRow(_ colW: CGFloat) -> some View {
+        if let top {
+            let waits = !top.known && !top.failed
+            if waits || !shown.isEmpty || loading || lookingMore {
+                H2("Top Songs").padding(.top, -6).overlay(alignment: Alignment(horizontal: .trailing, vertical: .lastTextBaseline)) {
+                    if !top.songs.isEmpty { Text(top.count).font(.q(14)).foregroundStyle(Color.dimText).padding(.trailing, 28) }
+                }
+            }
+            if waits || shown.isEmpty && (loading || lookingMore) { SongColumnSkeleton().padding(.top, 20) }
+            else if !shown.isEmpty {
+                RowColumns(songs: shown, colW: colW, line: { TopSongs.line($0, artist: head) }, loadMore: top.more ? { top.loadMore() } : nil) { i in
+                    Scores.shared.markDirect(shown[i].id)
+                    playShown(i)
+                }
+                .padding(.top, 20)
+            } else if albums.isEmpty { Note("Nothing here yet") }
         }
     }
 
@@ -1130,15 +1324,15 @@ struct ListScreen: View {
 
     private func roundButton(_ icon: String, _ label: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) { Icon(name: icon, size: 20, color: .pink).frame(width: 44, height: 44).background(Color.surfaceHi, in: Circle()) }
-            .buttonStyle(PressStyle()).disabled(songs.isEmpty).accessibilityLabel(label)
+            .buttonStyle(PressStyle()).disabled(shown.isEmpty).accessibilityLabel(label)
     }
 
     private var playButton: some View {
-        Button { pm.play(songs, at: 0) } label: {
+        Button { playShown(0) } label: {
             HStack(spacing: 8) { Icon(name: "play", size: 20, color: .bg); Text("Play").font(.q(16)).foregroundStyle(Color.bg) }
                 .frame(maxWidth: .infinity).frame(height: 44).background(Color.pink, in: Capsule())
         }
-        .buttonStyle(PressStyle()).disabled(songs.isEmpty).opacity(songs.isEmpty ? 0.55 : 1)
+        .buttonStyle(PressStyle()).disabled(shown.isEmpty).opacity(shown.isEmpty ? 0.55 : 1)
     }
 
     private func toggleFav(_ h: Item, _ cur: Bool) {
@@ -1290,7 +1484,7 @@ struct DiscoverTile: View {
                         }
                         Text(song.title ?? "").font(.q(13)).foregroundStyle(Color(hex: 0xe6e6e6)).lineLimit(1)
                     }
-                    Text(song.artist ?? "").font(.q(11)).foregroundStyle(Color(hex: 0x9a9aa0)).lineLimit(1)
+                    DiscoverLine(song: song, size: 11, color: Color(hex: 0x9a9aa0))
                 }
                 .padding(.top, 10).padding(.horizontal, 2)
                 .frame(width: size, alignment: .leading)

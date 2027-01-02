@@ -37,6 +37,7 @@ enum Tour {
         case "show": if let i = await first("Series") { nav.go(.show(i.id)) }
         case "album": if let i = await first("MusicAlbum") { nav.go(.album(i.id)) }
         case "artist": if let i = await first("MusicArtist") { nav.go(.artist(i.id)) }
+        case "discover-music": nav.go(.discover("music"))
         case "playlist": if let i = await first("Playlist") { nav.go(.playlist(i.id)) }
         case "mini", "nowplaying", "lyrics", "queue":
             // a song that has lyrics if the server knows one, else any song

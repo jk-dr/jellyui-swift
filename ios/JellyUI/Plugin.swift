@@ -435,6 +435,8 @@ enum Plugin {
             var inLibrary: Bool?
             /// "instant" (the server has it ready, or it's in the library), "fetching" (being downloaded ahead), "online" (first play waits)
             var ready: String?
+            /// "259M plays"; not there until the server knows it
+            var playsText: String?
             var playable: Bool { status == "ok" && id != nil }
             var instant: Bool { ready == "instant" || inLibrary == true }
             var art: URL? { (artwork ?? catalogArtwork).flatMap { URL(string: $0) } }

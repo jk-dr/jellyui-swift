@@ -156,6 +156,8 @@ struct Item: Codable, Identifiable, Hashable {
     var path: String?
     /// a library song: whether there are lyrics to show now (see LyricsKnown). Not there on online songs.
     var hasLyrics: Bool?
+    /// how often the world has played a song, ready to show ("259M plays"); only on an artist's top songs
+    var playsText: String?
 
     var seconds: Double { Double(runTimeTicks ?? 0) / 10_000_000 }
     var title: String { name ?? "" }
