@@ -22,6 +22,7 @@ for _ in $(seq 10); do adb logcat -d | grep -q "the camera is on" && break; slee
 adb logcat -d | grep -q "the camera is on" || fail "the camera does not start"
 shot camera; tap_text "Manual Code"; sleep 2; see "Scan QR Code"; sleep 1; adb shell input text 1111; sleep 3; shot wrong
 see "That code doesn" 15
+room '{"do":"seek","position":3000}' # (getting here can take a slow computer longer than the song lasts)
 adb shell input text 0427; sleep 6; shot joined
 notes | grep -q "in, as a guest, 3 songs" || fail "the code does not join"
 title "Late Words" || fail "the host's song does not play"

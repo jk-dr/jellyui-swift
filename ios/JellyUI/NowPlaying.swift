@@ -1559,8 +1559,8 @@ private struct InfoTags: View {
             .accessibilityLabel([tone.map { "Sound quality \($0.text)" }, by.isEmpty ? nil : "Lyrics from \(by)"].compactMap { $0 }.joined(separator: ", "))
     }
 
-    /// `p`: 1 two capsules, 0 one drop; between them they draw in to drops, then run into one another (a spring's overshoot squashes the
-    /// one drop). `a`, `b`: how wide the capsules are (0: not there).
+    /// `p`: 1 two capsules, 0 the information sign; between them both collapse straight into it, and it swallows what is in them.
+    /// `a`, `b`: how wide the capsules are (0: not there).
     private struct Drops: View, @preconcurrency Animatable {
         let ink: Ink, icon: String, words: [String]
         var p: Double, a: Double, b: Double
@@ -1573,51 +1573,62 @@ private struct InfoTags: View {
             let g = TagDrops(p: p, a: a, b: b)
             ZStack {
                 g.path(in: CGRect(x: 0, y: 0, width: g.width, height: TagDrops.H)).fill(ink.color(0.16))
-                tag(0, icon, g.left); tag(1, "music.quarternote.3", g.right)
-                Sym("info.circle", 17).foregroundStyle(ink.color()).opacity(g.one).scaleEffect(0.6 + 0.4 * g.one)
+                ZStack(alignment: .leading) { tag(0, icon, g.inLeft, g); tag(1, "music.quarternote.3", g.inRight, g) }
+                    .frame(width: max(0, g.width), height: TagDrops.H, alignment: .leading)
+                    .mask { LinearGradient(stops: g.mask.map { .init(color: .black.opacity($0.1), location: $0.0) }, startPoint: .leading, endPoint: .trailing) }
+                Sym("info.circle", 17).foregroundStyle(ink.color()).opacity(g.one).scaleEffect(0.3 + 0.7 * g.one)
             }.frame(width: max(0, g.width), height: TagDrops.H)
         }
-        private func tag(_ i: Int, _ icon: String, _ d: TagDrops.Drop) -> some View {
-            let g = TagDrops(p: p, a: a, b: b), x = d.mid - d.width / 2
-            return ZStack(alignment: .leading) {
-                Sym(icon, 14).foregroundStyle(ink.color()).opacity(d.there * g.icons).offset(x: x + 5 + 7 * g.grown)
-                Text(words[i]).font(.q(13)).tracking(1.6).padding(.trailing, -1.6).heavy(0.9).lineLimit(1).fixedSize().foregroundStyle(ink.color())
-                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { measured(i, $0) }
-                    // (never out of its capsule: cut where that ends)
-                    .frame(width: max(0, d.width - 37 - 6), alignment: .leading).clipped()
-                    .opacity(d.there * g.texts).offset(x: x + 37)
-            }.frame(width: 0, alignment: .leading)
+        private func tag(_ i: Int, _ icon: String, _ c: TagDrops.Content, _ g: TagDrops) -> some View {
+            ZStack(alignment: .leading) {
+                Sym(icon, 14).offset(x: 12)
+                Text(words[i]).font(.q(13)).tracking(1.6).padding(.trailing, -1.6).heavy(0.9).lineLimit(1).fixedSize()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { measured(i, $0) }.offset(x: 37)
+            }.foregroundStyle(ink.color()).offset(x: c.start - c.from)
+                .frame(width: max(0, c.to - c.from), height: TagDrops.H, alignment: .leading).clipped()
+                .opacity(c.seen).offset(x: g.width / 2 + c.from)
         }
     }
 }
 
-/// Where the two drops of `InfoTags` are, and their outline: two capsules, with a neck between them while they are about to touch.
-/// (The same sums as on Android: TagDrops in NowPlaying.kt.) From the middle; `p`, `a` and `b` as above.
+/// Where the two capsules of `InfoTags` are, and their outline: side by side, or on the way into the sign in their middle, as one shape as
+/// soon as they touch. (The same sums as on Android: TagDrops.kt.) From the middle; `p`, `a` and `b` as above.
 struct TagDrops {
-    static let H = 29.0, gap = 6.0
+    static let H = 29.0, gap = 6.0, soft = 12.0
     struct Drop { var mid: Double, width: Double, there: Double }
-    let left: Drop, right: Drop, width: Double, high: Double, neck: Double
-    /// how much is seen of the information sign, of the two icons, and of the words
-    let one: Double, icons: Double, texts: Double, grown: Double
+    /// what is in a capsule: where it starts, what part of it shows, and how strongly
+    struct Content { var start: Double, from: Double, to: Double, seen: Double }
+    let left: Drop, right: Drop, inLeft: Content, inRight: Content, width: Double, high: Double, neck: Double
+    /// how much is seen of the sign; where the tags part, and how far around it the sign swallows what is in them
+    let one: Double, part: Double, hole: Double
 
     static func ease(_ a: Double, _ b: Double, _ x: Double) -> Double { let t = max(0, min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t) }
 
     init(p: Double, a: Double, b: Double) {
-        let H = Self.H, q = max(0, p), flat = max(0, -p)
+        let H = Self.H, q = max(0, p), flat = max(0, -p) // (below 0: a spring's overshoot squashes the sign's drop)
         let ta = min(1, a / H), tb = min(1, b / H), both = ta * tb
         let all = a + b + Self.gap * both
-        // first they draw in to drops, a little apart; then those meet
-        let out = (q - 0.45) / 0.55, near = 26 * both
-        func place(_ end: Double, _ w: Double, _ side: Double, _ there: Double) -> Drop {
-            let mid = q < 0.45 ? side * near * q / 0.45 : side * near + (end - side * near) * out
-            return Drop(mid: mid, width: (q < 0.45 ? H : H + (w - H) * out) * there + flat * H * 1.1, there: there)
-        }
-        left = place(-all / 2 + a / 2, max(a, H), -1, ta); right = place(all / 2 - b / 2, max(b, H), 1, tb)
+        func place(_ end: Double, _ w: Double, _ there: Double) -> Drop { Drop(mid: end * q, width: (H + (w - H) * q) * there + flat * H * 1.1, there: there) }
+        let l = place(-all / 2 + a / 2, max(a, H), ta), r = place(all / 2 - b / 2, max(b, H), tb)
+        left = l; right = r
         high = H * (1 - min(0.3, flat * 0.9))
-        neck = 12 * (1 - Self.ease(0.45, 0.72, q)) * both
-        let l = ta > 0 ? left.mid - left.width / 2 : right.mid - right.width / 2, r = tb > 0 ? right.mid + right.width / 2 : left.mid + left.width / 2
-        width = 2 * max(-l, r)
-        one = 1 - Self.ease(0.02, 0.26, q); icons = Self.ease(0.14, 0.38, q); texts = Self.ease(0.66, 0.98, q); grown = max(0, out)
+        neck = 12 * (1 - Self.ease(0.72, 1, q)) * both
+        let x = (a - b) / 2 * q * both, l0 = l.mid - l.width / 2, l1 = l.mid + l.width / 2, r0 = r.mid - r.width / 2, r1 = r.mid + r.width / 2
+        part = x
+        width = ta + tb > 0 ? 2 * max(-(ta > 0 ? l0 : r0), tb > 0 ? r1 : l1) : 0
+        // each goes in with its capsule's outer end, the side next to the sign first; one alone fades where it is
+        let alone = Self.ease(0.3, 0.9, q)
+        inLeft = Content(start: l0 * both + (l.mid - a / 2) * (1 - both), from: l0, to: x + (l1 - x) * (1 - both), seen: ta * (both + (1 - both) * alone))
+        inRight = Content(start: (r1 - b) * both + (r.mid - b / 2) * (1 - both), from: x + (r0 - x) * (1 - both), to: r1, seen: tb * (both + (1 - both) * alone))
+        hole = -Self.soft + (Self.soft + 18) * (1 - Self.ease(0.3, 1, q))
+        one = (1 - Self.ease(0.2, 0.7, q)) * min(1, ta + tb)
+    }
+
+    /// how strongly what is in them shows along the whole width (0...1): not at all at the sign, softly more away from it
+    var mask: [(Double, Double)] {
+        let c = width / 2, far = max(0, hole), ends = [0, c + part - far - Self.soft, c + part - far, c + part, c + part + far, c + part + far + Self.soft, width]
+        guard width > 0 else { return [(0, 1), (1, 1)] }
+        return ends.map { min(width, max(0, $0)) }.map { ($0 / width, max(0, min(1, (abs($0 - c - part) - hole) / Self.soft))) }
     }
 
     func path(in r: CGRect) -> Path {

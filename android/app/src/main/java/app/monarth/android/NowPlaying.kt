@@ -1119,18 +1119,28 @@ private fun InfoTags(ink: () -> Ink, tone: SoundTone?, by: String, open: Boolean
         }
         .drawBehind { val g = drops.value; if (g.width > 0) drawPath(g.path(size.width / 2, size.height / 2, density), ink().color(0.16)) }) {
         @Composable
-        fun tag(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String, drop: TagDrops.() -> TagDrops.Drop, measured: (Float) -> Unit) {
-            fun at() = drops.value.let { g -> g.width / 2 + g.drop().mid - g.drop().width / 2 }
-            Sym(icon, 16, ink().color(), Modifier.align(Alignment.CenterStart).offset { androidx.compose.ui.unit.IntOffset((at() + 4 + 7 * drops.value.grown).dp.roundToPx(), 0) }.graphicsLayer { alpha = drops.value.let { it.drop().there * it.icons } })
-            Txt(text, q(13, ink().color()).copy(letterSpacing = 1.6.sp), Modifier.align(Alignment.CenterStart).offset { androidx.compose.ui.unit.IntOffset((at() + 37).dp.roundToPx(), 0) }
-                .graphicsLayer { alpha = drops.value.let { it.drop().there * it.texts } }
-                // (never out of its capsule: cut where that ends)
-                .clipToBounds().layout { m, _ -> val t = m.measure(androidx.compose.ui.unit.Constraints()); layout(min(t.width, max(0f, drops.value.drop().width - 43).dp.roundToPx()), t.height) { t.place(0, 0) } }
-                .onSizeChanged { measured(it.width / dense) }, 1)
+        fun tag(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String, content: TagDrops.() -> TagDrops.Content, measured: (Float) -> Unit) {
+            // (only its part between `from` and `to` shows)
+            Box(Modifier.clipToBounds().layout { m, _ ->
+                val c = drops.value.content(); val t = m.measure(androidx.compose.ui.unit.Constraints())
+                layout(max(0f, c.to - c.from).dp.roundToPx(), TagDrops.H.dp.roundToPx()) { t.place((c.start - c.from).dp.roundToPx(), (TagDrops.H.dp.roundToPx() - t.height) / 2) }
+            }.graphicsLayer { alpha = drops.value.content().seen }) {
+                Sym(icon, 16, ink().color(), Modifier.align(Alignment.CenterStart).offset(x = 11.dp))
+                Txt(text, q(13, ink().color()).copy(letterSpacing = 1.6.sp), Modifier.align(Alignment.CenterStart).padding(start = 37.dp).onSizeChanged { measured(it.width / dense) }, 1)
+            }
         }
-        tag(if (sound.value?.lossless == true) Ic.wave else Ic.waveLow, sound.value?.text.orEmpty(), { left }) { wide.value = it to wide.value.second }
-        tag(Ic.lyrics, who.value, { right }) { wide.value = wide.value.first to it }
-        Sym(Ic.info, 19, ink().color(), Modifier.align(Alignment.Center).wrapContentSize(unbounded = true).graphicsLayer { val o = drops.value.let { it.one * min(1f, it.left.there + it.right.there) }; alpha = o; scaleX = 0.6f + 0.4f * o; scaleY = scaleX })
+        Box(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+            drawContent()
+            if (size.width > 0) drawRect(Brush.horizontalGradient(*drops.value.mask.map { it.first to Color.Black.copy(alpha = it.second) }.toTypedArray()), blendMode = BlendMode.DstIn)
+        }) {
+            Box(Modifier.offset { drops.value.let { androidx.compose.ui.unit.IntOffset((it.width / 2 + it.inLeft.from).dp.roundToPx(), 0) } }) {
+                tag(if (sound.value?.lossless == true) Ic.wave else Ic.waveLow, sound.value?.text.orEmpty(), { inLeft }) { wide.value = it to wide.value.second }
+            }
+            Box(Modifier.offset { drops.value.let { androidx.compose.ui.unit.IntOffset((it.width / 2 + it.inRight.from).dp.roundToPx(), 0) } }) {
+                tag(Ic.lyrics, who.value, { inRight }) { wide.value = wide.value.first to it }
+            }
+        }
+        Sym(Ic.info, 19, ink().color(), Modifier.align(Alignment.Center).wrapContentSize(unbounded = true).graphicsLayer { val o = drops.value.one; alpha = o; scaleX = 0.3f + 0.7f * o; scaleY = scaleX })
     }
 }
 
@@ -1140,7 +1150,7 @@ private fun BarLabel(icon: androidx.compose.ui.graphics.vector.ImageVector, text
     if (shown() <= 0) return
     Box(Modifier.semantics(mergeDescendants = true) { if (says != null) contentDescription = "$says $text" }
         .layout { m, c -> val p = m.measure(c); val w = (p.width * shown()).toInt(); layout(w, p.height) { p.place((w - p.width) / 2, 0) } }.padding(horizontal = 3.dp).graphicsLayer { alpha = shown(); scaleX = 0.85f + 0.15f * shown(); scaleY = scaleX }) {
-        Row(Modifier.background(ink().color(0.16), CircleShape).padding(start = 11.dp, end = 11.dp, top = 5.dp, bottom = 5.dp).shimmer(lit, light), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.height(TagDrops.H.dp).background(ink().color(0.16), CircleShape).padding(horizontal = 11.dp).shimmer(lit, light), verticalAlignment = Alignment.CenterVertically) {
             Sym(icon, 16, ink().color())
             if (words() > 0) Txt(text, q(13, ink().color()).copy(letterSpacing = 1.6.sp), Modifier.layout { m, c -> val p = m.measure(c); layout((p.width * words()).toInt(), p.height) { p.place(0, 0) } }.graphicsLayer { alpha = words() }.padding(start = 6.dp).heavy(0.9f))
         }
