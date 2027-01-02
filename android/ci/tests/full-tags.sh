@@ -12,8 +12,9 @@ wait_log "tone. [0-9]+ kbps .*mp"
 wait_log "lyrics. by Monarth"
 shot kbps-and-monarth
 for i in 1 2 3 4 5 6; do sleep 1; shot "closing-$i"; done
-tap 540 1812 # (the sign, over the bar)
-sleep 1; shot tapped
+tap 540 1841 # (the sign, over the bar)
+wait_log "tags. tapped"
+for i in 1 2 3; do shot "tapped-$i"; done
 sleep 6; shot closed-again
 assert_no_crash
 full 5 5 7

@@ -1036,7 +1036,7 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier, /**
         // (together they are in the middle; one more fades in as the others move aside for it)
         Box(Modifier.fillMaxWidth().height(0.dp).wrapContentHeight(Alignment.Top, unbounded = true), Alignment.TopCenter) {
             Row(Modifier.offset(y = (-25).dp)) {
-                InfoTags(ink, toneNow, byNow, ready, told && (more == 0 || asked), { barWide.floatValue - 44 * ((if (PlayerModel.mixing) 1 else 0) + (if (Together.sharing) 1 else 0) + (if (PlayerModel.taking != null) 1 else 0)) }) { told = true; taps++ }
+                InfoTags(ink, toneNow, byNow, ready, told && (more == 0 || asked), { barWide.floatValue - 44 * ((if (PlayerModel.mixing) 1 else 0) + (if (Together.sharing) 1 else 0) + (if (PlayerModel.taking != null) 1 else 0)) }) { told = true; taps++; DebugLog.log("tags", "tapped") }
                 BarLabel(Ic.download, "Downloading", ink, { take.value }, { take.value }, { light.value }, { takeWords.value })
                 BarLabel(Ic.people, "Sharing", ink, { share.value }, words = { restWords.value })
                 BarLabel(Ic.mix, "Mixing", ink, { mix.value }, { mix.value }, { light.value }, { restWords.value })
