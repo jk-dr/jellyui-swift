@@ -1550,7 +1550,7 @@ private struct InfoTags: View {
     var body: some View {
         // around the words: the sides, the icon and the gap after it
         func full(_ i: Int, _ there: Bool) -> Double { there && wide[i] > 0 ? Double(wide[i]) + 49 : 0 }
-        return Drops(ink: ink, icons: [icon, "music.quarternote.3", "mix"], words: words, room: room, p: open ? 1 : 0, a: full(0, tone != nil), b: full(1, !by.isEmpty), c: full(2, ready)) { wide[$0] = $1 }
+        return Drops(ink: ink, icons: [icon, "music.quarternote.3", "mix"], words: words, wide: wide, room: room, p: open ? 1 : 0, a: full(0, tone != nil), b: full(1, !by.isEmpty), c: full(2, ready)) { wide[$0] = $1 }
             .animation(.spring(duration: 0.65, bounce: 0.28), value: open).animation(.spring(duration: 0.5, bounce: 0.15), value: wide)
             .animation(.spring(duration: 0.5, bounce: 0.15), value: [tone != nil, !by.isEmpty, ready])
             .contentShape(Rectangle().inset(by: -8)).onTapGesture(perform: tap)
@@ -1563,7 +1563,7 @@ private struct InfoTags: View {
     /// `p`: 1 the capsules, 0 the information sign; between them they collapse straight into it, and it swallows what is in them.
     /// `a`, `b`, `c`: how wide the capsules are (0: not there).
     private struct Drops: View, @preconcurrency Animatable {
-        let ink: Ink, icons: [String], words: [String], room: CGFloat
+        let ink: Ink, icons: [String], words: [String], wide: [CGFloat], room: CGFloat
         var p: Double, a: Double, b: Double, c: Double
         let measured: (Int, CGFloat) -> Void
         var animatableData: AnimatablePair<Double, AnimatablePair<Double, AnimatablePair<Double, Double>>> {
@@ -1581,12 +1581,15 @@ private struct InfoTags: View {
             }.frame(width: g.width, height: TagDrops.H).scaleEffect(g.fit).frame(width: g.width * g.fit, height: TagDrops.H)
         }
         private func tag(_ i: Int, _ c: TagDrops.Content, _ g: TagDrops) -> some View {
-            ZStack(alignment: .leading) {
-                Sym(icons[i], 14).offset(x: 12)
+            // (a capsule that is still growing, or is too small for its new words, shows them only once they fit: nothing is cut off at its end)
+            let grown = [a, b, self.c][i] / max(1, Double(wide[i]) + 49), w = max(0, c.to - c.from)
+            return ZStack(alignment: .leading) {
+                Sym(icons[i], 14).opacity(TagDrops.ease(0.25, 0.45, grown)).offset(x: 12)
                 Text(words[i]).font(.q(13)).tracking(1.6).padding(.trailing, -1.6).heavy(0.9).lineLimit(1).fixedSize()
-                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { measured(i, $0) }.offset(x: 37)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { measured(i, $0) }.opacity(TagDrops.ease(0.88, 1, grown)).offset(x: 37)
             }.foregroundStyle(ink.color()).offset(x: c.start - c.from)
-                .frame(width: max(0, c.to - c.from), height: TagDrops.H, alignment: .leading).clipped()
+                .frame(width: w, height: TagDrops.H, alignment: .leading).clipped()
+                .mask { LinearGradient(stops: c.mask.map { .init(color: .black.opacity($0.1), location: $0.0) }, startPoint: .leading, endPoint: .trailing) }
                 .opacity(c.seen).offset(x: g.width / 2 + c.from)
         }
     }
@@ -1598,7 +1601,16 @@ struct TagDrops {
     static let H = 29.0, gap = 6.0, soft = 12.0
     struct Drop { var mid: Double, width: Double, there: Double; var from: Double { mid - width / 2 }; var to: Double { mid + width / 2 } }
     /// what is in a capsule: where it starts, what part of it shows, and how strongly
-    struct Content { var start: Double, from: Double, to: Double, seen: Double }
+    struct Content {
+        var start: Double, from: Double, to: Double, seen: Double
+        /// how softly it ends at the two sides, where it goes under its neighbours
+        var softs: (Double, Double)
+        var mask: [(Double, Double)] {
+            let w = to - from
+            guard w > 0 else { return [(0, 1), (1, 1)] }
+            return [(0, softs.0 > 0 ? 0 : 1), (min(0.5, softs.0 / w), 1), (max(0.5, 1 - softs.1 / w), 1), (1, softs.1 > 0 ? 0 : 1)]
+        }
+    }
     let drops: [Drop], inside: [Content], width: Double, high: Double
     /// two that are side by side, and how far the neck between them reaches
     let necks: [(Int, Int, Double)]
@@ -1625,12 +1637,12 @@ struct TagDrops {
         let x = [(d[0].to + d[1].from) / 2, (d[1].to + d[2].from) / 2], x02 = (d[0].to + d[2].from) / 2
         part = x[0] * ab * (1 - t[2]) + x[1] * bc * (1 - t[0]) + x02 * ac
         // the outer ones go in with their outer ends, the side next to the sign first; one in the middle, or alone, fades where it is
-        let still = Self.ease(0.4, 0.95, q)
+        let still = Self.ease(0.75, 1, q), soft = 14 * (1 - Self.ease(0.8, 1, q))
         inside = (0..<3).map { i in
             let l = i == 0 ? 0 : i == 1 ? t[0] : 1 - (1 - t[0]) * (1 - t[1]), r = i == 2 ? 0 : i == 1 ? t[2] : 1 - (1 - t[1]) * (1 - t[2])
             let first = r * (1 - l), last = l * (1 - r), mid = 1 - first - last, e = d[i]
             return Content(start: e.from * first + (e.to - w[i]) * last + (e.mid - w[i] / 2) * mid,
-                           from: i == 0 ? e.from : e.from + (x[i - 1] - e.from) * l, to: i == 2 ? e.to : e.to + (x[i] - e.to) * r, seen: t[i] * (first + last + mid * still))
+                           from: i == 0 ? e.from : e.from + (x[i - 1] - e.from) * l, to: i == 2 ? e.to : e.to + (x[i] - e.to) * r, seen: t[i] * (first + last + mid * still), softs: (soft * l, soft * r))
         }
         hole = -Self.soft + (Self.soft + 18) * (1 - Self.ease(0.3, 1, q))
         one = (1 - Self.ease(0.2, 0.7, q)) * min(1, t[0] + t[1] + t[2])

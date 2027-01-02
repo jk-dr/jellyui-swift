@@ -1112,6 +1112,7 @@ private fun InfoTags(ink: () -> Ink, tone: SoundTone?, by: String, ready: Boolea
     val a = animateFloatAsState(if (tone != null && wide[0] > 0) wide[0] + 47.4f else 0f, spring(0.85f, 158f), label = "sound")
     val b = animateFloatAsState(if (by.isNotEmpty() && wide[1] > 0) wide[1] + 47.4f else 0f, spring(0.85f, 158f), label = "who")
     val c = animateFloatAsState(if (ready && wide[2] > 0) wide[2] + 47.4f else 0f, spring(0.85f, 158f), label = "ready")
+    fun grown(n: Int) = (if (n == 0) a else if (n == 1) b else c).value / max(1f, wide[n] + 47.4f)
     val drops = remember { derivedStateOf { TagDrops(p.value, a.value, b.value, c.value, room()) } }
     val said = listOfNotNull(tone?.let { "Sound quality ${it.text}" }, by.ifEmpty { null }?.let { "Lyrics from $it" }, if (ready) "Mix Ready" else null).joinToString(", ")
     val press = androidx.compose.runtime.rememberUpdatedState(tap); val dense = LocalDensity.current.density
@@ -1124,14 +1125,19 @@ private fun InfoTags(ink: () -> Ink, tone: SoundTone?, by: String, ready: Boolea
         }
         .drawBehind { val g = drops.value; if (g.width > 0) drawPath(g.path(size.width / 2, size.height / 2, density), ink().color(0.16)) }) {
         @Composable
+        // (a capsule that is still growing, or is too small for its new words, shows them only once they fit: nothing is cut off at its end)
         fun tag(n: Int, icon: androidx.compose.ui.graphics.vector.ImageVector, text: String) {
             // (only its part between `from` and `to` shows)
-            Box(Modifier.offset { drops.value.let { androidx.compose.ui.unit.IntOffset((it.width / 2 + it.inside[n].from).dp.roundToPx(), 0) } }.clipToBounds().layout { m, _ ->
+            Box(Modifier.offset { drops.value.let { androidx.compose.ui.unit.IntOffset((it.width / 2 + it.inside[n].from).dp.roundToPx(), 0) } }.clipToBounds()
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+                    drawContent()
+                    if (size.width > 0) drawRect(Brush.horizontalGradient(*drops.value.inside[n].mask.map { it.first to Color.Black.copy(alpha = it.second) }.toTypedArray()), blendMode = BlendMode.DstIn)
+                }.layout { m, _ ->
                 val c = drops.value.inside[n]; val t = m.measure(androidx.compose.ui.unit.Constraints())
                 layout(max(0f, c.to - c.from).dp.roundToPx(), TagDrops.H.dp.roundToPx()) { t.place((c.start - c.from).dp.roundToPx(), (TagDrops.H.dp.roundToPx() - t.height) / 2) }
             }.graphicsLayer { alpha = drops.value.inside[n].seen }) {
-                Sym(icon, 16, ink().color(), Modifier.align(Alignment.CenterStart).offset(x = 11.dp))
-                Txt(text, q(13, ink().color()).copy(letterSpacing = 1.6.sp), Modifier.align(Alignment.CenterStart).padding(start = 37.dp).onSizeChanged { wide[n] = it.width / dense }, 1)
+                Sym(icon, 16, ink().color(), Modifier.align(Alignment.CenterStart).offset(x = 11.dp).graphicsLayer { alpha = TagDrops.ease(0.25f, 0.45f, grown(n)) })
+                Txt(text, q(13, ink().color()).copy(letterSpacing = 1.6.sp), Modifier.align(Alignment.CenterStart).padding(start = 37.dp).onSizeChanged { wide[n] = it.width / dense }.graphicsLayer { alpha = TagDrops.ease(0.88f, 1f, grown(n)) }, 1)
             }
         }
         Box(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {

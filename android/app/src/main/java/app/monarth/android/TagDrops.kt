@@ -15,7 +15,13 @@ import kotlin.math.sqrt
 class TagDrops(p: Float, a: Float, b: Float, c: Float = 0f, room: Float = Float.MAX_VALUE) {
     class Drop(val mid: Float, val width: Float, val there: Float) { val from get() = mid - width / 2; val to get() = mid + width / 2 }
     /** what is in a capsule: where it starts, what part of it shows, and how strongly */
-    class Content(val start: Float, val from: Float, val to: Float, val seen: Float)
+    class Content(val start: Float, val from: Float, val to: Float, val seen: Float, /** how softly it ends at the two sides, where it goes under its neighbours */ val soft0: Float, val soft1: Float) {
+        val mask: List<Pair<Float, Float>> get() {
+            val w = to - from
+            if (w <= 0) return listOf(0f to 1f, 1f to 1f)
+            return listOf(0f to (if (soft0 > 0) 0f else 1f), min(0.5f, soft0 / w) to 1f, max(0.5f, 1 - soft1 / w) to 1f, 1f to (if (soft1 > 0) 0f else 1f))
+        }
+    }
     val drops: List<Drop>; val inside: List<Content>; val width: Float; val high: Float
     /** two that are side by side, and how far the neck between them reaches */
     val necks: List<Triple<Int, Int, Float>>
@@ -40,12 +46,12 @@ class TagDrops(p: Float, a: Float, b: Float, c: Float = 0f, room: Float = Float.
         val x = listOf((d[0].to + d[1].from) / 2, (d[1].to + d[2].from) / 2)
         part = x[0] * ab * (1 - t[2]) + x[1] * bc * (1 - t[0]) + (d[0].to + d[2].from) / 2 * ac
         // the outer ones go in with their outer ends, the side next to the sign first; one in the middle, or alone, fades where it is
-        val still = ease(0.4f, 0.95f, q)
+        val still = ease(0.75f, 1f, q); val soft = 14 * (1 - ease(0.8f, 1f, q))
         inside = List(3) { i ->
             val l = if (i == 0) 0f else if (i == 1) t[0] else 1 - (1 - t[0]) * (1 - t[1]); val r = if (i == 2) 0f else if (i == 1) t[2] else 1 - (1 - t[1]) * (1 - t[2])
             val first = r * (1 - l); val last = l * (1 - r); val mid = 1 - first - last; val e = d[i]
             Content(e.from * first + (e.to - w[i]) * last + (e.mid - w[i] / 2) * mid,
-                if (i == 0) e.from else e.from + (x[i - 1] - e.from) * l, if (i == 2) e.to else e.to + (x[i] - e.to) * r, t[i] * (first + last + mid * still))
+                if (i == 0) e.from else e.from + (x[i - 1] - e.from) * l, if (i == 2) e.to else e.to + (x[i] - e.to) * r, t[i] * (first + last + mid * still), soft * l, soft * r)
         }
         hole = -SOFT + (SOFT + 18) * (1 - ease(0.3f, 1f, q))
         one = (1 - ease(0.2f, 0.7f, q)) * min(1f, t[0] + t[1] + t[2])

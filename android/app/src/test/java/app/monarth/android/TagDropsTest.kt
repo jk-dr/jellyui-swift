@@ -43,4 +43,9 @@ class TagDropsTest {
         // without the one in the middle they are two
         assertEquals(TagDrops(0.6f, 116f, 127f).width, TagDrops(0.6f, 116f, 0f, 127f).width, 0.01f)
     }
+    /** the middle one's words are gone before its neighbours reach them: 12 dp are free on either side of them */
+    @Test fun nothingIsCutOff() {
+        for (k in 0..100) { val g = TagDrops(k / 100f, 116f, 119f, 127f); val c = g.inside[1]; if (c.seen > 0.02f) assertTrue("$k", c.from <= c.start + 12 && c.to >= c.start + 119 - 12) }
+        val open = TagDrops(1f, 116f, 119f, 127f); assertTrue(open.inside.all { c -> c.mask.all { it.second == 1f } })
+    }
 }
