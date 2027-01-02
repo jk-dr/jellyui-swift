@@ -134,15 +134,20 @@ struct MixJoin {
     /// the effects that do, for plans from before they said so
     static let handing: Set<String> = ["relay", "modulate", "leads", "borrow", "newband", "trade", "scratchin", "guest", "first"]
     /// How the background's colours go over. As all the rest does (`way`); where the instruments are handed over they go ahead of it, by how much is
-    /// heard of each song. They never turn back, and are the second song's no later than the rest.
-    func tone(_ way: MixCourse) -> MixCourse {
+    /// heard of each song. They never turn back, begin at the first song's (also where the second one is heard at once), take a second at
+    /// least for the whole way, and are there a moment before both songs leave the screen.
+    /// `after`: where in the clip both songs came on the screen (the clip is heard only some way in): the colours set out from there.
+    func tone(_ way: MixCourse, after: Double = 0) -> MixCourse {
         guard stems else { return way }
-        let step = 0.05, from = min(heard.from, way.from), to = max(shownTo, way.from + way.step * Double(way.v.count - 1), from + step)
+        let step = 0.05, from = min(max(after, min(heard.from, way.from)), shownTo - step), to = max(shownTo, way.from + way.step * Double(way.v.count - 1), from + step)
+        let n = Int(((to - from) / step).rounded(.up)), rest = min(5, n / 4), w = max(1, min(20, n / 2))
         var far = 0.0
-        return MixCourse(from: from, step: step, v: (0...Int(((to - from) / step).rounded(.up))).map { i in
+        let raw = (0...n).map { i -> Double in
             let t = from + Double(i) * step
-            far = max(far, way.at(t), Self.eased(slowShare(t))); return far
-        })
+            far = i >= n - rest - w ? 1 : max(far, way.at(t), Self.eased(slowShare(t))); return far
+        }
+        var sum = 0.0
+        return MixCourse(from: from, step: step, v: raw.indices.map { i in if i > 0 { sum += raw[i] - (i > w ? raw[i - w] : 0) }; return min(1, max(0, sum / Double(w))) })
     }
     /// The same, around the moment the second song becomes the current one.
     var atSwitch: MixCourse {

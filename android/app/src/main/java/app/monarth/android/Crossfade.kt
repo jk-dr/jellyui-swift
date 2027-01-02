@@ -188,13 +188,17 @@ class MixJoin(val key: String, val clip: String, val rate: Int, val clipLen: Dou
     /** until then both songs are on the screen */
     val shownTo: Double get() = min(joinB, max(heardTo, starts) + (if (swift) 0.7 else 0.0))
     /** How the background's colours go over. As all the rest does (`way`); where the songs hand over their instruments (the second one's play
-     *  long before its voice is heard) they go ahead of it, by how much is heard of each. They never turn back, and are the second song's no
-     *  later than the rest. */
-    fun tone(way: MixCourse): MixCourse {
+     *  long before its voice is heard) they go ahead of it, by how much is heard of each. They never turn back, begin at the first song's
+     *  (also where the second one is heard at once), take a second at least for the whole way, and are there a moment before both songs leave the screen.
+     *  `after`: where in the clip both came on the screen (it is heard only some way in): the colours set out from there. */
+    fun tone(way: MixCourse, after: Double = 0.0): MixCourse {
         if (!stems) return way
-        val step = 0.05; val from = min(heardFrom, way.from); val to = maxOf(shownTo, way.from + way.step * (way.v.size - 1), from + step)
+        val step = 0.05; val from = min(max(after, min(heardFrom, way.from)), shownTo - step); val to = maxOf(shownTo, way.from + way.step * (way.v.size - 1), from + step)
+        val n = kotlin.math.ceil((to - from) / step).toInt(); val rest = min(5, n / 4); val w = max(1, min(20, n / 2))
         var far = 0.0
-        return MixCourse(from, step, DoubleArray(kotlin.math.ceil((to - from) / step).toInt() + 1) { i -> val t = from + i * step; far = maxOf(far, way.at(t), eased(slowShare(t))); far })
+        val raw = DoubleArray(n + 1) { i -> val t = from + i * step; far = if (i >= n - rest - w) 1.0 else maxOf(far, way.at(t), eased(slowShare(t))); far }
+        var sum = 0.0
+        return MixCourse(from, step, DoubleArray(n + 1) { i -> if (i > 0) sum += raw[i] - (if (i > w) raw[i - w] else 0.0); (sum / w).coerceIn(0.0, 1.0) })
     }
     /** The same, around the moment the second song becomes the current one. */
     val atSwitch: MixCourse get() { val half = max(0.05, min(if (quick) 0.3 else 1.0, min(switchAt - heardFrom, heardTo - switchAt))); return MixCourse(switchAt - half, half, doubleArrayOf(0.0, 0.5, 1.0)) }

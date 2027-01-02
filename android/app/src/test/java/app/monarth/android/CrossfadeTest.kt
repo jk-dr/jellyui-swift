@@ -143,9 +143,16 @@ class CrossfadeTest {
         fun join(e: String) = MixJoin("k", "/c", 44100, 17.5, 100.0, 16.5, 20.0, 11.0, listOf(9.0 to 12.5), 1, 1, listOf(0.0 to 100.0, 11.0 to 111.0), levels = levels, effect = e, solo = 11.0, stems = e != "layers")
         val a = listOf(95.0..98.0, 101.0..104.0, 105.0..108.5); val b = listOf(14.8..17.0, 17.5..19.5, 21.0..24.0)
         val j = join("leads"); val way = j.course(a, b); val tone = j.tone(way); val t = List(330) { it * 0.05 }
-        assertEquals(0.0, way.at(9.0), 0.01); assertTrue(tone.at(7.0) > 0.15); assertTrue(tone.at(10.0) in 0.4..0.7)
-        assertTrue(t.zipWithNext().all { (x, y) -> tone.at(y) >= tone.at(x) && tone.at(y) - tone.at(x) < 0.12 }); assertTrue(t.all { tone.at(it) >= way.at(it) - 0.03 })
-        assertEquals(1.0, tone.at(j.shownTo), 0.001)
+        assertEquals(0.0, way.at(9.0), 0.01); assertTrue(tone.at(7.0) > 0.1); assertTrue(tone.at(10.0) in 0.4..0.7)
+        assertTrue(t.zipWithNext().all { (x, y) -> tone.at(y) >= tone.at(x) && tone.at(y) - tone.at(x) < 0.055 }); assertTrue(t.all { tone.at(it) >= way.at(it - 1) - 0.03 })
+        assertEquals(1.0, tone.at(j.shownTo - 0.2), 0.001)
+        // the second song is heard from the first moment on, and both sing to the end: no jump at either end
+        val loud = MixJoin("k", "/c", 44100, 11.0, 50.0, 10.2, 9.4, 5.2, listOf(1.2 to 0.4, 9.2 to 8.4), 1, 1, listOf(0.0 to 26.0), effect = "kit", solo = 5.5, stems = true,
+            levels = listOf(listOf(0.0, 0.9, 0.5, 1.0, 0.0), listOf(1.0, 0.9, 0.5, 1.0, 0.0), listOf(8.0, 0.0, 1.0, 0.0, 1.0), listOf(10.2, 0.0, 1.0, 0.0, 1.0)))
+        for (w in listOf(loud.course(listOf(20.0..40.0), listOf(0.0..30.0)), loud.course(emptyList(), emptyList()))) for (at in listOf(0.0, 0.8, 4.0)) loud.tone(w, at).let { c ->
+            assertEquals(0.0, c.at(at), 1e-9); assertEquals(1.0, c.at(loud.shownTo - 0.2), 0.001)
+            assertTrue(t.zipWithNext().all { (x, y) -> c.at(y) - c.at(x) in -1e-9..0.055 })
+        }
         // (the first song sings no more, and the second one's drums are the louder: the lyrics, the name and the cover still wait for its voice)
         for (sung in listOf(listOf(95.0..98.0, 99.0..103.0), emptyList())) assertEquals(11.3, j.course(sung, b).middle, 0.35)
         val blend = join("layers"); blend.course(a, b).let { assertTrue(blend.tone(it) === it) }

@@ -1160,9 +1160,11 @@ object PlayerModel {
         return j to clock.read(p.currentPosition / 1000.0, System.nanoTime(), p.isPlaying) + JoinedSound.START + d
     }
     /** how the screen goes over in the join under way (null: when its songs are sung isn't known) */
-    var course: Pair<Blend, MixCourse>? = null; private set(v) { field = v; tone = v?.let { (x, way) -> x.join.tone(way) } }
+    var course: Pair<Blend, MixCourse>? = null; private set(v) { field = v; tone = v?.let { (x, way) -> x.join.tone(way, blendFrom) } }
     /** the same for the background's colours */
     private var tone: MixCourse? = null
+    /** the second of the clip at which both songs came on the screen */
+    private var blendFrom = 0.0
     /** The full screen says how it goes over. The second song becomes the current one half way: the bar, the times and the notification
      *  change with the cover, the name and the lyrics. */
     fun goOver(x: Blend, way: MixCourse) {
@@ -1415,7 +1417,7 @@ object PlayerModel {
             suspend fun until(t: Double) { while (cur === p && at() < t) delay(((t - at()) * 1000).toLong().coerceIn(10, 250)) }
             both = false
             // (from where a bar goes round, too: the next song's words come up then)
-            until(minOf(j.heardFrom, j.chop ?: j.heardFrom)); if (cur === p) both = true
+            until(minOf(j.heardFrom, j.chop ?: j.heardFrom)); if (cur === p) { blendFrom = at(); both = true }
             until(j.shownTo); while (cur === p && !p.shown) delay(16); if (cur === p || cur?.join == null) both = false
         }
         // and says "Mixing" for as long as it is heard that something is done to them

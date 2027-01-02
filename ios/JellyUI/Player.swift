@@ -94,9 +94,11 @@ final class PlayerModel {
     private(set) var loopFade: LoopFade?
     @ObservationIgnored private var blends: Blend?
     /// how the screen goes over in the join under way (nil: when its songs are sung isn't known)
-    @ObservationIgnored private(set) var course: (key: String, way: MixCourse)? { didSet { tone = course.flatMap { c in blend.flatMap { $0.key == c.key ? $0.join.tone(c.way) : nil } } } }
+    @ObservationIgnored private(set) var course: (key: String, way: MixCourse)? { didSet { tone = course.flatMap { c in blend.flatMap { $0.key == c.key ? $0.join.tone(c.way, after: blendFrom) : nil } } } }
     /// the same for the background's colours
     @ObservationIgnored private var tone: MixCourse?
+    /// the second of the clip at which both songs came on the screen
+    @ObservationIgnored private var blendFrom = 0.0
     /// The full screen says how it goes over. The second song becomes the current one half way: the bar, the times and the lock screen
     /// change with the cover, the name and the lyrics.
     func goOver(_ x: Blend, _ way: MixCourse) {
@@ -1555,7 +1557,7 @@ final class PlayerModel {
             if loopFade == nil, !r.shown, let a = current { loopFade = LoopFade(song: a.id, over: min(1.5, max(0.4, r.turnAt - t - 0.2))) }
         } else if loopFade != nil { loopFade = nil }
         if on, !mixing { mixing = true } else if !on, mixing { mixing = false }
-        if both, blend == nil { MixSweep.shared.turn = 0; MixSweep.shared.k = MixJoin.eased(blends == nil ? 0 : riding?.join.slowShare(t) ?? 0); MixSweep.shared.tone = MixSweep.shared.k; blend = blends } else if !both, blend != nil { blend = nil }
+        if both, blend == nil { MixSweep.shared.turn = 0; MixSweep.shared.k = MixJoin.eased(blends == nil ? 0 : riding?.join.slowShare(t) ?? 0); MixSweep.shared.tone = 0; blendFrom = t; blend = blends } else if !both, blend != nil { blend = nil }
         if !on, mixTail != nil { mixTail = nil }
     }
 

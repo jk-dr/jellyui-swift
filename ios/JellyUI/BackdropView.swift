@@ -180,7 +180,8 @@ struct BackdropView: View {
     }
     private func colours(_ now: Date) -> [Float] {
         guard pair != nil, let p = clock.both else { return Lava.mix(a, b, amount(now)) }
-        let c = Lava.mix(p.a, p.b, Float(MixSweep.shared.tone))
+        // (the player's own place: `MixSweep` is set five times a second, and only views glide between)
+        let c = Lava.mix(p.a, p.b, Float(min(1, max(0, PlayerModel.shared.blendTone()))))
         clock.drawn = c
         return c
     }
@@ -188,11 +189,13 @@ struct BackdropView: View {
         if let s = sweep {
             // the second song's lamp is the one shown from here on (cut short before it was half way: the first one's)
             let done = cover == s.cover
-            a = done || MixSweep.shared.tone > 0.5 ? s.b : s.a; b = a; fadeFrom = nil
+            // (the last of the way is faded, not jumped)
+            let k = min(1, max(0, MixSweep.shared.tone)), second = done || k > 0.5
+            b = second ? s.b : s.a; a = k > 0.98 && second || k < 0.02 && !second ? b : Lava.mix(s.a, s.b, Float(k)); fadeLen = 0.35; fadeFrom = a == b ? nil : Date()
             if done { shownCover = s.cover } else if shownCover == s.cover { shownCover = nil }
-            let second = done || MixSweep.shared.tone > 0.5
-            tint.land(second ? tint.pair?.b ?? .init(EdgeTint.look(s.cover)) : tint.pair?.a ?? .init(EdgeTint.look(s.first)), over: nil)
+            tint.land(second ? tint.pair?.b ?? .init(EdgeTint.look(s.cover)) : tint.pair?.a ?? .init(EdgeTint.look(s.first)), over: fadeFrom == nil ? nil : 0.35)
             sweep = nil
+            if fadeFrom != nil { Task { await settle() } }
             return
         }
         let e = MixSweep.shared.tone > 0.5 ? tint.pair?.b : tint.pair?.a

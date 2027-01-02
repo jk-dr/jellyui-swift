@@ -80,9 +80,9 @@ class EdgeTint(cover: String?) {
     fun show(cover: String?, over: Double) { a = now; pair = null; b = look(cover); len = over; from = if (a == b) null else System.nanoTime() }
     fun rest() { if (pair == null) { a = b; from = null } }
     /** the join is over, or cut short: `over`: the time to the colours of the song nearer by (null: at once) */
-    fun land(over: Double?) {
+    fun land(over: Double?, second: Boolean = MixSweep.tone > 0.5f) {
         val p = pair ?: return; val c = now
-        pair = null; b = if (MixSweep.tone > 0.5f) p.second else p.first
+        pair = null; b = if (second) p.second else p.first
         if (over != null && c != b) { a = c; len = over; from = System.nanoTime() } else { a = b; from = null }
     }
     companion object { fun look(cover: String?) = cover?.let { CoverInk.cached(it) ?: CoverLook.monarth } ?: CoverLook.monarth }
@@ -111,10 +111,14 @@ private class Lamp(cover: String?, val tint: EdgeTint) {
         sweep?.let { s ->
             // the second song's lamp is the one shown from here on (cut short before it was half way: the first one's)
             val done = cover == s.cover
-            a = if (done || MixSweep.tone > 0.5f) s.b else s.a; b = a; fadeFrom = null
+            // (the last of the way is faded, not jumped)
+            val k = MixSweep.tone.coerceIn(0f, 1f); val second = done || k > 0.5f; val now = System.nanoTime()
+            b = if (second) s.b else s.a; val there = if (second) k > 0.98f else k < 0.02f
+            a = if (there) b else Lava.mix(s.a, s.b, k); fadeLen = 0.35; fadeFrom = if (there) null else now
             if (done) shown = cover else if (shown == s.cover) shown = null
-            tint.land(null)
+            tint.land(if (there) null else 0.35, second)
             sweep = null
+            if (!there) { delay(450); if (fadeFrom == now) { a = b; fadeFrom = null; tint.rest() } }
             return
         }
         val c = drawn; both = null; drawn = null
