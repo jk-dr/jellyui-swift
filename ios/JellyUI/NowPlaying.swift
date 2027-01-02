@@ -892,9 +892,9 @@ struct NowPlaying: View {
     private func loadSong(_ it: Item?) async {
         // lines loaded ahead (the next song's always are) go up at once; otherwise the last song's go and the new ones load
         // (a new song's remembered "none" isn't trusted: its lyrics may be on their way)
-        if let it, let m = LyricsMemo.map[it.id], !m.isEmpty || !pm.isNewToServer(it.id) { lines = m; loading = false; lyricsFor = it.id; return }
-        // a song the server says has no lyrics: straight to its cover, nothing asked
-        if let it, LyricsKnown.none(it), LyricsStore.savedLines(it) == nil { lines = []; loading = false; lyricsOffline = false; lyricsFor = it.id; return }
+        if let it, let m = LyricsMemo.map[it.id], !m.isEmpty || !pm.isNewToServer(it.id) { lines = m; loading = false; lyricsFor = it.id; if m.isEmpty { pm.recheckNoLyrics(it) }; return }
+        // a song the server says has no lyrics: straight to its cover (and asked whether it has got some since)
+        if let it, LyricsKnown.none(it), LyricsStore.savedLines(it) == nil { lines = []; loading = false; lyricsOffline = false; lyricsFor = it.id; pm.recheckNoLyrics(it); return }
         lines = []; loading = true; lyricsFor = it?.id
         guard let it else { loading = false; return }
         // an answer for a song that is no longer the current one must not overwrite the new song's lyrics

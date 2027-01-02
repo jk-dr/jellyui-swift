@@ -28,6 +28,8 @@ struct MixPlan: Decodable {
     var effect: String?, effectLabel: String?
     /// from this second of the clip on the first song's voice is taken out
     var solo: Double?
+    /// and from this one on he isn't heard any more, where that is well before (`solo` alone: until then)
+    var quietA: Double?
     /// the songs hand over their instruments one after another
     var stems: Bool?
     struct Low: Decodable { var clipBytes: Int64? }
@@ -179,6 +181,7 @@ struct MixJoin {
         // (older plans don't say when, but in these two it is where the second song comes in)
         stems = p.stems ?? Self.handing.contains(p.effect ?? "")
         solo = p.solo ?? (stems || ["early", "voiceswap"].contains(p.effect ?? "") ? p.switchAt : nil)
+        quietA = p.quietA.flatMap { $0 >= 0 ? $0 : nil }
         map = (p.map ?? []).filter { $0.second && $0.clip < joinB }.sorted { $0.clip < $1.clip } + [.init(clip: joinB, second: true, at: inB)]
         mapA = (p.mapA ?? []).filter { $0.count == 2 && $0[0] >= 0 }.map { (clip: $0[0], at: $0[1]) }.sorted { $0.clip < $1.clip }
         small = p.low != nil; high = p.high != nil
@@ -198,7 +201,7 @@ struct MixJoin {
 
     /// the same join for copies of the songs that run `a` and `b` seconds later than the server's
     init(_ j: MixJoin, a: Double, b: Double) {
-        key = j.key; clip = j.clip; clipLen = j.clipLen; joinB = j.joinB; switchAt = j.switchAt; sizeA = j.sizeA; sizeB = j.sizeB; effect = j.effect; effectLabel = j.effectLabel; solo = j.solo; stems = j.stems
+        key = j.key; clip = j.clip; clipLen = j.clipLen; joinB = j.joinB; switchAt = j.switchAt; sizeA = j.sizeA; sizeB = j.sizeB; effect = j.effect; effectLabel = j.effectLabel; solo = j.solo; quietA = j.quietA; stems = j.stems
         outA = j.outA + a; inB = j.inB + b; laterA = j.laterA + a; laterB = j.laterB + b
         map = j.map.map { .init(clip: $0.clip, second: true, at: $0.at + b) }
         mapA = j.mapA.map { (clip: $0.clip, at: $0.at + a) }; small = j.small; high = j.high
@@ -244,6 +247,14 @@ struct MixJoin {
     }
     /// The first song's place as the bar and the clock show it: it goes on while the song is chopped up
     func steady(first t: Double) -> Double { chop.map { t > $0 ? first($0) + t - $0 : first(t) } ?? first(t) }
+    /// the clip second from which the first song's voice is silent for good
+    private let quietA: Double?
+    /// The first song's place from which its voice is heard no more: its lines stay as they are then. Its music goes on, and with it the
+    /// clock, so its words ran on unsung, for up to 14 seconds. (Nil: not said.)
+    var hush: Double? {
+        guard let q = [quietA, solo].compactMap({ $0 }).min() else { return nil }
+        return mapA.filter { $0.clip <= q }.map(\.at).reduce(first(q), max)
+    }
     /// where each song's words are at `t`: the first stops or is gone after its last point. The second runs up to the place it really
     /// starts from, so its words are ready there
     func words(first t: Double) -> Double { first(mapA.count > 1 ? min(t, max(mapA[mapA.count - 1].clip, 0)) : t) }
