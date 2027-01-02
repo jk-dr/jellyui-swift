@@ -1011,13 +1011,17 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier, /**
     val taking = id != null && PlayerModel.taking == id
     val take = animateFloatAsState(if (taking) 1f else 0f, tween(400), label = "take")
     val more = (if (PlayerModel.mixing) 1 else 0) + (if (Together.sharing) 1 else 0) + (if (taking) 1 else 0)
-    // what the sound is and whose lyrics these are: in words as the song starts, then the two run into one another and are an information
-    // sign. A tap parts them again for a moment (the others make room)
+    // (while it is heard, "Mixing" says so)
+    val ready = id != null && PlayerModel.mixMark?.id == id && !PlayerModel.mixing
+    // what the sound is, whose lyrics these are and that the next mix is ready: in words as the song starts, then they collapse into an
+    // information sign. A tap parts them again for a moment (the others make room)
     var told by remember(id) { mutableStateOf(true) }; var taps by remember(id) { mutableIntStateOf(0) }
     val asked = told && taps > 0
     LaunchedEffect(byNow) { if (byNow.isNotEmpty()) told = true } // (found while the song plays)
+    LaunchedEffect(ready) { if (ready) told = true }
+    val barWide = remember { mutableFloatStateOf(360f) }; val dense = LocalDensity.current.density
     // (five seconds of it playing, not of waiting for it)
-    LaunchedEffect(id, byNow, taps, playing) { if (playing || taps > 0) { delay(5000); told = false; taps = 0 } }
+    LaunchedEffect(id, byNow, ready, taps, playing) { if (playing || taps > 0) { delay(5000); told = false; taps = 0 } }
     val takeWords = animateFloatAsState(if (asked || more > 1) 0f else 1f, tween(400), label = "takeWords")
     val restWords = animateFloatAsState(if (asked) 0f else 1f, tween(400), label = "restWords")
     val light = remember { mutableStateOf(0f) }
@@ -1028,11 +1032,11 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier, /**
         flash.value = 0f
         if (PlayerModel.mixing && playing) { val t0 = androidx.compose.runtime.withFrameNanos { it }; while (true) androidx.compose.runtime.withFrameNanos { flash.value = 0.5f * (1 - kotlin.math.cos((it - t0) / 1e9 * 2 * Math.PI).toFloat()) } }
     }
-    Column(modifier.fillMaxWidth()) {
+    Column(modifier.fillMaxWidth().onSizeChanged { barWide.floatValue = it.width / dense }) {
         // (together they are in the middle; one more fades in as the others move aside for it)
         Box(Modifier.fillMaxWidth().height(0.dp).wrapContentHeight(Alignment.Top, unbounded = true), Alignment.TopCenter) {
             Row(Modifier.offset(y = (-25).dp)) {
-                InfoTags(ink, toneNow, byNow, told && (more == 0 || asked)) { told = true; taps++ }
+                InfoTags(ink, toneNow, byNow, ready, told && (more == 0 || asked), { barWide.floatValue - 44 * ((if (PlayerModel.mixing) 1 else 0) + (if (Together.sharing) 1 else 0) + (if (PlayerModel.taking != null) 1 else 0)) }) { told = true; taps++ }
                 BarLabel(Ic.download, "Downloading", ink, { take.value }, { take.value }, { light.value }, { takeWords.value })
                 BarLabel(Ic.people, "Sharing", ink, { share.value }, words = { restWords.value })
                 BarLabel(Ic.mix, "Mixing", ink, { mix.value }, { mix.value }, { light.value }, { restWords.value })
@@ -1097,48 +1101,44 @@ fun PlayBar(duration: Double, ink: () -> Ink, modifier: Modifier = Modifier, /**
 
 /** What goes on, over the bar: it takes room as it fades in, and gives it back as it fades out. */
 @Composable
-private fun InfoTags(ink: () -> Ink, tone: SoundTone?, by: String, open: Boolean, tap: () -> Unit) {
+private fun InfoTags(ink: () -> Ink, tone: SoundTone?, by: String, ready: Boolean, open: Boolean, room: () -> Float, tap: () -> Unit) {
     // (the last words stay while their capsule goes)
     val sound = remember { mutableStateOf(tone) }; val who = remember { mutableStateOf(by) }
     androidx.compose.runtime.SideEffect { if (tone != null) sound.value = tone; if (by.isNotEmpty()) who.value = by }
-    val wide = remember { mutableStateOf(0f to 0f) }
+    val wide = remember { androidx.compose.runtime.mutableStateListOf(0f, 0f, 0f) }
     // (the iPhone's springs: 0.65 s with a bounce of 0.28, 0.5 s with one of 0.15)
     val p = animateFloatAsState(if (open) 1f else 0f, spring(0.72f, 93.4f, 0.001f), label = "open")
     // around the words: the sides, the icon and the gap after it
-    val a = animateFloatAsState(if (tone != null && wide.value.first > 0) wide.value.first + 47.4f else 0f, spring(0.85f, 158f), label = "sound")
-    val b = animateFloatAsState(if (by.isNotEmpty() && wide.value.second > 0) wide.value.second + 47.4f else 0f, spring(0.85f, 158f), label = "who")
-    val drops = remember { derivedStateOf { TagDrops(p.value, max(0f, a.value), max(0f, b.value)) } }
-    val said = listOfNotNull(tone?.let { "Sound quality ${it.text}" }, by.ifEmpty { null }?.let { "Lyrics from $it" }).joinToString(", ")
+    val a = animateFloatAsState(if (tone != null && wide[0] > 0) wide[0] + 47.4f else 0f, spring(0.85f, 158f), label = "sound")
+    val b = animateFloatAsState(if (by.isNotEmpty() && wide[1] > 0) wide[1] + 47.4f else 0f, spring(0.85f, 158f), label = "who")
+    val c = animateFloatAsState(if (ready && wide[2] > 0) wide[2] + 47.4f else 0f, spring(0.85f, 158f), label = "ready")
+    val drops = remember { derivedStateOf { TagDrops(p.value, a.value, b.value, c.value, room()) } }
+    val said = listOfNotNull(tone?.let { "Sound quality ${it.text}" }, by.ifEmpty { null }?.let { "Lyrics from $it" }, if (ready) "Mix Ready" else null).joinToString(", ")
     val press = androidx.compose.runtime.rememberUpdatedState(tap); val dense = LocalDensity.current.density
     Box(Modifier.clearAndSetSemantics { if (said.isNotEmpty()) contentDescription = said }
         .pointerInput(Unit) { detectTapGestures { press.value() } }
         .layout { m, _ ->
-            val g = drops.value; val side = (3 * min(1f, g.left.there + g.right.there)).dp.roundToPx()
-            val w = g.width.dp.roundToPx(); val h = TagDrops.H.dp.roundToPx(); val c = m.measure(androidx.compose.ui.unit.Constraints.fixed(w, h))
-            layout(w + 2 * side, h) { c.place(side, 0) }
+            val g = drops.value; val side = (3 * min(1f, g.drops.map { it.there }.sum())).dp.roundToPx()
+            val w = g.width.dp.roundToPx(); val h = TagDrops.H.dp.roundToPx(); val inner = m.measure(androidx.compose.ui.unit.Constraints.fixed(w, h)); val fits = (w * g.fit).toInt()
+            layout(fits + 2 * side, h) { inner.placeWithLayer(side + (fits - w) / 2, 0) { scaleX = g.fit; scaleY = g.fit } }
         }
         .drawBehind { val g = drops.value; if (g.width > 0) drawPath(g.path(size.width / 2, size.height / 2, density), ink().color(0.16)) }) {
         @Composable
-        fun tag(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String, content: TagDrops.() -> TagDrops.Content, measured: (Float) -> Unit) {
+        fun tag(n: Int, icon: androidx.compose.ui.graphics.vector.ImageVector, text: String) {
             // (only its part between `from` and `to` shows)
-            Box(Modifier.clipToBounds().layout { m, _ ->
-                val c = drops.value.content(); val t = m.measure(androidx.compose.ui.unit.Constraints())
+            Box(Modifier.offset { drops.value.let { androidx.compose.ui.unit.IntOffset((it.width / 2 + it.inside[n].from).dp.roundToPx(), 0) } }.clipToBounds().layout { m, _ ->
+                val c = drops.value.inside[n]; val t = m.measure(androidx.compose.ui.unit.Constraints())
                 layout(max(0f, c.to - c.from).dp.roundToPx(), TagDrops.H.dp.roundToPx()) { t.place((c.start - c.from).dp.roundToPx(), (TagDrops.H.dp.roundToPx() - t.height) / 2) }
-            }.graphicsLayer { alpha = drops.value.content().seen }) {
+            }.graphicsLayer { alpha = drops.value.inside[n].seen }) {
                 Sym(icon, 16, ink().color(), Modifier.align(Alignment.CenterStart).offset(x = 11.dp))
-                Txt(text, q(13, ink().color()).copy(letterSpacing = 1.6.sp), Modifier.align(Alignment.CenterStart).padding(start = 37.dp).onSizeChanged { measured(it.width / dense) }, 1)
+                Txt(text, q(13, ink().color()).copy(letterSpacing = 1.6.sp), Modifier.align(Alignment.CenterStart).padding(start = 37.dp).onSizeChanged { wide[n] = it.width / dense }, 1)
             }
         }
         Box(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
             drawContent()
             if (size.width > 0) drawRect(Brush.horizontalGradient(*drops.value.mask.map { it.first to Color.Black.copy(alpha = it.second) }.toTypedArray()), blendMode = BlendMode.DstIn)
         }) {
-            Box(Modifier.offset { drops.value.let { androidx.compose.ui.unit.IntOffset((it.width / 2 + it.inLeft.from).dp.roundToPx(), 0) } }) {
-                tag(if (sound.value?.lossless == true) Ic.wave else Ic.waveLow, sound.value?.text.orEmpty(), { inLeft }) { wide.value = it to wide.value.second }
-            }
-            Box(Modifier.offset { drops.value.let { androidx.compose.ui.unit.IntOffset((it.width / 2 + it.inRight.from).dp.roundToPx(), 0) } }) {
-                tag(Ic.lyrics, who.value, { inRight }) { wide.value = wide.value.first to it }
-            }
+            tag(0, if (sound.value?.lossless == true) Ic.wave else Ic.waveLow, sound.value?.text.orEmpty()); tag(1, Ic.lyrics, who.value); tag(2, Ic.mix, "Mix Ready")
         }
         Sym(Ic.info, 19, ink().color(), Modifier.align(Alignment.Center).wrapContentSize(unbounded = true).graphicsLayer { val o = drops.value.one; alpha = o; scaleX = 0.3f + 0.7f * o; scaleY = scaleX })
     }
