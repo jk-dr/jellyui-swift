@@ -263,6 +263,14 @@ struct DiscoverLine: View {
     }
 }
 
+/// On a Discover song's cover while the server downloads it.
+struct FetchMark: View {
+    var body: some View {
+        Sym("arrow.down.to.line", 10).foregroundStyle(.white).frame(width: 22, height: 22).background(Color.black.opacity(0.6), in: Circle())
+            .padding(5).accessibilityLabel("Downloading")
+    }
+}
+
 /// One song in a Discover list: its cover, name and artist, and a menu (Preview, Play, Not interested).
 struct DiscoverListRow: View {
     let song: Plugin.DiscoverMusic.Song
@@ -283,6 +291,7 @@ struct DiscoverListRow: View {
                         if previewing { Color.black.opacity(0.45); Sym("speaker.wave.2.fill", 16).foregroundStyle(.white) }
                     }
                     .frame(width: 56, height: 56)
+                    .overlay(alignment: .bottomTrailing) { if song.fetching { FetchMark().scaleEffect(0.9, anchor: .bottomTrailing) } }
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 5) {
@@ -443,6 +452,8 @@ struct DiscoverSongRow: View {
             } else if !ready {
                 // still being found: a spinner on the row (it is not dimmed)
                 ProgressView().controlSize(.small).tint(Color.pink)
+            } else if song.fetching {
+                Sym("arrow.down.to.line", 13).foregroundStyle(Color.dimText).accessibilityLabel("Downloading")
             } else if previewing, number != nil {
                 Sym("speaker.wave.2.fill", 13).foregroundStyle(Color.pink)
             }

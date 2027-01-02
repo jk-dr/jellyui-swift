@@ -439,6 +439,7 @@ enum Plugin {
             var playsText: String?
             var playable: Bool { status == "ok" && id != nil }
             var instant: Bool { ready == "instant" || inLibrary == true }
+            var fetching: Bool { ready == "fetching" && playable && inLibrary != true }
             var art: URL? { (artwork ?? catalogArtwork).flatMap { URL(string: $0) } }
             /// the song as the player knows it (its art comes from the server once it has an id)
             var item: Item? {

@@ -1745,6 +1745,8 @@ final class PlayerModel {
     @ObservationIgnored private var onlineNow: String?
     /// the same, when it plays from the copy that was fetched ahead
     @ObservationIgnored private var heardNow: String?
+    /// the playing song, while the server downloads it into the library: said over the bar
+    private(set) var taking: String?
 
     /// While an online song plays: asks every 2 s whether it is saved (4 min at most). Once it is, its details are fetched again
     /// and a seek the downloading file could not reach is done on the library copy.
@@ -1756,6 +1758,7 @@ final class PlayerModel {
         onlineNow = isOnline(it) && SongCache.shared.cached(it.id) == nil ? it.id : nil
         let id = it.id
         heardNow = nil
+        taking = isOnline(it) ? id : nil
         guard onlineNow != nil else {
             // it plays from the copy the server fetched ahead: filed now that it is heard, not before
             guard isOnline(it) else { return }
@@ -1764,12 +1767,16 @@ final class PlayerModel {
             watchTask = Task { @MainActor [weak self] in
                 while let self, !self.isPlaying { try? await Task.sleep(for: .seconds(1)); if Task.isCancelled { return } }
                 DebugLog.log("player", "an outside song is heard: filed now")
-                if await Self.untilSaved(id), !Task.isCancelled { self?.onSaved(id) }
+                let ok = await Self.untilSaved(id); if Task.isCancelled { return }
+                if ok { self?.onSaved(id) } else if self?.taking == id { self?.taking = nil }
             }
             return
         }
         LyricsKnown.filing(id)
-        watchTask = Task { @MainActor [weak self] in if await Self.untilSaved(id), !Task.isCancelled { self?.onSaved(id) } }
+        watchTask = Task { @MainActor [weak self] in
+            let ok = await Self.untilSaved(id); if Task.isCancelled { return }
+            if ok { self?.onSaved(id) } else if self?.taking == id { self?.taking = nil }
+        }
     }
 
     /// Asks the server for the song until it is filed. False: it isn't an online song, or it can't be had.
@@ -1855,6 +1862,7 @@ final class PlayerModel {
 
     private func onSaved(_ id: String) {
         savedOnline.insert(id)
+        if taking == id { taking = nil }
         SongCache.shared.nowFiled(id)
         LyricsKnown.filing(id)
         NotificationCenter.default.post(name: .lyricsChanged, object: id) // the lyrics screen asks again at once
