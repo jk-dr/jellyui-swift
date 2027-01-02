@@ -22,6 +22,8 @@ sealed interface QueueSource {
     @Serializable data class DownloadsFrom(val at: Int) : QueueSource
     /** from this song or artist; how many it has given */
     @Serializable data class Radio(val seed: String, val served: Int) : QueueSource
+    /** an artist's top songs, from this place on */
+    @Serializable data class Artist(val place: TopPlace) : QueueSource
 }
 
 /** Gives a queue its next songs as it runs low. A Music row carries its own list on (You'll Enjoy down the server's ranking,
@@ -47,6 +49,19 @@ class QueueMore(var source: QueueSource) {
                 val got = Plugin.radio(s.seed, s.served, PlayerModel.queue.map { it.id })
                 source = s.copy(served = s.served + got.size)
                 return got
+            }
+            is QueueSource.Artist -> {
+                // down the list, and then it is over (as an album is): no random songs after an artist's own
+                if (!Net.online) return emptyList()
+                var place = s.place
+                val have = PlayerModel.queue.mapTo(HashSet()) { it.id }
+                while (place.more) {
+                    val got = attempt { place.ask() } ?: return emptyList()
+                    place = place.after(got); source = QueueSource.Artist(place)
+                    val new = got.items.filter { it.id !in have }
+                    if (new.isNotEmpty()) return new
+                }
+                return emptyList()
             }
             is QueueSource.Enjoy, is QueueSource.EnjoyLeft -> {
                 if (!Net.online) return Local.enjoyed(Int.MAX_VALUE)

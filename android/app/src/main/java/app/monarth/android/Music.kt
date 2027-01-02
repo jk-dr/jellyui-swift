@@ -420,13 +420,13 @@ fun MixTile(name: String, count: Int?, covers: List<String>, size: Dp = 150.dp) 
 
 /** One song of a Quick Play column: a cover, title over artist, and a menu button at its right. */
 @Composable
-private fun QuickRow(it: Item, width: Dp, onPlay: () -> Unit) {
+private fun QuickRow(it: Item, width: Dp, line: String = it.artistLine, onPlay: () -> Unit) {
     var menu by remember(it.id) { mutableStateOf(false) }
     Row(Modifier.width(width), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).tap(long = { menu = true }, action = onPlay).padding(vertical = 6.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
             val u = Pic.poster(it, 200)
             Box(Modifier.size(56.dp).savedEdge(it.id, 8.dp).clip(RoundedCornerShape(8.dp)).background(SurfaceHi), Alignment.Center) { if (u != null) Pic_(u, Modifier.fillMaxSize(), 0.dp) else Icon("music", 26, hex(0x2C2C30)) }
-            Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) { Txt(remember(it.title) { songName(it.title).t }, q(16, hex(0xD4D4D4)), lines = 1); Txt(it.artistLine, q(14, DimText), lines = 1) }
+            Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) { Txt(remember(it.title) { songName(it.title).t }, q(16, hex(0xD4D4D4)), lines = 1); Txt(line, q(14, DimText), lines = 1) }
         }
         MoreButton(it, 40.dp, hex(0xBDBDC2), menu) { m -> menu = m }
     }
@@ -435,13 +435,20 @@ private fun QuickRow(it: Item, width: Dp, onPlay: () -> Unit) {
 /** how tall a sideways row of song columns is, for its number of songs */
 fun songColumnsHeight(songs: Int): Dp = minOf(songs, 5).let { 68.dp * it + 8.dp * (it - 1).coerceAtLeast(0) }
 
-/** Songs in columns of five, side by side and paged by swiping. A refresh of the page brings the row back to its first column. */
+/** Songs in columns of five, side by side and paged by swiping. A refresh of the page brings the row back to its first column.
+ *  `line`: what is under a song's title, when it isn't its artists. `loadMore` asks for the songs after these, when there are any:
+ *  placeholders at the end call it as they come into view. */
 @Composable
-fun RowColumns(songs: List<Item>, onPlay: (Int) -> Unit) {
+fun RowColumns(songs: List<Item>, line: (Item) -> String = { it.artistLine }, loadMore: (() -> Unit)? = null, onPlay: (Int) -> Unit) {
     val w = songColumn()
     val cols = remember(songs) { songs.withIndex().chunked(5) }
-    HRow(songColumnsHeight(songs.size), 12.dp, 28.dp, snap = true) {
-        itemsIndexed(cols, { i, _ -> i }) { _, col -> Column(Modifier.width(w), Arrangement.spacedBy(8.dp)) { for ((i, s) in col) QuickRow(s, w) { onPlay(i) } } }
+    HRow(songColumnsHeight(if (loadMore != null) 5 else songs.size), 12.dp, 28.dp, snap = true) {
+        itemsIndexed(cols, { i, _ -> i }) { n, col -> Column(Modifier.width(w), Arrangement.spacedBy(8.dp)) {
+            for ((i, s) in col) QuickRow(s, w, line(s)) { onPlay(i) }
+            // the last column part-filled while more are coming: its empty places are placeholders too
+            if (loadMore != null && n == cols.lastIndex && col.size < 5) { repeat(5 - col.size) { WaitingRow() }; LaunchedEffect(songs.size) { loadMore() } }
+        } }
+        if (loadMore != null) item("next") { Column(Modifier.width(w), Arrangement.spacedBy(8.dp)) { repeat(5) { WaitingRow() } }; LaunchedEffect(songs.size) { loadMore() } }
     }
 }
 
@@ -629,6 +636,13 @@ private class ListModel(val id: String, val kind: ListKind) {
     var lookingMore by mutableStateOf(false)
     var error by mutableStateOf(false)
     var fav by mutableStateOf<Boolean?>(null)
+    /** an artist's most played songs; `songs` are then the library's, which stand in for them */
+    val top = if (kind == ListKind.artist) TopSongs(id) else null
+    /** the songs shown: an artist's are the top ones once they are known, and the library's while the server can't say */
+    val shown: List<Item> get() = top?.songs?.takeIf { it.isNotEmpty() } ?: songs
+    /** for adding all of them somewhere: the ones on the page, and the rest of the library's */
+    val all: List<Item> get() { val l = shown; if (top == null) return l; val have = l.mapTo(HashSet()) { it.id }; return l + songs.filter { it.id !in have } }
+    fun play(i: Int) = PlayerModel.play(shown, i, if (top == null || top.songs.isEmpty()) null else top.rest)
     /** the online songs found for this page: kept when the library's are asked again */
     private var extra: List<Item> = emptyList()
 
@@ -653,7 +667,12 @@ private class ListModel(val id: String, val kind: ListKind) {
             }
             ready = true
         }
-        load(); lookForMore()
+        coroutineScope {
+            val ranked = async { top?.open() }
+            load(); ranked.await()
+        }
+        // an artist's songs that are only online are among the top songs already
+        if (top == null || top.failed) lookForMore()
     }
 
     suspend fun load() {
@@ -709,8 +728,8 @@ private class ListModel(val id: String, val kind: ListKind) {
     }
 
     fun toggleFav(h: Item, cur: Boolean) { fav = !cur; App.main { if (!Api.setFavourite(h.id, !cur) && fav == !cur) fav = cur } }
-    fun drop(song: String) { extra = extra.filter { it.id != song }; songs = songs.filter { it.id != song } }
-    fun change(e: Item) { extra = extra.replacing(e); songs = songs.replacing(e); albums = albums.replacing(e) }
+    fun drop(song: String) { extra = extra.filter { it.id != song }; songs = songs.filter { it.id != song }; top?.drop(song) }
+    fun change(e: Item) { extra = extra.replacing(e); songs = songs.replacing(e); albums = albums.replacing(e); top?.change(e) }
 }
 
 @Composable
@@ -728,6 +747,7 @@ fun ListScreen(id: String, kind: ListKind) {
     val art = RoundedCornerShape(if (kind == ListKind.artist) artW / 2 else 12.dp)
     val favPage = id == "favourites" || head != null && isFavouritesList(head)
     val songs = m.songs
+    val shown = m.shown
     val keys = remember(songs) { rowKeys(songs) }
     // a playlist this account may change
     val real = kind == ListKind.playlist && !m.mix && !favPage && head != null
@@ -750,10 +770,10 @@ fun ListScreen(id: String, kind: ListKind) {
             }
             ListTitle(head.title)
             Row(Modifier.padding(top = 12.dp), Arrangement.spacedBy(10.dp)) {
-                PlayWide(songs.isNotEmpty(), Modifier.weight(1f)) { PlayerModel.play(songs, 0) }
+                PlayWide(shown.isNotEmpty(), Modifier.weight(1f)) { m.play(0) }
                 if (kind == ListKind.artist) {
-                    RoundBtn("Add all to queue", songs.isNotEmpty(), { PlayerModel.addToQueue(songs) }) { Icon("queueAdd", 20, Pink) }
-                    AddToPlaylist(songs)
+                    RoundBtn("Add all to queue", shown.isNotEmpty(), { PlayerModel.addToQueue(m.all) }) { Icon("queueAdd", 20, Pink) }
+                    AddToPlaylist(m.all)
                     RoundBtn("Start radio", true, { App.main { Plugin.startRadio(id) } }) { Sym(Ic.refresh, 22, Pink) }
                 } else {
                     val fav = m.fav ?: head.isFavourite
@@ -786,13 +806,27 @@ fun ListScreen(id: String, kind: ListKind) {
                 }
             }
         } else item("head") { if (!two) top() }
-        if (kind == ListKind.artist && m.albums.isNotEmpty()) {
-            item("albums-head") { HomeHeader("Albums", 30.dp) }
-            item("albums") { Box(Modifier.padding(top = 19.dp)) { HRow(musicTileHeight(), pad = 28.dp) { items(m.albums, { it.id }) { MusicTile(it) } } } }
-            item("songs-head") { HomeHeader("Songs", 30.dp) }
+        if (m.top != null && head != null) {
+            val t = m.top; val waits = !t.known && !t.failed; val busy = m.loading || m.lookingMore
+            if (waits || shown.isNotEmpty() || busy) {
+                item("top-head") { Box {
+                    HomeHeader("Top Songs", 30.dp)
+                    if (t.songs.isNotEmpty()) Txt(t.count, q(14, DimText), Modifier.align(Alignment.BottomEnd).padding(end = 28.dp, bottom = 1.dp), 1)
+                } }
+                item("top") { Box(Modifier.padding(top = 14.dp)) {
+                    if (shown.isEmpty()) SongColumnSkeleton(Modifier.padding(top = 6.dp))
+                    else if (waits) SongColumnSkeleton(Modifier.padding(top = 6.dp))
+                    else RowColumns(shown, { TopSongs.line(it, head) }, if (t.more) t::loadMore else null) { i -> shown.getOrNull(i)?.let { Scores.markDirect(it.id); m.play(i) } }
+                } }
+            } else if (m.albums.isEmpty()) item("none") { Note("Nothing here yet") }
+            if (m.albums.isNotEmpty()) {
+                item("albums-head") { HomeHeader("Albums", 30.dp) }
+                item("albums") { Box(Modifier.padding(top = 19.dp)) { HRow(musicTileHeight(), pad = 28.dp) { items(m.albums, { it.id }) { MusicTile(it) } } } }
+            }
         }
         item("gap") { Gap(16.dp) }
-        if (songs.isEmpty()) { if (head != null) item("none") {
+        if (kind == ListKind.artist) {} // its songs are the row above
+        else if (songs.isEmpty()) { if (head != null) item("none") {
             if (m.loading || m.error) LoadGate(m.error, { m.load() }) { SongColumnSkeleton(Modifier.padding(top = 8.dp)) } else Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Note("Nothing here yet")
                 if (editable != null) Row(Modifier.padding(top = 16.dp).named("Add songs").tap { PlaylistEditor.target = PlaylistTarget(editable, adding = true) }.height(40.dp).background(SurfaceHi, CircleShape).padding(horizontal = 18.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) { Sym(Ic.plus, 14, Pink); Txt("Add songs", q(15, Pink)) }
@@ -801,7 +835,7 @@ fun ListScreen(id: String, kind: ListKind) {
             SongRow(s, i, Modifier.animateItem(), showIndex = false, rowBg = if (favPage) hex(0x2A1218) else null, takeOff = editable?.let { p -> { Playlists.drop(s, p) { m.songs = m.songs.filter { it !== s } } } }) { PlayerModel.play(songs, it) }
         }
         // two placeholder rows under the library's songs while the rest are looked for online
-        if (m.lookingMore && songs.isNotEmpty()) item("looking") {
+        if (m.lookingMore && songs.isNotEmpty() && kind != ListKind.artist) item("looking") {
             Column(Modifier.animateItem()) { for (i in 0..1) Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
                 Skeleton(Modifier.size(48.dp), 6.dp)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { Skeleton(Modifier.size(if (i == 0) 160.dp else 120.dp, 14.dp), 5.dp); Skeleton(Modifier.size(if (i == 0) 100.dp else 80.dp, 11.dp), 5.dp) }

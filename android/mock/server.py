@@ -71,6 +71,7 @@ SWITCHES = {
     "longnames": None,     # true: every song's name and artist is too long for its place
     "worded": [],          # these get them (back), and nobody is told
     "wordless": [],        # these songs (by number) lose their lyrics, until a reset
+    "topSec": 1,           # an artist's most played songs take this long, the first time they are asked for
     "building": False,     # Discover music says it is still being put together
     "seed": None,          # a number makes "random" lists the same each time
 }
@@ -101,6 +102,7 @@ class State:
         self.shut = {}  # playlists only their owner sees
         self.looks = {}  # the playlists with a cover made of their songs, and which gradient
         self.pictures = OrderedDict()
+        self.topped = set()  # artists whose most played songs were asked for
         self.mixes = set()  # pairs of songs asked about once already
         self.held = {}      # songs the library lacks, fetched to be joined: id -> when they are there
         self.pictureBytes = 0
@@ -2219,6 +2221,43 @@ def _(h):
     h.ok({"ids": S.mine})
 
 
+def plays_text(n):
+    for size, word in ((10 ** 9, "B"), (10 ** 6, "M"), (10 ** 3, "K")):
+        if n >= size:
+            x = n / size
+            return ("%.1f" % x if x < 10 else "%d" % x).replace(".0", "") + word + " plays"
+    return "1 play" if n == 1 else "%d plays" % n
+
+
+@on("/YtSearch/Artist/{}/TopSongs")
+def _(h, i):
+    """67 songs: the artist's own, then others with the artist among theirs. The second piece comes one song short, and the third starts
+    with a song that was there before. Later pieces only come with the turn the first one gave."""
+    a = item(i)
+    at, n = int(h.q.get("offset") or 0), int(h.q.get("limit") or 30)
+    if at and h.q.get("turn") != "t-" + norm(i)[-4:]:
+        raise Bad(400, "turn")
+    if norm(i) not in S.topped:
+        time.sleep(S.sw["topSec"])
+        S.topped.add(norm(i))
+    me = {"Name": a["Name"], "Id": a["Id"]}
+    own = [x for x in lib_songs() if any(y["Id"] == a["Id"] for y in x.get("ArtistItems") or [])]
+    have = {x["Id"] for x in own}
+    l = [(x, None) for x in own] + [(x, x["ArtistItems"]) for x in lib_songs() if x["Id"] not in have]
+    l, out = l[:67], []
+    for k, (x, others) in enumerate(l):
+        if k == 35:
+            continue
+        o = show(l[0][0] if k == 60 else x, "RunTimeTicks,CanDelete,AlbumArtist")
+        if others:
+            o["ArtistItems"] = [me] + others
+            o["Artists"] = [y["Name"] for y in o["ArtistItems"]]
+        p = int(1.4e9 / (k + 1) ** 1.7)
+        o.update(GlobalPlays=p, ServerPlays=k % 4, PlaysText=plays_text(p))
+        out.append((k, o))
+    h.ok({"Items": [o for k, o in out if at <= k < at + n], "Offset": at, "Total": len(l), "More": at + n < len(l), "Complete": at + n >= len(l), "Turn": "t-" + norm(i)[-4:]})
+
+
 @on("/YtSearch/Ensure/{}", "POST")
 def _(h, i):
     i = norm(i)
@@ -2581,6 +2620,9 @@ def dress(h, o):
         out["picture" if "topSongs" in o else "artwork"] = "%s/Monarth/Art/%s.png?maxWidth=500" % (h.base(), o["_art"])
     if o.get("seconds"):
         out["preview"] = "%s/Monarth/Preview/%s.mp3" % (h.base(), o["key"][3:])
+        n = int(hashlib.md5(o["key"].encode()).hexdigest()[:8], 16)
+        out["plays"] = None if n % 5 == 0 else n
+        out["playsText"] = None if n % 5 == 0 else plays_text(n)
     return out
 
 

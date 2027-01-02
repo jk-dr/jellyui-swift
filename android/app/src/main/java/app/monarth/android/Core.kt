@@ -101,6 +101,8 @@ data class Item(
     val artistItems: List<ArtistRef>? = null,
     /** a library song: whether there are lyrics to show now (see LyricsKnown). Not there on online songs. */
     val hasLyrics: Boolean? = null,
+    /** how often the world has played a song, ready to show ("259M plays"); only on an artist's top songs */
+    val playsText: String? = null,
 ) {
     val seconds: Double get() = (runTimeTicks ?: 0L) / 10_000_000.0
     val title: String get() = name ?: ""

@@ -252,8 +252,17 @@ private fun DiscoverTile(song: DSong, preview: DiscoverPreview, modifier: Modifi
             if (!ready) Box(Modifier.align(Alignment.TopEnd).padding(8.dp)) { Spinner(Color.White, 16.dp) }
             DiscoverMenu(menu, { menu = false }, song.reason, song, preview, play, dismiss)
         }
-        TileWords(song.title ?: "", song.artist ?: "", before = if (song.explicit == true) ({ Explicit() }) else null)
+        TileWords(song.title ?: "", "", before = if (song.explicit == true) ({ Explicit() }) else null)
+        DiscoverLine(song, 11, hex(0x9A9AA0), Modifier.padding(horizontal = 2.dp).padding(top = 2.dp))
     }
+}
+
+/** Under a Discover song's title: its artist, and how often it is played. A long artist is cut, never the count. */
+@Composable
+private fun DiscoverLine(song: DSong, size: Int, color: Color, modifier: Modifier = Modifier) = Row(modifier) {
+    val plays = song.playsText.orEmpty()
+    Txt(song.artist ?: "", q(size, color), Modifier.weight(1f, fill = false), 1)
+    if (plays.isNotEmpty()) Txt(if (song.artist.isNullOrEmpty()) plays else " • $plays", q(size, color), lines = 1)
 }
 
 /** Songs in columns of five, paged by swiping (the look of You'll Enjoy and Quick Play on Music). A column of placeholders at the end
@@ -275,7 +284,7 @@ private fun DiscoverColumns(songs: List<DSong>, more: Boolean, preview: Discover
 }
 
 @Composable
-private fun WaitingRow() = Row(Modifier.padding(vertical = 6.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+fun WaitingRow() = Row(Modifier.padding(vertical = 6.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
     Skeleton(Modifier.size(56.dp), 8.dp)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { Skeleton(Modifier.size(150.dp, 13.dp), 4.dp); Skeleton(Modifier.size(100.dp, 11.dp), 4.dp) }
 }
@@ -291,7 +300,7 @@ private fun DiscoverListRow(song: DSong, preview: DiscoverPreview, play: () -> U
             DiscoverArt(song.art, 56.dp, 8.dp, preview.key == song.key, 26f)
             Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) { if (song.explicit == true) Explicit(); Txt(song.title ?: "", q(16, hex(0xD4D4D4)), lines = 1) }
-                Txt(song.artist ?: "", q(14, DimText), lines = 1)
+                DiscoverLine(song, 14, DimText)
             }
         }
         Box(Modifier.size(40.dp), Alignment.Center) {
@@ -333,7 +342,7 @@ private fun DiscoverSongRow(song: DSong, number: Int?, preview: DiscoverPreview,
     val ready = song.playable; val previewing = preview.key == song.key
     var menu by remember { mutableStateOf(false) }
     LaunchedEffect(song.key, song.ready) { DiscoverWarm.saw(song) }
-    val sub = listOfNotNull(if (number == null && !song.album.isNullOrEmpty()) song.album else song.artist, song.seconds?.takeIf { it > 0 }?.let { clock(it.toDouble()) }).joinToString(" · ")
+    val sub = listOfNotNull(if (number == null && !song.album.isNullOrEmpty()) song.album else song.artist, song.playsText?.takeIf { it.isNotEmpty() }, song.seconds?.takeIf { it > 0 }?.let { clock(it.toDouble()) }).joinToString(" · ")
     Box(modifier) {
         Row(Modifier.fillMaxWidth().tap(long = { if (ready || song.preview != null) menu = true }) { if (ready) play() }.height(62.dp).padding(horizontal = 28.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
             if (number != null) Txt("$number", q(14, DimText, TextAlign.Center), Modifier.width(26.dp), 1) else DiscoverArt(song.art, 48.dp, 6.dp, previewing)

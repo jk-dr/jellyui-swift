@@ -249,6 +249,20 @@ struct DiscoverColumns: View {
     }
 }
 
+/// Under a Discover song's title: its artist, and how often it is played. A long artist is cut, never the count.
+struct DiscoverLine: View {
+    let song: Plugin.DiscoverMusic.Song
+    let size: CGFloat
+    let color: Color
+    var body: some View {
+        HStack(spacing: 0) {
+            Text(song.artist ?? "").lineLimit(1)
+            if let p = song.playsText, !p.isEmpty { Text((song.artist ?? "").isEmpty ? p : " • \(p)").lineLimit(1).fixedSize() }
+        }
+        .font(.q(size)).foregroundStyle(color)
+    }
+}
+
 /// One song in a Discover list: its cover, name and artist, and a menu (Preview, Play, Not interested).
 struct DiscoverListRow: View {
     let song: Plugin.DiscoverMusic.Song
@@ -278,7 +292,7 @@ struct DiscoverListRow: View {
                             }
                             Text(song.title ?? "").font(.q(16)).foregroundStyle(Color(hex: 0xd4d4d4)).lineLimit(1)
                         }
-                        Text(song.artist ?? "").font(.q(14)).foregroundStyle(Color.dimText).lineLimit(1)
+                        DiscoverLine(song: song, size: 14, color: .dimText)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -448,6 +462,7 @@ struct DiscoverSongRow: View {
     private var sub: String {
         var parts: [String] = []
         if number == nil, let a = song.album, !a.isEmpty { parts.append(a) } else if let a = song.artist { parts.append(a) }
+        if let p = song.playsText, !p.isEmpty { parts.append(p) }
         if let s = song.seconds, s > 0 { parts.append(String(format: "%d:%02d", s / 60, s % 60)) }
         return parts.joined(separator: " · ")
     }

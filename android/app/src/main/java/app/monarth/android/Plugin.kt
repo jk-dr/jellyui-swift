@@ -81,7 +81,8 @@ object Plugin {
     data class Song(val key: String = "", val id: String? = null, val albumId: String? = null, val status: String? = null, val matched: Boolean? = null, val title: String? = null, val artist: String? = null,
                     val artists: List<String>? = null, val album: String? = null, val year: Int? = null, val seconds: Int? = null, val artwork: String? = null, val catalogArtwork: String? = null, val preview: String? = null,
                     val explicit: Boolean? = null, val kind: String? = null, val reason: String? = null, val because: Because? = null, val sound: Double? = null, val released: String? = null, val genres: List<String>? = null,
-                    val inLibrary: Boolean? = null, /** "instant", "fetching" (being downloaded ahead) or "online" (the first play waits) */ val ready: String? = null) {
+                    val inLibrary: Boolean? = null, /** "instant", "fetching" (being downloaded ahead) or "online" (the first play waits) */ val ready: String? = null,
+                    /** "259M plays"; not there until the server knows it */ val playsText: String? = null) {
         val playable: Boolean get() = status == "ok" && id != null
         val instant: Boolean get() = ready == "instant" || inLibrary == true
         val art: String? get() = artwork ?: catalogArtwork
