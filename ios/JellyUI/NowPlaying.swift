@@ -1551,8 +1551,9 @@ private struct InfoTags: View {
         // around the words: the sides, the icon and the gap after it
         func full(_ i: Int, _ there: Bool) -> Double { there && wide[i] > 0 ? Double(wide[i]) + 49 : 0 }
         return Drops(ink: ink, icons: [icon, "music.quarternote.3", "mix"], words: words, wide: wide, room: room, p: open ? 1 : 0, a: full(0, tone != nil), b: full(1, !by.isEmpty), c: full(2, ready)) { wide[$0] = $1 }
-            .animation(.spring(duration: 0.65, bounce: 0.28), value: open).animation(.spring(duration: 0.5, bounce: 0.15), value: wide)
-            .animation(.spring(duration: 0.5, bounce: 0.15), value: [tone != nil, !by.isEmpty, ready])
+            // (slow and springy: they move like jelly)
+            .animation(.spring(duration: 0.9, bounce: 0.4), value: open).animation(.spring(duration: 0.8, bounce: 0.3), value: wide)
+            .animation(.spring(duration: 0.8, bounce: 0.3), value: [tone != nil, !by.isEmpty, ready])
             .contentShape(Rectangle().inset(by: -8)).onTapGesture(perform: tap)
             .onChange(of: tone, initial: true) { _, t in if let t { words[0] = t.text; icon = t.lossless ? "wave" : "wave.low" } }
             .onChange(of: by, initial: true) { _, b in if !b.isEmpty { words[1] = b } }
@@ -1571,13 +1572,13 @@ private struct InfoTags: View {
             set { p = newValue.first; a = newValue.second.first; b = newValue.second.second.first; c = newValue.second.second.second }
         }
         var body: some View {
-            let g = TagDrops(p: p, a: a, b: b, c: c, room: room)
+            let g = TagDrops(p: p, a: a, b: b, c: c, room: room, loose: [a, b, c].enumerated().map { min(1, $1 / TagDrops.H) * max(0, 1 - $1 / (Double(wide[$0]) + 49)) }.max() ?? 0)
             ZStack {
                 g.path(in: CGRect(x: 0, y: 0, width: g.width, height: TagDrops.H)).fill(ink.color(0.16))
                 ZStack(alignment: .leading) { ForEach(0..<3, id: \.self) { tag($0, g.inside[$0], g) } }
                     .frame(width: g.width, height: TagDrops.H, alignment: .leading)
                     .mask { LinearGradient(stops: g.mask.map { .init(color: .black.opacity($0.1), location: $0.0) }, startPoint: .leading, endPoint: .trailing) }
-                Sym("info.circle", 17).foregroundStyle(ink.color()).opacity(g.one).scaleEffect(0.3 + 0.7 * g.one)
+                Sym("info.circle", 17).foregroundStyle(ink.color()).opacity(g.one).scaleEffect(x: (0.3 + 0.7 * g.one) * (1 + 0.6 * (g.across - 1)), y: (0.3 + 0.7 * g.one) * (1 + 0.6 * (g.high / TagDrops.H - 1)))
             }.frame(width: g.width, height: TagDrops.H).scaleEffect(g.fit).frame(width: g.width * g.fit, height: TagDrops.H)
         }
         private func tag(_ i: Int, _ c: TagDrops.Content, _ g: TagDrops) -> some View {
@@ -1595,8 +1596,9 @@ private struct InfoTags: View {
     }
 }
 
-/// Where the capsules of `InfoTags` are, and their outline: side by side, or on the way into the sign in their middle, as one shape as soon
-/// as they touch. (The same sums as on Android: TagDrops.kt.) From the middle; `p`, `a`, `b` and `c` as above, `room` how wide they may be.
+/// Where the capsules of `InfoTags` are, and their outline: side by side, or on the way into the sign in their middle, flowing into one
+/// another like jelly. (The same sums as on Android: TagDrops.kt.) From the middle; `p`, `a`, `b` and `c` as above, `room` how wide they may be,
+/// `loose` how far one of them is from having its size (0...1).
 struct TagDrops {
     static let H = 29.0, gap = 6.0, soft = 12.0
     struct Drop { var mid: Double, width: Double, there: Double; var from: Double { mid - width / 2 }; var to: Double { mid + width / 2 } }
@@ -1612,8 +1614,8 @@ struct TagDrops {
         }
     }
     let drops: [Drop], inside: [Content], width: Double, high: Double
-    /// two that are side by side, and how far the neck between them reaches
-    let necks: [(Int, Int, Double)]
+    /// from how far away they flow together, and how wide the sign's drop is squashed (1: round)
+    let flow: Double, across: Double
     /// how much is seen of the sign; where its middle is among the tags, and how far around it it swallows what is in them
     let one: Double, part: Double, hole: Double
     /// how much smaller all of it is, to fit
@@ -1621,17 +1623,18 @@ struct TagDrops {
 
     static func ease(_ a: Double, _ b: Double, _ x: Double) -> Double { let t = max(0, min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t) }
 
-    init(p: Double, a: Double, b: Double, c: Double = 0, room: Double = .infinity) {
-        let H = Self.H, q = max(0, p), flat = max(0, -p) // (below 0: a spring's overshoot squashes the sign's drop)
+    init(p: Double, a: Double, b: Double, c: Double = 0, room: Double = .infinity, loose: Double = 0) {
+        // (a spring's overshoot: below 0 they have run into one another and are pressed upwards, over 1 they are a little too long, and thinner)
+        let H = Self.H, over = max(0, p - 1), q = max(0, min(1, p)) + 0.35 * over, press = min(0.25, 1.6 * max(0, -p))
+        let apart = Self.ease(0, 0.3, q) * (1 - Self.ease(0.7, 1, q))
         let w = [max(0, a), max(0, b), max(0, c)], t = w.map { min(1, $0 / H) }
         let ab = t[0] * t[1], bc = t[1] * t[2], ac = t[0] * t[2] * (1 - t[1])
         let all = w[0] + w[1] + w[2] + Self.gap * (ab + bc + ac)
         let ends = [-all / 2 + w[0] / 2, -all / 2 + w[0] + Self.gap * (ab + ac / 2) + w[1] / 2, all / 2 - w[2] / 2]
-        let d = (0..<3).map { i in Drop(mid: ends[i] * q, width: (H + (max(w[i], H) - H) * q) * t[i] + flat * H * 1.1, there: t[i]) }
+        let d = (0..<3).map { i in Drop(mid: ends[i] * q, width: (H * (1 - press) + (max(w[i], H) - H) * q) * t[i], there: t[i]) }
         drops = d
-        high = H * (1 - min(0.3, flat * 0.9))
-        let reach = 12 * (1 - Self.ease(0.72, 1, q))
-        necks = [(0, 1, reach * ab), (1, 2, reach * bc), (0, 2, reach * ac)].filter { $0.2 > 0.1 }
+        high = H * (1 + press - min(0.2, 1.2 * over) - 0.06 * apart); across = 1 - press
+        flow = 28 * max(apart, min(1, loose))
         width = 2 * max(0, d.filter { $0.there > 0 }.map { max(-$0.from, $0.to) }.max() ?? 0)
         // where two of them part. Of two, the sign swallows there; of three, in the middle one
         let x = [(d[0].to + d[1].from) / 2, (d[1].to + d[2].from) / 2], x02 = (d[0].to + d[2].from) / 2
@@ -1656,25 +1659,47 @@ struct TagDrops {
         return ends.map { min(width, max(0, $0)) }.map { ($0 / width, max(0, min(1, (abs($0 - c - part) - hole) / Self.soft))) }
     }
 
+    /// half the height of the outline at `x`; 0: nothing there. Every capsule draws the others' edges towards it (a smooth smallest distance),
+    /// so that they reach for one another, and bulge where they have run together.
+    func half(_ x: Double) -> Double {
+        let r = high / 2
+        func far(_ y: Double) -> Double {
+            var s = Double.infinity
+            for d in drops where d.there > 0 {
+                // (a drop that is just coming is small and round)
+                let r = r * d.there, c = min(d.width / 2, r), u = abs(x - d.mid) - (d.width / 2 - c), v = y - (r - c)
+                let e = (max(u, 0) * max(u, 0) + max(v, 0) * max(v, 0)).squareRoot() + min(max(u, v), 0) - c
+                let h = flow > 0 && s.isFinite ? max(0, flow - abs(s - e)) / flow : 0
+                s = min(s, e) - h * h * h * flow / 6
+            }
+            return s
+        }
+        guard far(0) < 0 else { return 0 }
+        var a = 0.0, b = r + flow
+        for _ in 0..<14 { let m = (a + b) / 2; if far(m) < 0 { a = m } else { b = m } }
+        return a
+    }
+
     func path(in r: CGRect) -> Path {
-        var all = Path()
-        for d in drops where d.there > 0 {
-            let c = Path(roundedRect: CGRect(x: r.midX + d.from, y: r.midY - high / 2, width: max(0, d.width), height: high), cornerRadius: high / 2, style: .circular)
-            all = all.isEmpty ? c : all.union(c)
+        let there = drops.filter { $0.there > 0 }
+        if flow < 0.1 {
+            return Path { p in for d in there { p.addRoundedRect(in: CGRect(x: r.midX + d.from, y: r.midY - high / 2 * d.there, width: max(0, d.width), height: high * d.there), cornerSize: CGSize(width: min(high, d.width) / 2, height: min(high, d.width) / 2), style: .circular) } }
         }
-        for (i, j, neck) in necks {
-            let R = high / 2, half = (drops[j].from - drops[i].to) / 2 + R, far = R + neck
-            guard half > 0.5, half < far else { continue }
-            // a hollow on each side that touches both: round, `neck` its radius
-            let y = (far * far - half * half).squareRoot(), thin = y - neck
-            guard thin > 0.4 else { continue }
-            let m = r.midX + (drops[i].to + drops[j].from) / 2, tx = half * (1 - R / far), ty = y * R / far
-            all = all.union(Path { b in
-                b.move(to: CGPoint(x: m - tx, y: r.midY - ty)); b.addQuadCurve(to: CGPoint(x: m + tx, y: r.midY - ty), control: CGPoint(x: m, y: r.midY - (2 * thin - ty)))
-                b.addLine(to: CGPoint(x: m + tx, y: r.midY + ty)); b.addQuadCurve(to: CGPoint(x: m - tx, y: r.midY + ty), control: CGPoint(x: m, y: r.midY + (2 * thin - ty))); b.closeSubpath()
-            })
+        // those that hang together are one outline
+        var groups: [[Drop]] = []
+        for d in there { if let l = groups.last?.last, half((l.to + d.from) / 2) > 0 { groups[groups.count - 1].append(d) } else { groups.append([d]) } }
+        return Path { p in
+            for g in groups {
+                func end(_ inside: Double, _ outside: Double) -> Double { var a = inside, b = outside; for _ in 0..<14 { let m = (a + b) / 2; if half(m) > 0 { a = m } else { b = m } }; return a }
+                let l = end(g[0].mid, g[0].from - flow), e = end(g[g.count - 1].mid, g[g.count - 1].to + flow), n = 150
+                // (closer together at the round ends)
+                let pts = (0...n).map { k in let x = (l + e) / 2 - (e - l) / 2 * cos(.pi * Double(k) / Double(n)); return (x, k == 0 || k == n ? 0 : half(x)) }
+                p.move(to: CGPoint(x: r.midX + l, y: r.midY))
+                for (x, y) in pts.dropFirst() { p.addLine(to: CGPoint(x: r.midX + x, y: r.midY - y)) }
+                for (x, y) in pts.reversed().dropFirst() { p.addLine(to: CGPoint(x: r.midX + x, y: r.midY + y)) }
+                p.closeSubpath()
+            }
         }
-        return all
     }
 }
 
